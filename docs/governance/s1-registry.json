@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updated": "2026-11-27",
+  "updated": "2026-11-28",
   "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 25 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
@@ -901,6 +901,60 @@
         "TD-126",
         "TD-127"
       ]
+    },
+    {
+      "id": "S1C-026",
+      "title": "B117-TD144A-TD139-PIPELINE-R2-261127 候選 CI（GitHub Actions ubuntu-latest，無預設 TEMP／TMP／TMPDIR）第 4 關 unit_tests 唯一失敗 test_td144a_parallel_workers_windows_isolation_and_order（assert rc1 == 0，BASELINE_FAILED）：diff_ast_mutate.py 循序路徑（workers=1）僅設 PYTHONDONTWRITEBYTECODE 而未設 TEMP／TMP／TMPDIR，導致要求 os.environ['TEMP'] 的合成測試在 Ubuntu CI 失敗；Windows 與第二意見本機因已有環境預設 TEMP 而通過",
+      "tasks": [
+        "B117-TD144A-TD139-PIPELINE-R2-261127"
+      ],
+      "status": "planned",
+      "class": "C",
+      "plannedIn": "B117-TD144A-TD139-PIPELINE-R3-261127（循序路徑比照平行路徑建立獨立 hhai-mutate-tmp-* 暫存目錄並設定 TEMP／TMP／TMPDIR／PYTHONDONTWRITEBYTECODE=1，平行路徑補齊 TMPDIR，移除測試第 2358 行 or True 恆真斷言並新增 stripped-env 等價回歸測試；TD-144b 與 D-SO 例行增列最小白名單 Linux 類 CI 環境檢查為 TD-147）",
+      "watch": [
+        "push:CANDIDATE_CI_NOT_PASS"
+      ],
+      "evidence": "Run 46112563633（run_number 589、push、attempt 1、branch batch/b117-td144a-td139-pipeline-r2-261127、head 72fa0464020c03ecd28b7648caeda7cfc2122353）verify job 140879131595（106,583 bytes，SHA-256 8f9fb6a5056516c78bc9c5d32ee9c0e98575645977931247e7da22432d072aab）failure：unit_tests 1 failed, 3831 passed, 16 skipped in 337.88s，FAILED scripts/tests/test_diff_ast_mutate.py::test_td144a_parallel_workers_windows_isolation_and_order（assert (2 == 0)，BASELINE_FAILED 後 workers=2 PASS）；gateway-windows job 140879131812（48,531 bytes，SHA-256 2a653d1a65d0132af1a58255f0376d36d3cfb6b8efe704ec3587f77fc04b960b）雙 Node 各 61 passed success；main 維持 16cc185d77a886d7c674552ff6980fd25c74b3ee；Executor 回覆 TIMING 2794.4s（第 4 關 total_sec=1319.9s）、S1_FULL_CAPTURE complete_capture=true，reply_check PASS；第二意見 M-261128-1340-SO-1／M-261128-1442-SO-1 於 Linux env -u TEMP -u TMP -u TMPDIR 重現全檔 1 failed／49 passed；Dashboard status/power-log.json 全程 ac 最低 82%",
+      "by": "審查官 AUD-GEMINI-261125（2026-11-28 親讀 Run 46112563633 原始日誌與第二意見 M-261128-1340-SO-1／M-261128-1442-SO-1 核實）",
+      "verified": {
+        "by": "審查官 AUD-GEMINI-261125",
+        "date": "2026-11-28",
+        "basis": "Run 46112563633 verify job 140879131595 原始日誌（SHA-256 8f9fb6a5…）及 gateway-windows job 140879131812（2a653d1a…）；R2 72fa0464 與 R3 本批 D4 scripts/s1_registry.py reverse-verify 真實故障注入（去 TEMP/TMP/TMPDIR/PYTHONDONTWRITEBYTECODE：R2 FAIL → R3 PASS → 突變 FAIL）"
+      },
+      "confirmed": true,
+      "distinctFrom": [
+        "S1C-010",
+        "S1C-024",
+        "S1C-025"
+      ],
+      "distinctBy": "審查官 AUD-GEMINI-261125 2026-11-28：S1C-010 為 CI Python 版本差異（3.11 vs 3.14）；S1C-024／S1C-025 為 Windows 路徑分隔或 CI=true 輸出形式解析（class D）；本次為 Ubuntu runner 未預定義 TEMP／TMP／TMPDIR 而 diff_ast_mutate.py 循序路徑漏設獨立暫存環境，屬跨平台環境變數差異（class C）",
+      "followUp": {
+        "plannedIn": "B117-TD144A-TD139-PIPELINE-R3-261127（已修復並附 D4 反向驗證，待 R3 POST-MAIN VERIFIED 後次批轉 fixed）；防再發類別待辦 TD-147 排入 TD-144b",
+        "note": "R2 遠端證據分支 batch/b117-td144a-td139-pipeline-r2-261127（72fa0464020c03ecd28b7648caeda7cfc2122353）依 USER 2026-11-28 D-TD123-R2=A 保留；Dashboard status/power-log.json 實測全程 ac（最低 82%，第 18 個第 4 關插電樣本 1319.9s）"
+      },
+      "todoIds": [
+        "TD-121",
+        "TD-123",
+        "TD-124",
+        "TD-127",
+        "TD-144",
+        "TD-147"
+      ],
+      "reverseVerification": {
+        "fixTask": "B117-TD144A-TD139-PIPELINE-R3-261127",
+        "injectable": true,
+        "injectionMethod": "於獨立複本建立最小白名單環境（移除 TEMP、TMP、TMPDIR、PYTHONDONTWRITEBYTECODE）後執行 pytest 驗證循序路徑 workers=1 與 workers=2 等價性（old=R2 diff_ast_mutate.py、new=R3 修正版、mutant=移除循序路徑 TEMP/TMP/TMPDIR 設定）",
+        "mutantOutputSha256": "da9bb0e3ca66d2686530be9ea340c6f940ffade8acdf3f41b087cf074dd2c06a",
+        "mutantResult": "FAIL",
+        "newOutputSha256": "19eec455a5ec826b5c9e05ff3bbca56a9f44d80725fe7518addc728b33e96bd2",
+        "newResult": "PASS",
+        "oldOutputSha256": "81923cbbdbb793518443ef7ac9dba405a54d2d01344ed1ea9d75d7e4ce95d40c",
+        "oldResult": "FAIL",
+        "regressionTests": [
+          "scripts/tests/test_diff_ast_mutate.py::test_td144a_s1c026_stripped_temp_env_parity",
+          "scripts/tests/test_diff_ast_mutate.py::test_td144a_parallel_workers_windows_isolation_and_order"
+        ]
+      }
     }
   ]
 }

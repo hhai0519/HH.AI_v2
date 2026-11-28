@@ -1044,11 +1044,13 @@ def test_beta1_s1_registry_summary_printed_when_present_and_omitted_when_absent(
 
     cand_reg = Path(__file__).resolve().parents[2] / 'docs' / 'governance' / 's1-registry.json'
     if cand_reg.is_file():
+        expected_total = len(json.loads(cand_reg.read_bytes().decode('utf-8'))['causes'])
+        assert expected_total >= 26
         res = q2._collect_s1_registry_summary(Path(__file__).resolve().parents[2])
         assert res is not None
         data, lines = res
-        assert data['total'] == 25
-        assert any(l.startswith('S1_REGISTRY_SUMMARY total=25') for l in lines)
+        assert data['total'] == expected_total
+        assert any(l.startswith(f'S1_REGISTRY_SUMMARY total={expected_total}') for l in lines)
 
 
 # --- Beta 2 (TD-008 / TD-101): FINGERPRINT_TOOLS & CAP_COUNT_SUMMARY ---

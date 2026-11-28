@@ -103,13 +103,13 @@ def test_real_repo_registry_passes_check_and_summary():
         pytest.skip('docs/governance/s1-registry.json not present in Base prior to apply')
     fails, infos = reg.check(str(REPO_ROOT))
     assert fails == [], fails
-    assert any('causes=25' in info for info in infos)
-    data = reg.summary(str(REPO_ROOT), as_of='2026-11-27', compare_checkpoint=False)
+    assert any('causes=26' in info for info in infos)
+    data = reg.summary(str(REPO_ROOT), as_of='2026-11-28', compare_checkpoint=False)
     assert data['schema'] == 2
-    assert data['total'] == 25
-    assert data['confirmed_true'] == 25
+    assert data['total'] == 26
+    assert data['confirmed_true'] == 26
     assert data['confirmed_false'] == 0
-    assert data['by_status'] == {'fixed': 17, 'planned': 4, 'unplanned': 0, 'accepted': 4}
+    assert data['by_status'] == {'fixed': 17, 'planned': 5, 'unplanned': 0, 'accepted': 4}
     reg_doc = json.loads(cand_reg.read_bytes().decode('utf-8'))
     assert '既有 21 筆 confirmed=false' not in reg_doc['about']
     assert all('待審查官確認' not in (c.get('distinctBy') or '') for c in reg_doc['causes'])
@@ -117,6 +117,10 @@ def test_real_repo_registry_passes_check_and_summary():
     assert len(set(bases_23)) == 23
     s23 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-023')
     assert s23['status'] == 'fixed' and s23['reverseVerification']['status'] == 'not_injectable'
+    s26 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-026')
+    assert s26['status'] == 'planned' and s26['class'] == 'C' and s26['confirmed'] is True
+    assert s26['reverseVerification']['injectable'] is True
+    assert s26['reverseVerification']['fixTask'] == 'B117-TD144A-TD139-PIPELINE-R3-261127'
     s19 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-019')
     assert s19['status'] == 'accepted' and s19['confirmed'] is True and isinstance(s19.get('followUp'), dict)
     assert 'B116-G4-N1-TRANSITION-AUTH-R2-261026' in s19.get('outcomes', {})
@@ -128,7 +132,7 @@ def test_real_repo_registry_passes_check_and_summary():
     s13 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-013')
     assert 'B119-N7N8-POSTMAIN-STATE-R1-261018' in s13.get('outcomes', {})
     assert {k: v['causes'] for k, v in data['by_class'].items()} == {
-        'A': 7, 'B': 2, 'C': 8, 'D': 1, 'E': 5, 'F': 2,
+        'A': 7, 'B': 2, 'C': 9, 'D': 1, 'E': 5, 'F': 2,
     }
     assert data['unclassified'] == {'count': 0, 'ids': []}
 

@@ -1,5 +1,5 @@
 {
-  "base_head": "6ed62c4",
+  "base_head": "16cc185",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 444,
-      "sha256": "1a006c9cac31ffb3ddec4417b8ad2fc98a7f297d7ace5030dc551b08d3d9a252"
+      "lines": 445,
+      "sha256": "aa5bfbad92f76a82c66b1189dd185d067ca046cd2d177a64c0e1678d979d0bf3"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 414,
-      "sha256": "c6a1d549497ac68271472a069514b8b33e5093d4d1c547ee38be5934527b8d57"
+      "lines": 415,
+      "sha256": "ab931f08b57dc6d64669144bb03b5b0e6ef291e9928e34727274500dd6226d7b"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -627,8 +627,8 @@
         "## G. 舊 repo 未盤點區塊（2026-09-02 新發現）",
         "## 封存區"
       ],
-      "lines": 473,
-      "sha256": "81d8a228a6508e0dae3388fe1b51f867553d5b757c560add59da546b2e398c5c"
+      "lines": 474,
+      "sha256": "044667e446d817c0d015c624083450c3160ec0b4b75740d587abd842c76b32b1"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 205,
-      "sha256": "099dda6fb48a0d8bcb7dd838fa581568ef8b2e349373ead08e9d1566f81e0883"
+      "lines": 207,
+      "sha256": "fe0ddfd8fce5c163c02096a6cb3ecbbc73376fe7c5d99c5ef4ac022a2074cee2"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6503,
-      "sha256": "0c09b346981f1554e6f0b3c93361fdf0412de12785aecd63e2c4cbdf852597ba"
+      "lines": 6504,
+      "sha256": "c9df3bec0b0c6ffd4cfbee1ccea87c710684021d86ed71f479b7b8e9c7c78e14"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1351,8 +1351,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 1719,
-      "sha256": "9cf55166c0d87ed9d016d23919eb424c201344f7483bb4601c55c685fedac728"
+      "lines": 2566,
+      "sha256": "9915c12af27e9367de248f9341b74862c129f16781e1d2fb6652b31b7c50ec1c"
     },
     "scripts/draft_precheck.py": {
       "fences": 0,
@@ -1370,8 +1370,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 1103,
-      "sha256": "4d50c084c348f2e62171143245e5983cebf0306470840100cb04f7427e91b8d7"
+      "lines": 1188,
+      "sha256": "89160219767e1613980aec6916d3a518c9f06dc585fd62a4d0762b27c6484187"
     },
     "scripts/execution_record.py": {
       "fences": 0,
@@ -2043,16 +2043,11 @@
       "fences": 0,
       "headings": [
         "# -*- coding: utf-8 -*-",
-        "# --- Fast Fail-Closed Exit-2 & JSON Schema v1 Contract Tests (placed first for -x) ---",
-        "# --- TD-137 Module Clock & SO Non-Blocking Guard + TD-136a --qualname Filter Tests ---",
-        "# --- All 14 Operators & Noise Filters ---",
-        "# --- End-to-End Subprocess Controls & Windows Form ---",
-        "# --- Second Opinion Suggestion #5: 4 Required Negative Controls ---",
-        "# --- --test-map Routing & Fallback ---",
+        "# --- Fast In-Memory Unit Tests for TD-144a / M2 / M3 / S5 (placed first for -x) ---",
         "# --- TD-136b (N1): Table-driven exit-2 precedence order lock matching diff_ast_mutate.py 1.1.0 ---"
       ],
-      "lines": 1384,
-      "sha256": "9622416263521299db0b12d07b0a1ffce2624d13e642cae825f385b71d615de9"
+      "lines": 2575,
+      "sha256": "033fc9e220bd284d6dd678333d997275a0a6255021989fde3c6f5a01b7f848dc"
     },
     "scripts/tests/test_draft_precheck.py": {
       "fences": 0,
@@ -2069,8 +2064,8 @@
         "# --- TD-134: FINGERPRINT_TOOLS diff_ast_mutate.py ---",
         "# --- TD-136b: FINGERPRINT_TOOLS dso_verify.py ---"
       ],
-      "lines": 1191,
-      "sha256": "3e82e7153477990ba2d56c6e81d43477e91d911e4b77c3f764b689892f956ce9"
+      "lines": 1193,
+      "sha256": "6235652a04a1804b5e13814433c9fee3c32abfc6a9c6445330025eaec2fe971d"
     },
     "scripts/tests/test_draft_precheck_fast.py": {
       "fences": 0,
@@ -2084,6 +2079,7 @@
       "fences": 0,
       "headings": [
         "# -*- coding: utf-8 -*-",
+        "# --- Fast Unit Tests for TD-139 / 4a / M1 / M3 / M4 / S4 (placed first for -x) ---",
         "# --- Fast AST, Stdlib, Clock & Contract Guard Tests (placed first for -x) ---",
         "# --- Safe Archive Validation & Zip Extraction Contract Tests ---",
         "# --- Contract Qualnames Tests ---",
@@ -2091,8 +2087,8 @@
         "# --- Added-Lines Scan (S2) & TASKBOARD-RECORDS Fidelity Tests ---",
         "# --- Timeout Budget & End-to-End Pack Verification Tests ---"
       ],
-      "lines": 685,
-      "sha256": "8bcf069da2c99a20b63e04680a375e5d995888772117816e0f2519b6342132ba"
+      "lines": 1138,
+      "sha256": "fb04664787125550a0bba38b6e892a08bf825e7f3f925916ccb6f1aaa0f42a30"
     },
     "scripts/tests/test_execution_record.py": {
       "fences": 0,
@@ -2451,8 +2447,8 @@
         "# -*- coding: utf-8 -*-",
         "# --- Beta 2 (D4): reverseVerification schema, AST nodeid check, monotonic guard & CLI ---"
       ],
-      "lines": 1085,
-      "sha256": "4f43d5981c3f1bacb7c0e0e151a625e8144624b99f2aa930783c3f08c128ae81"
+      "lines": 1089,
+      "sha256": "3408c3ac047a549580eda867d6ec0f8837d767e711db3e1469be6206bb36529a"
     },
     "scripts/tests/test_s1_registry_transitions.py": {
       "fences": 0,
@@ -2744,7 +2740,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-11-27T12:44:30Z",
+  "generated_at": "2026-11-28T13:26:08Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {
