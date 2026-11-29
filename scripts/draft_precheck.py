@@ -10,7 +10,14 @@ batch_sim MINISIM remains mandatory before Executor author-prompt issue.
 """
 import argparse
 import ast
+import base64
+import binascii
 import difflib
+import importlib.metadata
+import locale
+import math
+import shlex
+import tempfile
 import time
 import xml.etree.ElementTree as ET
 import hashlib
@@ -27,11 +34,31 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bounded_process
 import batch_sim
 import batch_runner
+import gate4_groups
 import production_template
 
 STAGES = ('generate', 'as_if', 'base_diff_verify_all', 'traceability', 'check20', 'winemu_base_diff')
 FAST_STAGES = ('generate', 'as_if', 'traceability', 'check20', 'fast_validate')
 FAST_SKIPPED_FULL_STAGES = ('base_diff_verify_all', 'winemu_base_diff')
+CACHE_SCHEMA = 1
+PASS_RC = 0
+MIN_GROUPS = 2
+FAST_TIMEOUT = 1800
+BASE_TIMEOUT = FAST_TIMEOUT * MIN_GROUPS
+MAX_TIMEOUT = BASE_TIMEOUT * MIN_GROUPS
+CLI_MAX_TIMEOUT = MAX_TIMEOUT * MIN_GROUPS
+MAX_BASE_CACHE_BYTES = 33554432
+MAX_BASE_CACHE_LOG_BYTES = MAX_BASE_CACHE_BYTES // MIN_GROUPS
+MAX_BASE_CACHE_ENTRIES = 32
+SEQ_MODE = ('sequential', CACHE_SCHEMA)
+BASE_CACHE_ENTRY_RX = re.compile(r'^[0-9a-f]{64}\.json$')
+GROUPED_MARKER_RX = re.compile(r'(?m)^(?:GATE4_GROUPS_RESULT status=PASS\b|GATE4_GROUPS mode=SEQUENTIAL reason=)')
+LOCKFILE_NAMES = ('uv.lock', 'pyproject.toml', 'requirements.txt', '.nvmrc', '.node-lts-version')
+CACHE_ENV_VARS = (
+    'CI', 'GITHUB_ACTIONS', 'BUILD_NUMBER', 'FORCE_COLOR', 'PY_COLORS',
+    'NO_COLOR', 'TERM', 'COLUMNS', 'LANG', 'LC_ALL', 'TZ',
+)
+CACHE_GIT_CONFIG_KEYS = ('core.autocrlf', 'core.eol', 'core.symlinks')
 FINGERPRINT_TOOLS = (
     'draft_precheck.py', 'check_consistency.py', 'execution_record.py', 'fingerprint.py',
     'verify_all.py', 'generate_rule_traceability.py', 'impact_scan.py', 'history_guard.py',
@@ -193,23 +220,240 @@ def atomic_json(path, data):
         f.flush();os.fsync(f.fileno())
     os.replace(tmp,path)
 
-def parse_gate(log):
-    raw=Path(log).read_bytes()
-    text=raw.decode('utf-8','replace')
-    return {'EXIT_REASON': 'ALL_5_PASS' if re.search(r'(?m)^ALL 5 GATES PASSED\s*$', text) else 'NONZERO',
-            'FAIL_IDS':fail_ids(raw),'FAILED_GATES': sorted((GATE_FAIL.search(text).group(1).split(', ')) if GATE_FAIL.search(text) else []), 'LOG_SHA256':sha(raw)}
+SCRUB_GATE_DURATIONS_RX = re.compile(r'(?:^|\s)-p(?:\s+|=)?scripts\.gate_durations(?=\s|$)')
 
-def classify_base_candidate(base_rc, candidate_rc, base_gate, candidate_gate):
+
+def _canonical_sha256(obj):
+    return sha(json.dumps(obj, sort_keys=True, separators=(',', ':'), ensure_ascii=False).encode('utf-8'))
+
+
+def _lf_sha_file(path):
+    return sha(Path(path).read_bytes().replace(b'\r\n', b'\n'))
+
+
+def validate_base_cache_dir(cache_dir, *, source, work, extra_forbidden=()):
+    """Reject symlink, non-dir, .git, or any realpath+casefold overlap with source, work, or packs."""
+    s = str(cache_dir).strip() if isinstance(cache_dir, (str, Path)) else ''
+    p = Path(s)
+    real_str = os.path.realpath(s)
+    real_cache = os.path.normcase(real_str)
+    require(all((s, not p.is_symlink(), p.is_dir() == p.exists(), '.git' not in Path(real_cache).parts)),
+            'BASE_CACHE_UNSAFE_PATH')
+    for item in (source, work, Path(source) / '.git', *extra_forbidden):
+        real_item = os.path.normcase(os.path.realpath(str(item)))
+        try:
+            require(os.path.commonpath([real_cache, real_item]) not in (real_cache, real_item), 'BASE_CACHE_UNSAFE_PATH')
+        except ValueError:
+            pass
+    return Path(real_str)
+
+
+def resolve_gate4_mode(requested_mode, *, env=None, cpu_count=None):
+    """Resolve Gate 4 execution mode and group count; CI always stays sequential."""
+    e = os.environ if env is None else env
+    if any(map(e.get, ('CI', 'GITHUB_ACTIONS'))):
+        require(requested_mode != 'grouped', 'GATE4_MODE_FORBIDDEN_IN_CI')
+        return SEQ_MODE
+    n = gate4_groups.group_count(os.cpu_count() if cpu_count is None else cpu_count)
+    auto = (SEQ_MODE, ('grouped', n))[n >= MIN_GROUPS]
+    return {'sequential': SEQ_MODE, 'grouped': ('grouped', n)}.get(requested_mode, auto)
+
+
+def resolve_effective_timeout(cli_timeout, *, source, gate4_mode, groups_n, fast=False):
+    """Resolve stage timeout from CLI override, gate4_timings.json, or fallback."""
+    if cli_timeout is not None:
+        require(type(cli_timeout) is int, 'INVALID_TIMEOUT')
+        require(PASS_RC < cli_timeout <= CLI_MAX_TIMEOUT, 'INVALID_TIMEOUT')
+        return (cli_timeout, 'CLI_EXPLICIT')
+    timings, _ = ({}, '') if fast else gate4_groups.load_timings(str(Path(source) / 'scripts' / 'gate4_timings.json'))
+    if not timings:
+        return ((BASE_TIMEOUT, FAST_TIMEOUT)[fast], 'AUTO_FALLBACK')
+    phase1, _, loads = gate4_groups.plan_groups(sorted(timings), timings, groups_n)
+    if {'grouped': groups_n >= MIN_GROUPS}.get(gate4_mode):
+        base_pred, floor = sum((*(timings[f] for f in phase1), max(loads, default=0.0))), BASE_TIMEOUT
+    else:
+        base_pred, floor = sum(timings.values()), FAST_TIMEOUT
+    return (max(floor, min(MAX_TIMEOUT, math.ceil(sum((base_pred, 300.0)) * 2.5))), 'AUTO_TIMINGS')
+
+
+def _build_verify_all_env(base_env, *, work, clone_name, gate4_mode):
+    cleaned = ' '.join(SCRUB_GATE_DURATIONS_RX.sub('', base_env.get('PYTEST_ADDOPTS', '')).split())
+    env = {k: v for k, v in base_env.items()
+           if k not in ('HHAI_BATCH_SIM_ROOT', 'HHAI_GATE_DURATIONS_PREFIX', 'PYTEST_ADDOPTS')}
+    if cleaned:
+        env['PYTEST_ADDOPTS'] = cleaned
+    if gate4_mode == 'grouped':
+        env['HHAI_GATE_DURATIONS_PREFIX'] = str(Path(work) / f'base_diff_verify_all-{clone_name}.gate4')
+    return env
+
+
+def compute_base_cache_key(*, base_oid, base_tree_oid, baseclone, gate4_mode, groups_n, effective_timeout, verify_env):
+    """Compute Unified Cache Contract v1 SHA-256 key for base_verify_all."""
+    self_path = Path(__file__).resolve()
+    tool_shas = {
+        'draft_precheck.py': _lf_sha_file(self_path),
+        'bounded_process.py': _lf_sha_file(self_path.parent / 'bounded_process.py'),
+    }
+    bc = Path(baseclone)
+    lockfiles_sha256 = {n: _lf_sha_file(bc / n) for n in LOCKFILE_NAMES if (bc / n).is_file()}
+    pkgs = sorted(
+        f"{d.metadata.get('Name', '').strip().lower()}=={d.version}"
+        for d in importlib.metadata.distributions()
+        if d.metadata.get('Name')
+    )
+    rc_node, out_node = cmd(['node', '--version'], bc)
+    git_cfg = {}
+    for k in CACHE_GIT_CONFIG_KEYS:
+        rc_g, out_g = cmd(['git', '-C', str(bc), 'config', '--get', k], bc)
+        git_cfg[k] = (None, out_g.decode('utf-8', 'replace').strip())[rc_g == PASS_RC]
+    runtime_env = {
+        'os': platform.platform(),
+        'sys_platform': sys.platform,
+        'python_version': platform.python_version(),
+        'python_executable': sys.executable,
+        'git_version': cmd(['git', '--version'], bc)[1].decode('utf-8', 'replace').strip(),
+        'node_version': (None, out_node.decode('utf-8', 'replace').strip())[rc_node == PASS_RC],
+        'encoding_env': {
+            'PYTHONUTF8': verify_env.get('PYTHONUTF8'),
+            'PYTHONIOENCODING': verify_env.get('PYTHONIOENCODING'),
+            'PYTHONHASHSEED': verify_env.get('PYTHONHASHSEED'),
+            'PYTEST_ADDOPTS': verify_env.get('PYTEST_ADDOPTS'),
+            'preferred_encoding': locale.getpreferredencoding(False),
+            'filesystem_encoding': sys.getfilesystemencoding(),
+        },
+        'env_vars': {
+            **{k: verify_env.get(k) for k in CACHE_ENV_VARS},
+            'has_TEMP': bool(verify_env.get('TEMP')),
+            'has_TMP': bool(verify_env.get('TMP')),
+            'has_TMPDIR': bool(verify_env.get('TMPDIR')),
+        },
+        'clone_git_config': git_cfg,
+    }
+    return _canonical_sha256({
+        'schema_version': CACHE_SCHEMA,
+        'cache_kind': 'base_verify_all',
+        'base_oid': base_oid,
+        'tool_shas': tool_shas,
+        'lockfiles_sha256': lockfiles_sha256,
+        'installed_packages_sha256': _canonical_sha256(pkgs),
+        'runtime_env': runtime_env,
+        'kind_specific': {
+            'base_tree_oid': base_tree_oid,
+            'gate4_mode': gate4_mode,
+            'gate4_groups_n': groups_n,
+            'effective_timeout_sec': effective_timeout,
+        },
+    })
+
+
+def _parse_gate_bytes(raw):
+    text = raw.decode('utf-8', 'replace')
+    m_fail = GATE_FAIL.search(text)
+    return {
+        'EXIT_REASON': ['NONZERO', 'ALL_5_PASS'][bool(re.search(r'(?m)^ALL 5 GATES PASSED\s*$', text))],
+        'FAIL_IDS': fail_ids(raw),
+        'FAILED_GATES': sorted(m_fail.group(1).split(', ')) if m_fail else [],
+        'GROUPED_MARKER': bool(GROUPED_MARKER_RX.search(text)),
+        'LOG_SHA256': sha(raw),
+    }
+
+
+def parse_gate(log):
+    return _parse_gate_bytes(Path(log).read_bytes())
+
+
+def _is_pass_gate(gate, gate4_mode):
+    marker_ok = {'grouped': bool(gate.get('GROUPED_MARKER'))}.get(gate4_mode, True)
+    return (gate.get('EXIT_REASON'), gate.get('FAILED_GATES'), gate.get('FAIL_IDS'), marker_ok) == ('ALL_5_PASS', [], [], True)
+
+
+def try_load_base_cache(cache_dir, cache_key, *, gate4_mode):
+    """Load and strictly verify cached base_verify_all entry; return None on any mismatch or corruption."""
+    p = Path(cache_dir) / f'{cache_key}.json'
+    try:
+        require(all((p.is_file(follow_symlinks=False), p.stat().st_size <= MAX_BASE_CACHE_BYTES)), 'C')
+        doc = json.loads(p.read_bytes().decode('utf-8'))
+        payload = doc['payload']
+        bg = payload['base_gate']
+        log_bytes = base64.b64decode(payload['base_log_b64'], validate=True)
+        log_sha = sha(log_bytes)
+        reparsed = _parse_gate_bytes(log_bytes)
+        expected = (CACHE_SCHEMA, 'base_verify_all', cache_key, _canonical_sha256(payload),
+                    PASS_RC, gate4_mode, payload.get('base_log_sha256'), bg.get('LOG_SHA256'))
+        actual = (doc.get('schema_version'), doc.get('cache_kind'), doc.get('cache_key'),
+                  doc.get('source_payload_sha256'), payload.get('base_rc'), payload.get('gate4_mode'),
+                  log_sha, log_sha)
+        require(all((actual == expected, _is_pass_gate(bg, gate4_mode),
+                     len(log_bytes) <= MAX_BASE_CACHE_LOG_BYTES, _is_pass_gate(reparsed, gate4_mode))), 'C')
+        return {
+            'payload': payload,
+            'log_bytes': log_bytes,
+            'base_gate': reparsed,
+            'source_payload_sha256': doc['source_payload_sha256'],
+        }
+    except (DraftError, OSError, UnicodeDecodeError, ValueError, TypeError, KeyError, AttributeError, binascii.Error):
+        return None
+
+
+def store_base_cache(cache_dir, cache_key, *, payload):
+    """Atomically store base_verify_all cache entry and evict oldest entries > 32; never raises."""
+    cdir = Path(cache_dir)
+    src_sha = _canonical_sha256(payload)
+    envelope = {
+        'schema_version': CACHE_SCHEMA,
+        'cache_kind': 'base_verify_all',
+        'cache_key': cache_key,
+        'source_payload_sha256': src_sha,
+        'created_at_utc': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()),
+        'payload': payload,
+    }
+    raw = (json.dumps(envelope, sort_keys=True, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    if len(raw) > MAX_BASE_CACHE_BYTES:
+        return None, 'BASE_CACHE_OVERSIZED'
+    tmp_name = None
+    try:
+        os.makedirs(cdir, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix='tmp-', suffix='.tmp', dir=str(cdir))
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(raw)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, cdir / f'{cache_key}.json')
+        tmp_name = None
+    except (OSError, ValueError) as exc:
+        if tmp_name:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+        return None, f'BASE_CACHE_WRITE_WARN:{type(exc).__name__}'
+    try:
+        entries = [
+            p for p in cdir.iterdir()
+            if all((p.is_file(follow_symlinks=False), BASE_CACHE_ENTRY_RX.fullmatch(p.name)))
+        ]
+        victims = sorted((p for p in entries if p.name != f'{cache_key}.json'),
+                         key=lambda p: (p.stat().st_mtime_ns, p.name))
+        for old in victims[:max(PASS_RC, len(entries) - MAX_BASE_CACHE_ENTRIES)]:
+            old.unlink()
+    except (OSError, ValueError) as exc:
+        return src_sha, f'BASE_CACHE_EVICT_WARN:{type(exc).__name__}'
+    return src_sha, None
+
+
+def classify_base_candidate(base_rc, candidate_rc, base_gate, candidate_gate, *, gate4_mode='sequential'):
     """Never turn two matching nonzero gate outcomes into a green verify_all."""
     require(base_rc == candidate_rc, 'VERIFY_EXIT_DIFFERENT')
-    require(base_rc not in (124, 125, 127) and candidate_rc not in (124, 125, 127),
-            'VERIFY_TIMEOUT_OR_LAUNCH_FAILED')
+    require(base_rc not in (124, 125, 127), 'VERIFY_TIMEOUT_OR_LAUNCH_FAILED')
     require(base_gate['FAILED_GATES'] == candidate_gate['FAILED_GATES'], 'VERIFY_FAILED_GATES_DIFFERENT')
     if candidate_rc == 0:
         require(base_gate.get('EXIT_REASON') == 'ALL_5_PASS' and
                 candidate_gate.get('EXIT_REASON') == 'ALL_5_PASS', 'VERIFY_PASS_MARKER_MISSING')
         require(not base_gate['FAILED_GATES'] and not candidate_gate['FAIL_IDS'] and
                 not base_gate['FAIL_IDS'], 'VERIFY_ZERO_WITH_FAILURE_DATA')
+        if gate4_mode == 'grouped':
+            require(all((base_gate.get('GROUPED_MARKER'), candidate_gate.get('GROUPED_MARKER'))),
+                    'VERIFY_GATE4_GROUPED_MARKER_MISSING')
         return 'VERIFY_ALL_PASS'
     # No non-pytest gate has verifiable pytest node evidence; comparing names is not enough.
     permitted = {'unit_tests', 'webapp_tests'}
@@ -684,6 +928,72 @@ def _validate_inputs(ns):
     return source, patch, plan, work, definition, prompt, synthetic, base, pj, allowed, hashes
 
 
+def _run_verify_clone(work, name, *, eff_timeout, env, gate4_mode):
+    logfile = work / f'base_diff_verify_all-{name}.log'
+    rc, _ = cmd([sys.executable, 'scripts/verify_all.py'], work / name,
+                timeout=eff_timeout, log=logfile, env=env)
+    gate = parse_gate(logfile)
+    rec_path = work / f'base_diff_verify_all-{name}.gate4.gate4-groups.json'
+    seq_fallback = bool(re.search(rb'(?m)^GATE4_GROUPS mode=SEQUENTIAL reason=', logfile.read_bytes()))
+    if all((rc == PASS_RC, gate4_mode == 'grouped', not seq_fallback)):
+        try:
+            rec = json.loads(rec_path.read_bytes().decode('utf-8'))
+            require((rec.get('schema_version'), rec.get('status')) == (CACHE_SCHEMA, 'PASS'),
+                    'VERIFY_GATE4_GROUPED_MARKER_MISSING')
+        except (OSError, UnicodeDecodeError, ValueError, AttributeError):
+            raise DraftError('VERIFY_GATE4_GROUPED_MARKER_MISSING') from None
+    return rc, gate, logfile
+
+
+def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_timeout, cache_dir):
+    base_tree_oid = assert_baseclone(work / 'baseclone', base, state.get('BASECLONE_TREE_OID'))
+    base_env = _build_verify_all_env(os.environ, work=work, clone_name='baseclone', gate4_mode=gate4_mode)
+    cand_env = _build_verify_all_env(os.environ, work=work, clone_name='candclone', gate4_mode=gate4_mode)
+    cache_key = compute_base_cache_key(
+        base_oid=base, base_tree_oid=base_tree_oid, baseclone=work / 'baseclone',
+        gate4_mode=gate4_mode, groups_n=groups_n, effective_timeout=eff_timeout, verify_env=base_env,
+    )
+    cached = try_load_base_cache(cache_dir, cache_key, gate4_mode=gate4_mode) if cache_dir else None
+    stored_sha, warn = None, None
+    if cached is not None:
+        (work / 'base_diff_verify_all-baseclone.log').write_bytes(cached['log_bytes'])
+        base_rc, base_gate = PASS_RC, cached['base_gate']
+        src_sha = cached['source_payload_sha256']
+    else:
+        base_rc, base_gate, base_log = _run_verify_clone(
+            work, 'baseclone', eff_timeout=eff_timeout, env=base_env, gate4_mode=gate4_mode
+        )
+        src_sha = None
+        if all((cache_dir, base_rc == PASS_RC, _is_pass_gate(base_gate, gate4_mode))):
+            stored_sha, warn = store_base_cache(cache_dir, cache_key, payload={
+                'base_oid': base, 'base_tree_oid': base_tree_oid,
+                'gate4_mode': gate4_mode, 'gate4_groups_n': groups_n,
+                'base_rc': PASS_RC, 'base_gate': base_gate,
+                'base_log_sha256': base_gate['LOG_SHA256'],
+                'base_log_b64': base64.b64encode(base_log.read_bytes()).decode('ascii'),
+            })
+            src_sha = stored_sha
+    cache_info = {'enabled': bool(cache_dir), 'hit': bool(cached), 'stored': bool(stored_sha),
+                  'cache_key': cache_key, 'warning': warn, 'source_payload_sha256': src_sha}
+    cand_rc, cand_gate, _ = _run_verify_clone(
+        work, 'candclone', eff_timeout=eff_timeout, env=cand_env, gate4_mode=gate4_mode
+    )
+    outcome = classify_base_candidate(base_rc, cand_rc, base_gate, cand_gate, gate4_mode=gate4_mode)
+    extra = sorted(set(cand_gate['FAIL_IDS']) - set(base_gate['FAIL_IDS']))
+    details = {
+        'STATUS': outcome, 'BASE_RC': base_rc, 'CAND_RC': cand_rc,
+        'BASE_FAIL_IDS': base_gate['FAIL_IDS'],
+        'CANDIDATE_FAIL_IDS': cand_gate['FAIL_IDS'],
+        'EXTRA_FAIL_IDS': extra,
+        'BASE_FAILED_GATES': base_gate['FAILED_GATES'],
+        'CANDIDATE_FAILED_GATES': cand_gate['FAILED_GATES'],
+        'BASE_LOG_SHA256': base_gate['LOG_SHA256'],
+        'CANDIDATE_LOG_SHA256': cand_gate['LOG_SHA256'],
+        'BASE_CACHE': cache_info,
+    }
+    return details, cache_info
+
+
 def _prepare_clones(source, patch, plan, work, definition, prompt, *, base, pj, allowed,
                     synthetic, clone_names):
     require(not work.exists() or (work.is_dir() and not any(work.iterdir())), 'WORKDIR_NOT_EMPTY')
@@ -730,6 +1040,10 @@ def execute_fast(ns):
     started = time.monotonic()
     require(not ns.resume, 'FAST_RESUME_NOT_ALLOWED')
     source, patch, plan, work, definition, prompt, synthetic, base, pj, allowed, hashes = _validate_inputs(ns)
+    gate4_mode, groups_n = resolve_gate4_mode(getattr(ns, 'gate4_mode', None))
+    eff_timeout, timeout_source = resolve_effective_timeout(
+        getattr(ns, 'timeout', None), source=source, gate4_mode=gate4_mode, groups_n=groups_n, fast=True
+    )
     _prepare_clones(source, patch, plan, work, definition, prompt,
                     base=base, pj=pj, allowed=allowed, synthetic=synthetic, clone_names=('candclone',))
     completed = []
@@ -737,9 +1051,9 @@ def execute_fast(ns):
     for stage in FAST_STAGES:
         if stage == 'fast_validate':
             details = fast_validate_stage(work, definition, prompt, plan, base,
-                                          synthetic=synthetic, timeout=ns.timeout)
+                                          synthetic=synthetic, timeout=eff_timeout)
         else:
-            details = verify_stage(work / 'candclone', stage, work, timeout=ns.timeout)
+            details = verify_stage(work / 'candclone', stage, work, timeout=eff_timeout)
         if stage == 'generate':
             generated_sha = details['GENERATED_SHA256']
         written = {p.name: sha_file(p) for p in sorted(work.glob(stage + '-*.log'))}
@@ -759,6 +1073,9 @@ def execute_fast(ns):
         'skipped_full_stages': list(FAST_SKIPPED_FULL_STAGES),
         'FAST_VALIDATE': ('SYNTHETIC' if synthetic else
                           ('NOT_APPLICABLE' if fast_status == 'NOT_APPLICABLE_NO_FOCUSED' else 'REAL')),
+        'EFFECTIVE_TIMEOUT_SEC': eff_timeout,
+        'TIMEOUT_SOURCE': timeout_source,
+        'GATE4_MODE': gate4_mode,
         'HASHES': hashes,
         'GENERATED_SHA256': generated_sha,
         'CANDIDATE_DIFF_SHA256': candidate_digest(work),
@@ -786,6 +1103,9 @@ def execute_fast(ns):
     if ledger_rev is not None:
         for rev_line in ledger_rev[1]:
             print(rev_line)
+    print('EFFECTIVE_TIMEOUT_SEC=' + str(eff_timeout))
+    print('TIMEOUT_SOURCE=' + timeout_source)
+    print('GATE4_MODE=' + gate4_mode)
     for key in ('BASE_OID', 'AUTHOR_SHA256', 'PLAN_SHA256', 'TOOL_SHA256', 'ENV_SHA256', 'CACHE_KEY_SHA256'):
         print(key + '=' + hashes[key])
     print('FAST_RESULT_JSON_SHA256=' + sha_file(final))
@@ -797,11 +1117,22 @@ def execute(ns):
     if getattr(ns, 'fast', False):
         return execute_fast(ns)
     source, patch, plan, work, definition, prompt, synthetic, base, pj, allowed, hashes = _validate_inputs(ns)
+    gate4_mode, groups_n = resolve_gate4_mode(getattr(ns, 'gate4_mode', None))
+    eff_timeout, timeout_source = resolve_effective_timeout(
+        getattr(ns, 'timeout', None), source=source, gate4_mode=gate4_mode, groups_n=groups_n
+    )
+    raw_cache = None if getattr(ns, 'no_cache', None) else getattr(ns, 'base_cache_dir', None)
+    pack_dirs = [
+        p.parent for p in filter(None, (plan, definition, prompt))
+        if any((p.parent / fn).exists() for fn in ('authors.json', 'author.patch'))
+    ]
+    cache_dir = validate_base_cache_dir(raw_cache, source=source, work=work, extra_forbidden=pack_dirs) if raw_cache is not None else None
     journal = work / 'draft-state.json'
     if ns.resume:
         require(journal.is_file(), 'RESUME_STATE_MISSING')
         state = json.loads(journal.read_bytes())
         require(state.get('HASHES') == hashes, 'RESUME_FINGERPRINT_CHANGED_NEW_WORKDIR_REQUIRED')
+        require(state.get('GATE4_MODE') == gate4_mode, 'RESUME_GATE4_MODE_DRIFT')
         require([e['stage'] for e in state['completed']] == list(STAGES[:len(state['completed'])]),
                 'RESUME_STATE_ORDER')
         require((work / 'candclone' / '.git').exists(), 'RESUME_CLONE_MISSING')
@@ -813,44 +1144,33 @@ def execute(ns):
         for info in state['completed']:
             for log_name, digest in info.get('LOGS', {}).items():
                 require(sha_file(work / log_name) == digest, 'RESUME_LOG_DRIFT')
+        state['EFFECTIVE_TIMEOUT_SEC'] = eff_timeout
+        state['TIMEOUT_SOURCE'] = timeout_source
     else:
         _prepare_clones(source, patch, plan, work, definition, prompt,
                         base=base, pj=pj, allowed=allowed, synthetic=synthetic,
                         clone_names=('baseclone','candclone'))
         state = {'schema_version': 1, 'HASHES': hashes, 'completed': [], 'GENERATED_SHA256': {},
                  'CANDIDATE_DIFF_SHA256': candidate_digest(work),
-                 'BASECLONE_TREE_OID': git(work / 'baseclone', 'rev-parse', 'HEAD^{tree}')}
+                 'BASECLONE_TREE_OID': git(work / 'baseclone', 'rev-parse', 'HEAD^{tree}'),
+                 'GATE4_MODE': gate4_mode, 'GATE4_GROUPS_N': groups_n,
+                 'EFFECTIVE_TIMEOUT_SEC': eff_timeout, 'TIMEOUT_SOURCE': timeout_source}
         atomic_json(journal, state)
     result_dir = work
     for stage in STAGES[len(state['completed']):]:
         if stage == 'base_diff_verify_all':
-            assert_baseclone(work / 'baseclone', base, state.get('BASECLONE_TREE_OID'))
-            logs = {}
-            codes = {}
-            for name in ('baseclone', 'candclone'):
-                logfile = work / (stage + '-' + name + '.log')
-                rc, _ = cmd([sys.executable, 'scripts/verify_all.py'], work / name,
-                            timeout=ns.timeout, log=logfile)
-                codes[name] = rc
-                logs[name] = parse_gate(logfile)
-            outcome = classify_base_candidate(codes['baseclone'], codes['candclone'],
-                                              logs['baseclone'], logs['candclone'])
-            extra = sorted(set(logs['candclone']['FAIL_IDS']) - set(logs['baseclone']['FAIL_IDS']))
-            details = {'STATUS': outcome, 'BASE_RC': codes['baseclone'], 'CAND_RC': codes['candclone'],
-                       'BASE_FAIL_IDS': logs['baseclone']['FAIL_IDS'],
-                       'CANDIDATE_FAIL_IDS': logs['candclone']['FAIL_IDS'],
-                       'EXTRA_FAIL_IDS': extra,
-                       'BASE_FAILED_GATES': logs['baseclone']['FAILED_GATES'],
-                       'CANDIDATE_FAILED_GATES': logs['candclone']['FAILED_GATES'],
-                       'BASE_LOG_SHA256': logs['baseclone']['LOG_SHA256'],
-                       'CANDIDATE_LOG_SHA256': logs['candclone']['LOG_SHA256']}
+            details, cache_info = _run_base_diff_verify_all(
+                work, base, state, gate4_mode=gate4_mode, groups_n=groups_n,
+                eff_timeout=eff_timeout, cache_dir=cache_dir,
+            )
+            state['BASE_CACHE'] = cache_info
         elif stage == 'winemu_base_diff':
             if synthetic:
                 details = {'STATUS': 'SYNTHETIC_MINI_REPO_ONLY'}  # Unit fixture, never a production clone.
             else:
-                details = winemu_stage(work, definition, prompt, plan, base, timeout=ns.timeout)
+                details = winemu_stage(work, definition, prompt, plan, base, timeout=eff_timeout)
         else:
-            details = verify_stage(work / 'candclone', stage, result_dir, timeout=ns.timeout)
+            details = verify_stage(work / 'candclone', stage, result_dir, timeout=eff_timeout)
         if stage == 'generate':
             state['GENERATED_SHA256'] = details['GENERATED_SHA256']
         state['CANDIDATE_DIFF_SHA256'] = candidate_digest(work)
@@ -893,6 +1213,15 @@ def execute(ns):
     if ledger_rev is not None:
         for rev_line in ledger_rev[1]:
             print(rev_line)
+    bc_info = state.get('BASE_CACHE', {})
+    print('EFFECTIVE_TIMEOUT_SEC=' + str(eff_timeout))
+    print('TIMEOUT_SOURCE=' + timeout_source)
+    print('GATE4_MODE=' + gate4_mode)
+    print(f'BASE_CACHE=enabled:{str(bool(bc_info.get("enabled"))).lower()} '
+          f'hit:{str(bool(bc_info.get("hit"))).lower()} '
+          f'stored:{str(bool(bc_info.get("stored"))).lower()}')
+    if bc_info.get('warning'):
+        print('BASE_CACHE_WARNING=' + str(bc_info['warning']))
     for key in ('BASE_OID', 'AUTHOR_SHA256', 'PLAN_SHA256', 'TOOL_SHA256', 'ENV_SHA256', 'CACHE_KEY_SHA256'):
         print(key + '=' + hashes[key])
     print('RESULT_JSON_SHA256=' + sha_file(final))
@@ -909,7 +1238,13 @@ def main(argv=None):
     p.add_argument('--fast', action='store_true')
     p.add_argument('--definition')
     p.add_argument('--prompt')
-    p.add_argument('--timeout', type=int, default=1800)
+    for opts, kw in (
+        (('--base-cache-dir',), {}),
+        (('--no-cache',), {'action': 'store_true'}),
+        (('--gate4-mode',), {'choices': ('grouped', 'sequential')}),
+        (('--timeout',), {'type': int}),
+    ):
+        p.add_argument(*opts, **kw)
     args = p.parse_args(argv)
     try:
         return execute(args)

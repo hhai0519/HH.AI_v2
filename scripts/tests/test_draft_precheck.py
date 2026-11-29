@@ -1,11 +1,13 @@
 # -*- coding: utf-8 -*-
 """Q2 deterministic checks, cache integrity and mutation canaries."""
+import builtins
 import hashlib
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -96,7 +98,10 @@ def _build_simulated_source(tmp_path):
             'pathlib.Path("docs/governance/execution-record.json").write_bytes(b"{\\\"ok\\\":1}\\n") if sys.argv[1]=="write" else None\n',
         'scripts/check_consistency.py':'import sys\n'
             'def _c20_column_failures(root): return [],["CHECK20_COLUMN_SCAN NON_PINNED=0 PINNED=1"]\n',
-        'scripts/verify_all.py':'print("ALL 5 GATES PASSED")\n',
+        'scripts/verify_all.py':'import os\n'
+            'if os.environ.get("HHAI_GATE_DURATIONS_PREFIX"):\n'
+            '    print("GATE4_GROUPS mode=SEQUENTIAL reason=SYNTHETIC_FIXTURE")\n'
+            'print("ALL 5 GATES PASSED")\n',
         'scripts/generate_rule_traceability.py':'print("TRACEABILITY PASS")\n',
     }.items():
         f=source/rel;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(body.encode('utf8'))
@@ -112,6 +117,816 @@ def _build_simulated_source(tmp_path):
     plan.write_text(json.dumps({'task_id':'B115-Q2-SIM','base_oid':base,
                                 'allowed_paths':allowed,'required_paths':allowed},sort_keys=True)+'\n')
     return source,patch,plan
+
+
+# --- TD-151: Base verify_all cache (T-1..T-7), grouped Gate 4, and dynamic timeout ---
+
+def test_td151_validate_base_cache_dir_safety_and_boundaries(tmp_path, monkeypatch):
+    source = tmp_path / 'src'
+    work = tmp_path / 'wrk'
+    pack = tmp_path / 'pack'
+    (source / '.git').mkdir(parents=True)
+    work.mkdir()
+    pack.mkdir()
+    (pack / 'authors.json').write_bytes(b'{}')
+    reg_file = tmp_path / 'not_a_dir.txt'
+    reg_file.write_bytes(b'x')
+
+    for bad in (None, 123, '', '   ', reg_file, tmp_path / 'outside' / '.git' / 'c',
+                source, source / 'sub', source.parent, work, work / 'sub', pack, pack / 'c'):
+        with pytest.raises(q2.DraftError, match='BASE_CACHE_UNSAFE_PATH'):
+            q2.validate_base_cache_dir(bad, source=source, work=work, extra_forbidden=(pack,))
+    if os.name == 'nt':
+        for bad_case in (Path(str(source).upper()), Path(str(work).lower())):
+            with pytest.raises(q2.DraftError, match='BASE_CACHE_UNSAFE_PATH'):
+                q2.validate_base_cache_dir(bad_case, source=source, work=work, extra_forbidden=(pack,))
+
+    good = tmp_path / 'safe_cache'
+    assert q2.validate_base_cache_dir(good, source=source, work=work, extra_forbidden=(pack,)) == good.resolve()
+    good.mkdir()
+    assert q2.validate_base_cache_dir(good, source=source, work=work, extra_forbidden=(pack,)) == good.resolve()
+
+    monkeypatch.setattr(Path, 'is_symlink', lambda self: self.name == 'sym_cache')
+    with pytest.raises(q2.DraftError, match='BASE_CACHE_UNSAFE_PATH'):
+        q2.validate_base_cache_dir(tmp_path / 'sym_cache', source=source, work=work)
+
+    monkeypatch.setattr(os.path, 'commonpath', lambda paths: (_ for _ in ()).throw(ValueError('diff drives')))
+    assert q2.validate_base_cache_dir(tmp_path / 'other_drive', source=source, work=work) == (tmp_path / 'other_drive').resolve()
+
+
+def test_td151_resolve_gate4_mode_ci_and_cpu_boundaries(monkeypatch):
+    monkeypatch.delenv('CI', raising=False)
+    monkeypatch.delenv('GITHUB_ACTIONS', raising=False)
+    monkeypatch.setattr(os, 'cpu_count', lambda: 4)
+    assert q2.resolve_gate4_mode(None) == ('grouped', 2)
+    assert q2.resolve_gate4_mode(None, env={}, cpu_count=2) == ('sequential', 1)
+    assert q2.resolve_gate4_mode('grouped', env={}, cpu_count=2) == ('grouped', 1)
+    assert q2.resolve_gate4_mode('sequential', env={}, cpu_count=8) == ('sequential', 1)
+    assert q2.resolve_gate4_mode(None, env={}, cpu_count=8) == ('grouped', 4)
+
+    monkeypatch.setenv('CI', 'true')
+    assert q2.resolve_gate4_mode(None) == ('sequential', 1)
+    with pytest.raises(q2.DraftError, match='GATE4_MODE_FORBIDDEN_IN_CI'):
+        q2.resolve_gate4_mode('grouped')
+    assert q2.resolve_gate4_mode('sequential', env={'GITHUB_ACTIONS': 'true'}) == ('sequential', 1)
+    with pytest.raises(q2.DraftError, match='GATE4_MODE_FORBIDDEN_IN_CI'):
+        q2.resolve_gate4_mode('grouped', env={'GITHUB_ACTIONS': 'true'})
+
+
+def test_td151_resolve_effective_timeout_t2_t4_and_boundaries(tmp_path):
+    src = tmp_path / 'repo'
+    (src / 'scripts').mkdir(parents=True)
+    for bad in (True, False, '60', 0, -1, 14401):
+        with pytest.raises(q2.DraftError, match='INVALID_TIMEOUT'):
+            q2.resolve_effective_timeout(bad, source=src, gate4_mode='grouped', groups_n=2)
+    assert q2.resolve_effective_timeout(1, source=src, gate4_mode='sequential', groups_n=1) == (1, 'CLI_EXPLICIT')
+    assert q2.resolve_effective_timeout(14400, source=src, gate4_mode='grouped', groups_n=2) == (14400, 'CLI_EXPLICIT')
+    assert q2.resolve_effective_timeout(None, source=src, gate4_mode='grouped', groups_n=2, fast=True) == (1800, 'AUTO_FALLBACK')
+    assert q2.resolve_effective_timeout(None, source=src, gate4_mode='grouped', groups_n=2) == (3600, 'AUTO_FALLBACK')
+
+    tpath = src / 'scripts' / 'gate4_timings.json'
+    tpath.write_bytes(json.dumps({
+        'schema_version': 1,
+        'files': {'scripts/tests/test_a.py': 10.0, 'scripts/tests/test_b.py': 10.0},
+    }).encode('utf-8'))
+    assert q2.resolve_effective_timeout(None, source=src, gate4_mode='grouped', groups_n=2) == (3600, 'AUTO_TIMINGS')
+    assert q2.resolve_effective_timeout(None, source=src, gate4_mode='sequential', groups_n=1) == (1800, 'AUTO_TIMINGS')
+
+    tpath.write_bytes(json.dumps({
+        'schema_version': 1,
+        'files': {
+            'scripts/tests/test_batch_sim.py': 1500.0,
+            'scripts/tests/test_a.py': 200.0,
+            'scripts/tests/test_b.py': 200.0,
+        },
+    }).encode('utf-8'))
+    assert q2.resolve_effective_timeout(None, source=src, gate4_mode='grouped', groups_n=2) == (5000, 'AUTO_TIMINGS')
+    assert q2.resolve_effective_timeout(None, source=src, gate4_mode='sequential', groups_n=1) == (5500, 'AUTO_TIMINGS')
+
+    tpath.write_bytes(json.dumps({
+        'schema_version': 1,
+        'files': {'scripts/tests/test_a.py': 5000.0},
+    }).encode('utf-8'))
+    assert q2.resolve_effective_timeout(None, source=src, gate4_mode='grouped', groups_n=2) == (7200, 'AUTO_TIMINGS')
+
+
+def test_td151_build_verify_all_env_scrubs_w2_and_isolates_prefix(tmp_path):
+    work = tmp_path / 'w'
+    base_env = {
+        'PATH': 'x',
+        'HHAI_BATCH_SIM_ROOT': 'w2_sim',
+        'HHAI_GATE_DURATIONS_PREFIX': 'w2_dur',
+        'PYTEST_ADDOPTS': '-v -p scripts.gate_durations -pscripts.gate_durations -p=scripts.gate_durations --tb=short -p scripts.gate_durations_other',
+    }
+    g_env = q2._build_verify_all_env(base_env, work=work, clone_name='candclone', gate4_mode='grouped')
+    assert 'HHAI_BATCH_SIM_ROOT' not in g_env
+    assert g_env['HHAI_GATE_DURATIONS_PREFIX'] == str(work / 'base_diff_verify_all-candclone.gate4')
+    assert g_env['PYTEST_ADDOPTS'] == '-v --tb=short -p scripts.gate_durations_other'
+
+    s_env = q2._build_verify_all_env({'PYTEST_ADDOPTS': '-p scripts.gate_durations', 'HHAI_GATE_DURATIONS_PREFIX': 'x'},
+                                     work=work, clone_name='baseclone', gate4_mode='sequential')
+    assert 'PYTEST_ADDOPTS' not in s_env
+    assert 'HHAI_GATE_DURATIONS_PREFIX' not in s_env
+
+
+def _run_cmd_with_node(node_result):
+    def _fake_cmd(args, cwd, *, timeout=240, log=None, env=None):
+        if list(args) == ['node', '--version']:
+            return node_result
+        proc = subprocess.run(args, cwd=cwd, capture_output=True, env=env, timeout=timeout)
+        return proc.returncode, proc.stdout
+    return _fake_cmd
+
+
+def test_td151_compute_base_cache_key_t1_and_t6_sensitivity(tmp_path, monkeypatch):
+    src, _, _ = _build_simulated_source(tmp_path)
+    (src / 'uv.lock').write_bytes(b'version = 1\n')
+    (src / '.nvmrc').write_bytes(b'24.21.0\n')
+    subprocess.run(['git', '-C', str(src), 'add', '.'], check=True)
+    subprocess.run(['git', '-C', str(src), 'commit', '-qm', 'lockfiles'], check=True)
+    base_oid = subprocess.check_output(['git', '-C', str(src), 'rev-parse', 'HEAD'], text=True).strip()
+    tree_oid = subprocess.check_output(['git', '-C', str(src), 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+
+    fake_cmd = _run_cmd_with_node((0, b'v24.21.0\n'))
+
+    monkeypatch.setattr(q2, 'cmd', fake_cmd)
+    env1 = q2._build_verify_all_env({'TEMP': 'C:/t'}, work=tmp_path / 'w1', clone_name='baseclone', gate4_mode='grouped')
+    env2 = q2._build_verify_all_env({'TEMP': 'C:/t'}, work=tmp_path / 'w2', clone_name='baseclone', gate4_mode='grouped')
+    k1 = q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                   gate4_mode='grouped', groups_n=2, effective_timeout=3600, verify_env=env1)
+    assert len(k1) == 64
+    assert q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                     gate4_mode='grouped', groups_n=2, effective_timeout=3600, verify_env=env2) == k1
+
+    # T-1: changing an unrelated script on disk without changing tree_oid does not change key;
+    # changing running draft_precheck.py / bounded_process.py LF bytes DOES change key.
+    (src / 'scripts' / 'other.py').write_bytes(b'x = 1\n')
+    assert q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                     gate4_mode='grouped', groups_n=2, effective_timeout=3600, verify_env=env1) == k1
+    (src / 'scripts' / 'other.py').unlink()
+
+    orig_lf = q2._lf_sha_file
+    monkeypatch.setattr(q2, '_lf_sha_file', lambda p: '0' * 64 if Path(p).name == 'bounded_process.py' else orig_lf(p))
+    assert q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                     gate4_mode='grouped', groups_n=2, effective_timeout=3600, verify_env=env1) != k1
+    monkeypatch.setattr(q2, '_lf_sha_file', orig_lf)
+
+    # T-6: sensitivity across node presence, env vars, git config, and dimensions.
+    assert q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                     gate4_mode='sequential', groups_n=1, effective_timeout=3600, verify_env=env1) != k1
+    assert q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                     gate4_mode='grouped', groups_n=2, effective_timeout=3601, verify_env=env1) != k1
+    env_ci = dict(env1, CI='true')
+    assert q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                     gate4_mode='grouped', groups_n=2, effective_timeout=3600, verify_env=env_ci) != k1
+    env_notemp = {k: v for k, v in env1.items() if k != 'TEMP'}
+    assert q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                     gate4_mode='grouped', groups_n=2, effective_timeout=3600, verify_env=env_notemp) != k1
+
+    monkeypatch.setattr(q2, 'cmd', _run_cmd_with_node((1, b'')))
+    assert q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                     gate4_mode='grouped', groups_n=2, effective_timeout=3600, verify_env=env1) != k1
+    monkeypatch.setattr(q2, 'cmd', fake_cmd)
+
+    subprocess.run(['git', '-C', str(src), 'config', 'core.autocrlf', 'false'], check=True)
+    k_false = q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                        gate4_mode='grouped', groups_n=2, effective_timeout=3600, verify_env=env1)
+    subprocess.run(['git', '-C', str(src), 'config', 'core.autocrlf', 'true'], check=True)
+    k_true = q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=src,
+                                       gate4_mode='grouped', groups_n=2, effective_timeout=3600, verify_env=env1)
+    assert k_false != k_true
+
+
+def test_td151_try_load_and_store_base_cache_integrity_and_t7_eviction(tmp_path, monkeypatch):
+    import base64
+    cdir = tmp_path / 'nested' / 'cache'
+    key = 'a' * 64
+    log_raw = b'GATE4_GROUPS_RESULT status=PASS collected=1 counted=1\nALL 5 GATES PASSED\n'
+    gate = q2._parse_gate_bytes(log_raw)
+    payload = {
+        'base_oid': 'b' * 40, 'base_tree_oid': 'c' * 40,
+        'gate4_mode': 'grouped', 'gate4_groups_n': 2,
+        'base_rc': 0, 'base_gate': gate,
+        'base_log_sha256': gate['LOG_SHA256'],
+        'base_log_b64': base64.b64encode(log_raw).decode('ascii'),
+    }
+
+    writes, flushes, fsyncs, replaces = [], [], [], []
+    orig_fdopen = os.fdopen
+    orig_fsync = os.fsync
+    orig_replace = os.replace
+
+    class _SpyFile:
+        def __init__(self, f):
+            self._f = f
+        def write(self, b):
+            writes.append(len(b))
+            return self._f.write(b)
+        def flush(self):
+            flushes.append(1)
+            return self._f.flush()
+        def fileno(self):
+            return self._f.fileno()
+        def __enter__(self):
+            self._f.__enter__()
+            return self
+        def __exit__(self, *a):
+            return self._f.__exit__(*a)
+
+    monkeypatch.setattr(os, 'fdopen', lambda fd, mode, *a, **kw: _SpyFile(orig_fdopen(fd, mode, *a, **kw)))
+    monkeypatch.setattr(os, 'fsync', lambda fd: (fsyncs.append(fd), orig_fsync(fd))[1])
+    monkeypatch.setattr(os, 'replace', lambda s, d: (replaces.append((s, d)), orig_replace(s, d))[1])
+
+    src_sha, warn = q2.store_base_cache(cdir, key, payload=payload)
+    assert src_sha and warn is None and writes and flushes and fsyncs and replaces
+    loaded = q2.try_load_base_cache(cdir, key, gate4_mode='grouped')
+    assert loaded is not None and loaded['log_bytes'] == log_raw and loaded['source_payload_sha256'] == src_sha
+
+    # Corruption and mismatch matrix
+    assert q2.try_load_base_cache(cdir, 'f' * 64, gate4_mode='grouped') is None
+    assert q2.try_load_base_cache(cdir, key, gate4_mode='sequential') is None
+    entry = cdir / f'{key}.json'
+    orig_bytes = entry.read_bytes()
+
+    entry.write_bytes(b'{bad json')
+    assert q2.try_load_base_cache(cdir, key, gate4_mode='grouped') is None
+
+    doc = json.loads(orig_bytes.decode('utf-8'))
+    for mut in (
+        lambda d: d.__setitem__('schema_version', 2),
+        lambda d: d.__setitem__('cache_kind', 'other'),
+        lambda d: d.__setitem__('cache_key', 'd' * 64),
+        lambda d: d.__setitem__('source_payload_sha256', '0' * 64),
+        lambda d: d['payload'].__setitem__('base_rc', 1),
+        lambda d: d['payload'].__setitem__('base_log_sha256', '0' * 64),
+        lambda d: d['payload']['base_gate'].__setitem__('EXIT_REASON', 'NONZERO'),
+        lambda d: d['payload'].__setitem__('base_log_b64', '!!!not-b64!!!'),
+    ):
+        copy_doc = json.loads(orig_bytes.decode('utf-8'))
+        mut(copy_doc)
+        if copy_doc.get('source_payload_sha256') == doc['source_payload_sha256'] and mut is not None:
+            pass
+        entry.write_bytes(json.dumps(copy_doc).encode('utf-8'))
+        assert q2.try_load_base_cache(cdir, key, gate4_mode='grouped') is None
+
+    # Re-signed tampered payload where base_log_b64 lacks GROUPED_MARKER or PASS marker
+    bad_log = b'ALL 5 GATES PASSED\n'
+    bad_gate = q2._parse_gate_bytes(bad_log)
+    bad_payload = dict(payload, base_gate=bad_gate, base_log_sha256=bad_gate['LOG_SHA256'],
+                       base_log_b64=base64.b64encode(bad_log).decode('ascii'))
+    q2.store_base_cache(cdir, key, payload=bad_payload)
+    assert q2.try_load_base_cache(cdir, key, gate4_mode='grouped') is None
+    assert q2.try_load_base_cache(cdir, key, gate4_mode='sequential') is None
+
+    # Exact size boundaries (32 MiB envelope & 16 MiB log)
+    exact_log = b'ALL 5 GATES PASSED\n' + b'x' * (q2.MAX_BASE_CACHE_LOG_BYTES - 19)
+    eg = q2._parse_gate_bytes(exact_log)
+    ep = dict(payload, gate4_mode='sequential', base_gate=eg, base_log_sha256=eg['LOG_SHA256'],
+              base_log_b64=base64.b64encode(exact_log).decode('ascii'))
+    assert q2.store_base_cache(cdir, key, payload=ep)[1] is None
+    assert q2.try_load_base_cache(cdir, key, gate4_mode='sequential')['log_bytes'] == exact_log
+
+    over_log = exact_log + b'x'
+    og = q2._parse_gate_bytes(over_log)
+    op = dict(ep, base_gate=og, base_log_sha256=og['LOG_SHA256'],
+              base_log_b64=base64.b64encode(over_log).decode('ascii'))
+    q2.store_base_cache(cdir, key, payload=op)
+    assert q2.try_load_base_cache(cdir, key, gate4_mode='sequential') is None
+
+    # Exact 33554432-byte store succeeds; 33554433-byte store returns BASE_CACHE_OVERSIZED
+    probe_raw = (json.dumps({'schema_version': 1, 'cache_kind': 'base_verify_all', 'cache_key': key,
+                             'source_payload_sha256': '0' * 64, 'created_at_utc': '2026-11-29T00:00:00Z',
+                             'payload': {'pad': ''}}, sort_keys=True, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+    pad_len = q2.MAX_BASE_CACHE_BYTES - len(probe_raw)
+    assert q2.store_base_cache(cdir, key, payload={'pad': 'a' * pad_len})[1] is None
+    assert q2.store_base_cache(cdir, key, payload={'pad': 'a' * (pad_len + 1)}) == (None, 'BASE_CACHE_OVERSIZED')
+
+    oversized_key = 'e' * 64
+    (cdir / f'{oversized_key}.json').write_bytes(b'{' + b' ' * (q2.MAX_BASE_CACHE_BYTES - 1) + b'}')
+    assert q2.try_load_base_cache(cdir, oversized_key, gate4_mode='sequential') is None
+    (cdir / f'{oversized_key}.json').unlink()
+
+    # Eviction (> 32 entries) and non-cache file preservation
+    ev_dir = tmp_path / 'evict'
+    ev_dir.mkdir()
+    (ev_dir / 'notes.txt').write_bytes(b'keep me\n')
+    for idx in range(q2.MAX_BASE_CACHE_ENTRIES):
+        ek = f'{idx:064x}'
+        fp = ev_dir / f'{ek}.json'
+        fp.write_bytes(b'{}')
+        os.utime(fp, ns=((1000 + idx) * 10**9, (1000 + idx) * 10**9))
+    s_new, w_new = q2.store_base_cache(ev_dir, key, payload=payload)
+    assert s_new and w_new is None
+    hex_files = sorted(p.name for p in ev_dir.iterdir() if q2.BASE_CACHE_ENTRY_RX.fullmatch(p.name))
+    assert len(hex_files) == q2.MAX_BASE_CACHE_ENTRIES
+    assert f'{0:064x}.json' not in hex_files and f'{key}.json' in hex_files
+    assert (ev_dir / 'notes.txt').is_file()
+
+    # T-7: write/evict failures never raise and emit warnings
+    monkeypatch.setattr(os, 'replace', lambda s, d: (_ for _ in ()).throw(OSError('disk full')))
+    assert q2.store_base_cache(ev_dir, key, payload=payload) == (None, 'BASE_CACHE_WRITE_WARN:OSError')
+    assert not list(ev_dir.glob('tmp-*.tmp'))
+    monkeypatch.setattr(os, 'replace', orig_replace)
+
+    monkeypatch.setattr(Path, 'unlink', lambda self, missing_ok=False: (_ for _ in ()).throw(OSError('perm')))
+    s_ev, w_ev = q2.store_base_cache(ev_dir, 'b' * 64, payload=payload)
+    assert s_ev and w_ev == 'BASE_CACHE_EVICT_WARN:OSError'
+
+
+def test_td151_boundary_literals_and_mutant_killers(tmp_path, monkeypatch):
+    import base64
+    import locale
+    # Kill L50/L52 constant deltas, L231 _lf_sha_file, L315 node rc==0, L321 locale(False),
+    # L374 size<=33554432 + symlink + STMT_CALL_DELETE, L378 validate=True, L433 follow_symlinks=False,
+    # L268/L1045 fast=True ignoring gate4_timings.json.
+    src, patch, plan = _build_simulated_source(tmp_path)
+    (src / 'scripts' / 'gate4_timings.json').write_bytes(
+        json.dumps({'schema_version': 1, 'files': {'scripts/tests/test_a.py': 100.0}}).encode('utf-8')
+    )
+    subprocess.run(['git', '-C', str(src), 'add', '.'], check=True)
+    subprocess.run(['git', '-C', str(src), 'commit', '-qm', 'timings'], check=True)
+    base = subprocess.check_output(['git', '-C', str(src), 'rev-parse', 'HEAD'], text=True).strip()
+    pj = json.loads(plan.read_bytes())
+    pj['base_oid'] = base
+    plan.write_bytes((json.dumps(pj, sort_keys=True) + '\n').encode('utf-8'))
+
+    lf_f = tmp_path / 'crlf.txt'
+    lf_f.write_bytes(b'a\r\nb\r\n')
+    assert q2._lf_sha_file(lf_f) == hashlib.sha256(b'a\nb\n').hexdigest()
+
+    assert q2.MAX_BASE_CACHE_BYTES == 33554432
+    assert q2.MAX_BASE_CACHE_ENTRIES == 32
+
+    # execute_fast must stay at 1800 despite gate4_timings.json existing
+    fw = tmp_path / 'fast_w'
+    assert q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan), '--workdir', str(fw), '--fast']) == 0
+    assert json.loads((fw / 'fast-result.json').read_bytes())['EFFECTIVE_TIMEOUT_SEC'] == 1800
+
+    # node --version differing at rc==0 + locale.getpreferredencoding(False)
+    seen_locale_args = []
+    orig_pref = locale.getpreferredencoding
+    with monkeypatch.context() as mp:
+        mp.setattr(locale, 'getpreferredencoding', lambda do_setlocale=True: (seen_locale_args.append(do_setlocale), orig_pref(do_setlocale))[1])
+        mp.setattr(q2, 'cmd', _run_cmd_with_node((0, b'v24.21.0\n')))
+        tree = subprocess.check_output(['git', '-C', str(src), 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+        k24 = q2.compute_base_cache_key(base_oid=base, base_tree_oid=tree, baseclone=src, gate4_mode='sequential', groups_n=1, effective_timeout=1800, verify_env={})
+        assert seen_locale_args and all(a is False for a in seen_locale_args)
+        mp.setattr(q2, 'cmd', _run_cmd_with_node((0, b'v26.13.0\n')))
+        k26 = q2.compute_base_cache_key(base_oid=base, base_tree_oid=tree, baseclone=src, gate4_mode='sequential', groups_n=1, effective_timeout=1800, verify_env={})
+        assert k24 != k26
+
+    # try_load_base_cache: exact 33554432-byte JSON loads, 33554433-byte fails, symlink fails, b64 validate=True fails
+    cdir = tmp_path / 'c_lim'
+    log_raw = b'ALL 5 GATES PASSED\n'
+    eg = q2._parse_gate_bytes(log_raw)
+    pl = {'base_oid': base, 'base_tree_oid': tree, 'gate4_mode': 'sequential', 'gate4_groups_n': 1,
+          'base_rc': 0, 'base_gate': eg, 'base_log_sha256': eg['LOG_SHA256'],
+          'base_log_b64': base64.b64encode(log_raw).decode('ascii')}
+    q2.store_base_cache(cdir, 'a' * 64, payload=pl)
+    cfile = cdir / ('a' * 64 + '.json')
+    raw_c = cfile.read_bytes()
+    cfile.write_bytes(raw_c + b' ' * (33554432 - len(raw_c)))
+    assert q2.try_load_base_cache(cdir, 'a' * 64, gate4_mode='sequential') is not None
+    cfile.write_bytes(raw_c + b' ' * (33554433 - len(raw_c)))
+    assert q2.try_load_base_cache(cdir, 'a' * 64, gate4_mode='sequential') is None
+    cfile.write_bytes(raw_c)
+
+    b64_dirty = dict(pl, base_log_b64=pl['base_log_b64'][:4] + '!' + pl['base_log_b64'][4:])
+    q2.store_base_cache(cdir, 'b' * 64, payload=b64_dirty)
+    assert q2.try_load_base_cache(cdir, 'b' * 64, gate4_mode='sequential') is None
+
+    orig_is_file = Path.is_file
+    monkeypatch.setattr(Path, 'is_file', lambda self, follow_symlinks=True: False if (self.parent == cdir and not follow_symlinks) else orig_is_file(self))
+    assert q2.try_load_base_cache(cdir, 'a' * 64, gate4_mode='sequential') is None
+    # Also kill follow_symlinks=False on store_base_cache eviction
+    ev2 = tmp_path / 'ev_sym'
+    ev2.mkdir()
+    for idx in range(32):
+        (ev2 / f'{idx:064x}.json').write_bytes(b'{}')
+    sym_name = f'{999:064x}.json'
+    (ev2 / sym_name).write_bytes(b'{}')
+    os.utime(ev2 / sym_name, ns=(1_000_000_000, 1_000_000_000))
+    monkeypatch.setattr(Path, 'is_file', lambda self, follow_symlinks=True: False if (self.name == sym_name and not follow_symlinks) else orig_is_file(self))
+    q2.store_base_cache(ev2, 'c' * 64, payload=pl)
+    assert (ev2 / sym_name).exists()
+    monkeypatch.setattr(Path, 'is_file', orig_is_file)
+
+
+def test_td151_classify_base_candidate_grouped_marker_t5():
+    g_pass = {'FAILED_GATES': [], 'FAIL_IDS': [], 'EXIT_REASON': 'ALL_5_PASS', 'GROUPED_MARKER': True}
+    g_nomk = {'FAILED_GATES': [], 'FAIL_IDS': [], 'EXIT_REASON': 'ALL_5_PASS', 'GROUPED_MARKER': False}
+    assert q2.classify_base_candidate(0, 0, g_pass, g_pass, gate4_mode='grouped') == 'VERIFY_ALL_PASS'
+    assert q2.classify_base_candidate(0, 0, g_nomk, g_nomk, gate4_mode='sequential') == 'VERIFY_ALL_PASS'
+    for bg, cg in ((g_nomk, g_pass), (g_pass, g_nomk)):
+        with pytest.raises(q2.DraftError, match='VERIFY_GATE4_GROUPED_MARKER_MISSING'):
+            q2.classify_base_candidate(0, 0, bg, cg, gate4_mode='grouped')
+
+
+def test_td151_execute_cache_hit_miss_no_cache_and_resume(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv('CI', raising=False)
+    monkeypatch.delenv('GITHUB_ACTIONS', raising=False)
+    case_dir = tmp_path / 'inputs'
+    case_dir.mkdir()
+    source, patch, plan = _build_simulated_source(case_dir)
+    cache_dir = tmp_path / 'base_cache'
+    work1 = tmp_path / 'work1'
+    args1 = ['--source', str(source), '--patch', str(patch), '--plan', str(plan), '--workdir', str(work1),
+             '--base-cache-dir', str(cache_dir), '--gate4-mode', 'grouped', '--timeout', '120']
+    assert q2.main(args1) == 0
+    out1 = capsys.readouterr().out
+    assert 'EFFECTIVE_TIMEOUT_SEC=120' in out1
+    assert 'TIMEOUT_SOURCE=CLI_EXPLICIT' in out1
+    assert 'GATE4_MODE=grouped' in out1
+    assert 'BASE_CACHE=enabled:true hit:false stored:true' in out1
+    res1 = json.loads((work1 / 'draft-result.json').read_bytes())
+    assert res1['BASE_CACHE']['stored'] is True and res1['BASE_CACHE']['hit'] is False
+    base_log_bytes = (work1 / 'base_diff_verify_all-baseclone.log').read_bytes()
+
+    # Second run in different workdir with different patch hits cache and skips verify_all on baseclone
+    (source / 'docs/TASKBOARD.md').write_bytes(b'# task\nprevious\nsecond candidate line\n')
+    patch2 = case_dir / 'author2.patch'
+    patch2.write_bytes(subprocess.check_output(['git', '-C', str(source), 'diff', '--binary', '--', 'docs/TASKBOARD.md']))
+    subprocess.run(['git', '-C', str(source), 'checkout', '--', 'docs/TASKBOARD.md'], check=True)
+    work2 = tmp_path / 'work2'
+    verify_calls = []
+    orig_run_verify = q2._run_verify_clone
+
+    def spy_run_verify(work, name, *, eff_timeout, env, gate4_mode):
+        verify_calls.append(name)
+        return orig_run_verify(work, name, eff_timeout=eff_timeout, env=env, gate4_mode=gate4_mode)
+
+    monkeypatch.setattr(q2, '_run_verify_clone', spy_run_verify)
+    args2 = ['--source', str(source), '--patch', str(patch2), '--plan', str(plan), '--workdir', str(work2),
+             '--base-cache-dir', str(cache_dir), '--gate4-mode', 'grouped', '--timeout', '120']
+    assert q2.main(args2) == 0
+    out2 = capsys.readouterr().out
+    assert verify_calls == ['candclone']
+    assert 'BASE_CACHE=enabled:true hit:true stored:false' in out2
+    assert (work2 / 'base_diff_verify_all-baseclone.log').read_bytes() == base_log_bytes
+
+    # --resume succeeds on cached work2, and rejects drifted --gate4-mode
+    assert q2.main([*args2, '--resume']) == 0
+    capsys.readouterr()
+    assert q2.main(['--source', str(source), '--patch', str(patch2), '--plan', str(plan), '--workdir', str(work2),
+                    '--base-cache-dir', str(cache_dir), '--gate4-mode', 'sequential', '--timeout', '120', '--resume']) == 1
+    assert 'RESUME_GATE4_MODE_DRIFT' in capsys.readouterr().out
+
+    # --no-cache disables cache dir creation & lookup
+    no_cache_dir = tmp_path / 'unused_cache'
+    work3 = tmp_path / 'work3'
+    assert q2.main(['--source', str(source), '--patch', str(patch2), '--plan', str(plan), '--workdir', str(work3),
+                    '--base-cache-dir', str(no_cache_dir), '--no-cache', '--gate4-mode', 'sequential']) == 0
+    out3 = capsys.readouterr().out
+    assert 'BASE_CACHE=enabled:false hit:false stored:false' in out3
+    assert not no_cache_dir.exists()
+
+    # T-7 warning non-fatal in execute stdout
+    monkeypatch.setattr(q2, 'store_base_cache', lambda *a, **kw: (None, 'BASE_CACHE_WRITE_WARN:OSError'))
+    work4 = tmp_path / 'work4'
+    assert q2.main(['--source', str(source), '--patch', str(patch2), '--plan', str(plan), '--workdir', str(work4),
+                    '--base-cache-dir', str(tmp_path / 'empty_cache'), '--gate4-mode', 'sequential']) == 0
+    assert 'BASE_CACHE_WARNING=BASE_CACHE_WRITE_WARN:OSError' in capsys.readouterr().out
+
+    # --fast forwards explicit timeout
+    work_fast = tmp_path / 'work_fast'
+    assert q2.main(['--fast', '--source', str(source), '--patch', str(patch2), '--plan', str(plan),
+                    '--workdir', str(work_fast), '--timeout', '95']) == 0
+    fdoc = json.loads((work_fast / 'fast-result.json').read_bytes())
+    assert fdoc['EFFECTIVE_TIMEOUT_SEC'] == 95 and fdoc['TIMEOUT_SOURCE'] == 'CLI_EXPLICIT'
+
+
+def test_td151_nonzero_base_never_cached_and_grouped_record_checked(tmp_path, monkeypatch, capsys):
+    case_dir = tmp_path / 'nz'
+    case_dir.mkdir()
+    source, patch, plan = _build_simulated_source(case_dir)
+    (source / 'scripts' / 'verify_all.py').write_bytes(
+        b'import sys\nprint("FAILED scripts/tests/test_x.py::test_a - err")\n'
+        b'print("FAILED gates (1): unit_tests")\nsys.exit(1)\n'
+    )
+    subprocess.run(['git', '-C', str(source), 'add', 'scripts/verify_all.py'], check=True)
+    subprocess.run(['git', '-C', str(source), 'commit', '-qm', 'nz'], check=True)
+    p = json.loads(plan.read_bytes())
+    p['base_oid'] = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
+    plan.write_bytes(json.dumps(p, sort_keys=True).encode('utf-8'))
+
+    nz_cache = tmp_path / 'nz_cache'
+    work_nz = tmp_path / 'work_nz'
+    assert q2.main(['--source', str(source), '--patch', str(patch), '--plan', str(plan),
+                    '--workdir', str(work_nz), '--base-cache-dir', str(nz_cache)]) == 0
+    assert not nz_cache.exists()
+    assert json.loads((work_nz / 'draft-result.json').read_bytes())['overall'] == 'BASE_EQUIVALENT_NONZERO'
+
+    # Grouped .gate4-groups.json record check (valid PASS vs FAIL/corrupt)
+    w_rec = tmp_path / 'w_rec'
+    (w_rec / 'baseclone').mkdir(parents=True)
+    monkeypatch.setattr(q2, 'cmd', lambda args, cwd, **kw: (0, b'ALL 5 GATES PASSED\n'))
+    (w_rec / 'base_diff_verify_all-baseclone.log').write_bytes(b'GATE4_GROUPS_RESULT status=PASS\nALL 5 GATES PASSED\n')
+    rec = w_rec / 'base_diff_verify_all-baseclone.gate4.gate4-groups.json'
+    rec.write_bytes(json.dumps({'schema_version': 1, 'status': 'PASS'}).encode('utf-8'))
+    assert q2._run_verify_clone(w_rec, 'baseclone', eff_timeout=60, env={}, gate4_mode='grouped')[0] == 0
+    rec.write_bytes(json.dumps({'schema_version': 1, 'status': 'FAIL'}).encode('utf-8'))
+    with pytest.raises(q2.DraftError, match='VERIFY_GATE4_GROUPED_MARKER_MISSING'):
+        q2._run_verify_clone(w_rec, 'baseclone', eff_timeout=60, env={}, gate4_mode='grouped')
+    rec.write_bytes(b'{bad')
+    with pytest.raises(q2.DraftError, match='VERIFY_GATE4_GROUPED_MARKER_MISSING'):
+        q2._run_verify_clone(w_rec, 'baseclone', eff_timeout=60, env={}, gate4_mode='grouped')
+
+
+def test_td151_atomic_json_flushes_and_fsyncs(tmp_path, monkeypatch):
+    real_open = builtins.open
+    events = []
+
+    class _SpyFile:
+        def __init__(self, inner):
+            self._inner = inner
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, *a):
+            return self._inner.__exit__(*a)
+
+        def write(self, data):
+            return self._inner.write(data)
+
+        def flush(self):
+            events.append('flush')
+            return self._inner.flush()
+
+        def fileno(self):
+            return self._inner.fileno()
+
+    def spy_open(file, mode='r', *a, **kw):
+        f = real_open(file, mode, *a, **kw)
+        return _SpyFile(f) if mode == 'xb' else f
+
+    real_fsync = os.fsync
+
+    def spy_fsync(fd):
+        events.append('fsync')
+        return real_fsync(fd)
+
+    monkeypatch.setattr(q2, 'open', spy_open, raising=False)
+    monkeypatch.setattr(q2.os, 'fsync', spy_fsync)
+    target = tmp_path / 'a.json'
+    q2.atomic_json(target, {'k': 1})
+    assert events == ['flush', 'fsync']
+    assert json.loads(target.read_bytes()) == {'k': 1}
+
+
+def test_td151_classify_base_candidate_guards():
+    g_pass = {'FAILED_GATES': [], 'FAIL_IDS': [], 'EXIT_REASON': 'ALL_5_PASS'}
+    g_no_reason = {'FAILED_GATES': [], 'FAIL_IDS': []}
+    same_nz = {'FAILED_GATES': ['unit_tests'], 'FAIL_IDS': ['scripts/tests/test_a.py::test_x']}
+
+    with pytest.raises(q2.DraftError, match='VERIFY_EXIT_DIFFERENT'):
+        q2.classify_base_candidate(0, 1, g_pass, g_pass)
+    for code in (124, 125, 127):
+        with pytest.raises(q2.DraftError, match='VERIFY_TIMEOUT_OR_LAUNCH_FAILED'):
+            q2.classify_base_candidate(code, code, same_nz, same_nz)
+    for code in (126, 128):
+        assert q2.classify_base_candidate(code, code, same_nz, same_nz) == 'BASE_EQUIVALENT_NONZERO'
+
+    with pytest.raises(q2.DraftError, match='VERIFY_FAILED_GATES_DIFFERENT'):
+        q2.classify_base_candidate(
+            1, 1,
+            {'FAILED_GATES': ['unit_tests'], 'FAIL_IDS': []},
+            {'FAILED_GATES': ['webapp_tests'], 'FAIL_IDS': []},
+        )
+    for bg, cg in ((g_no_reason, g_pass), (g_pass, g_no_reason)):
+        with pytest.raises(q2.DraftError, match='VERIFY_PASS_MARKER_MISSING'):
+            q2.classify_base_candidate(0, 0, bg, cg)
+
+    g_fg = {'FAILED_GATES': ['unit_tests'], 'FAIL_IDS': [], 'EXIT_REASON': 'ALL_5_PASS'}
+    g_fid = {'FAILED_GATES': [], 'FAIL_IDS': ['a.py::t'], 'EXIT_REASON': 'ALL_5_PASS'}
+    for bg, cg in ((g_fg, g_fg), (g_pass, g_fid), (g_fid, g_pass)):
+        with pytest.raises(q2.DraftError, match='VERIFY_ZERO_WITH_FAILURE_DATA'):
+            q2.classify_base_candidate(0, 0, bg, cg)
+
+
+def test_td151_prepare_clones_workdir_guard(tmp_path, monkeypatch):
+    class _StopAfterGuard(RuntimeError):
+        pass
+
+    dummy = tmp_path / 'dummy'
+    nonempty = tmp_path / 'nonempty'
+    nonempty.mkdir()
+    (nonempty / 'old.txt').write_bytes(b'x')
+    with pytest.raises(q2.DraftError, match='WORKDIR_NOT_EMPTY'):
+        q2._prepare_clones(
+            dummy, dummy, dummy, nonempty, None, None,
+            base='a' * 40, pj={}, allowed=set(), synthetic=False, clone_names=('candclone',),
+        )
+
+    regfile = tmp_path / 'regfile'
+    regfile.write_bytes(b'x')
+    with pytest.raises(q2.DraftError, match='WORKDIR_NOT_EMPTY'):
+        q2._prepare_clones(
+            dummy, dummy, dummy, regfile, None, None,
+            base='a' * 40, pj={}, allowed=set(), synthetic=False, clone_names=('candclone',),
+        )
+
+    empty_dir = tmp_path / 'empty_dir'
+    empty_dir.mkdir()
+    monkeypatch.setattr(q2, 'cmd', lambda *a, **kw: (_ for _ in ()).throw(_StopAfterGuard()))
+    with pytest.raises(_StopAfterGuard):
+        q2._prepare_clones(
+            dummy, dummy, dummy, empty_dir, None, None,
+            base='a' * 40, pj={}, allowed=set(), synthetic=False, clone_names=('candclone',),
+        )
+
+
+def test_td151_execute_fast_guards_and_outputs(tmp_path, monkeypatch, capsys):
+    with pytest.raises(q2.DraftError, match='FAST_RESUME_NOT_ALLOWED'):
+        q2.execute_fast(SimpleNamespace(resume=True))
+
+    base = 'b' * 40
+    hashes = {
+        'BASE_OID': base,
+        'AUTHOR_SHA256': 'a' * 64,
+        'PLAN_SHA256': 'p' * 64,
+        'TOOL_SHA256': 't' * 64,
+        'ENV_SHA256': 'e' * 64,
+        'CACHE_KEY_SHA256': 'k' * 64,
+    }
+    monkeypatch.setattr(q2, 'resolve_gate4_mode', lambda raw: ('sequential', 1))
+    monkeypatch.setattr(q2, 'resolve_effective_timeout', lambda raw, **kw: (120, 'CLI_EXPLICIT'))
+    monkeypatch.setattr(q2, '_prepare_clones', lambda *a, **kw: kw['clone_names'])
+    monkeypatch.setattr(q2, 'verify_stage', lambda cand, stage, work, timeout=None: (
+        {'STATUS': 'PASS', 'GENERATED_SHA256': {'docs/GEN.md': 'c' * 64}}
+        if stage == 'generate' else {'STATUS': 'PASS'}
+    ))
+    monkeypatch.setattr(q2, 'git', lambda repo, *args: base if args == ('rev-parse', 'HEAD') else '')
+    monkeypatch.setattr(q2, 'candidate_digest', lambda work: 'd' * 64)
+    monkeypatch.setattr(q2, '_collect_s1_registry_summary', lambda cand: None)
+    monkeypatch.setattr(q2, '_collect_cap_count_summary', lambda cand: None)
+    monkeypatch.setattr(q2, '_collect_todo_ledger_review', lambda cand: ({'open_total': 1}, ['TODO_LEDGER_FAST_LINE=OK']))
+
+    for idx, (syn, fstat, expected_fv) in enumerate((
+        (True, 'SYNTHETIC_MINI_REPO_ONLY', 'SYNTHETIC'),
+        (False, 'NOT_APPLICABLE_NO_FOCUSED', 'NOT_APPLICABLE'),
+        (False, 'PASS', 'REAL'),
+    )):
+        wdir = tmp_path / f'fast_{idx}'
+        wdir.mkdir()
+        monkeypatch.setattr(q2, '_validate_inputs', lambda ns, wd=wdir, s=syn: (
+            tmp_path / 'src', tmp_path / 'p.patch', tmp_path / 'plan.json', wd,
+            None, None, s, base, {'required_paths': [], 'allowed_paths': []}, set(), hashes,
+        ))
+        monkeypatch.setattr(q2, 'fast_validate_stage', lambda *a, st=fstat, **kw: {'STATUS': st})
+        rc = q2.execute_fast(SimpleNamespace(resume=False, gate4_mode=None, timeout=120))
+        out = capsys.readouterr().out
+        assert rc == 0
+        assert 'TODO_LEDGER_FAST_LINE=OK' in out
+        doc = json.loads((wdir / 'fast-result.json').read_bytes())
+        assert doc['GENERATED_SHA256'] == {'docs/GEN.md': 'c' * 64}
+        assert doc['FAST_VALIDATE'] == expected_fv
+
+
+def test_td151_execute_resume_journal_and_outputs(tmp_path, monkeypatch, capsys):
+    base = 'e' * 40
+    hashes = {
+        'BASE_OID': base,
+        'AUTHOR_SHA256': 'a' * 64,
+        'PLAN_SHA256': 'p' * 64,
+        'TOOL_SHA256': 't' * 64,
+        'ENV_SHA256': 'e' * 64,
+        'CACHE_KEY_SHA256': 'k' * 64,
+    }
+    monkeypatch.setattr(q2, 'resolve_gate4_mode', lambda raw: ('sequential', 1))
+    monkeypatch.setattr(q2, 'resolve_effective_timeout', lambda raw, **kw: (120, 'CLI_EXPLICIT'))
+
+    # 1) Missing .fast must not dispatch execute_fast; missing journal fails RESUME_STATE_MISSING
+    monkeypatch.setattr(q2, 'execute_fast', lambda ns: (_ for _ in ()).throw(AssertionError('must not call execute_fast')))
+    w_miss = tmp_path / 'w_miss'
+    w_miss.mkdir()
+    monkeypatch.setattr(q2, '_validate_inputs', lambda ns: (
+        tmp_path / 'src', tmp_path / 'p.patch', tmp_path / 'plan.json', w_miss,
+        None, None, False, base, {'required_paths': [], 'allowed_paths': []}, set(), hashes,
+    ))
+    with pytest.raises(q2.DraftError, match='RESUME_STATE_MISSING'):
+        q2.execute(SimpleNamespace(resume=True, gate4_mode=None, timeout=None, no_cache=True, base_cache_dir=None))
+
+    # 2) Present journal but missing candclone/.git fails RESUME_CLONE_MISSING
+    w_clone = tmp_path / 'w_clone'
+    w_clone.mkdir()
+    (w_clone / 'draft-state.json').write_bytes(json.dumps({
+        'schema_version': 1,
+        'HASHES': hashes,
+        'GATE4_MODE': 'sequential',
+        'completed': [],
+    }).encode('utf-8'))
+    monkeypatch.setattr(q2, '_validate_inputs', lambda ns: (
+        tmp_path / 'src', tmp_path / 'p.patch', tmp_path / 'plan.json', w_clone,
+        None, None, False, base, {'required_paths': [], 'allowed_paths': []}, set(), hashes,
+    ))
+    with pytest.raises(q2.DraftError, match='RESUME_CLONE_MISSING'):
+        q2.execute(SimpleNamespace(resume=True, gate4_mode=None, timeout=None, no_cache=True, base_cache_dir=None))
+
+    # 3) Initial atomic_json(journal, state) persists schema_version=1 before STAGES loop
+    class _AbortStage1(RuntimeError):
+        pass
+
+    w_init = tmp_path / 'w_init'
+    w_init.mkdir()
+    monkeypatch.setattr(q2, '_validate_inputs', lambda ns: (
+        tmp_path / 'src', tmp_path / 'p.patch', tmp_path / 'plan.json', w_init,
+        None, None, True, base, {'required_paths': [], 'allowed_paths': []}, set(), hashes,
+    ))
+    monkeypatch.setattr(q2, '_prepare_clones', lambda *a, **kw: kw['clone_names'])
+    monkeypatch.setattr(q2, 'candidate_digest', lambda work: 'd' * 64)
+    monkeypatch.setattr(q2, 'git', lambda repo, *args: (
+        '1' * 40 if args == ('rev-parse', 'HEAD^{tree}') else (base if args == ('rev-parse', 'HEAD') else '')
+    ))
+    monkeypatch.setattr(q2, 'verify_stage', lambda *a, **kw: (_ for _ in ()).throw(_AbortStage1()))
+    with pytest.raises(_AbortStage1):
+        q2.execute(SimpleNamespace(fast=False, resume=False, gate4_mode=None, timeout=120, no_cache=True, base_cache_dir=None))
+    jdoc = json.loads((w_init / 'draft-state.json').read_bytes())
+    assert jdoc['schema_version'] == 1 and jdoc['completed'] == []
+
+    # 4) Full execute updates GENERATED_SHA256 and prints TODO_LEDGER_REVIEW lines
+    w_full = tmp_path / 'w_full'
+    w_full.mkdir()
+    monkeypatch.setattr(q2, '_validate_inputs', lambda ns: (
+        tmp_path / 'src', tmp_path / 'p.patch', tmp_path / 'plan.json', w_full,
+        None, None, True, base, {'required_paths': [], 'allowed_paths': []}, set(), hashes,
+    ))
+    monkeypatch.setattr(q2, 'verify_stage', lambda cand, stage, work, timeout=None: (
+        {'STATUS': 'PASS', 'GENERATED_SHA256': {'docs/GEN2.md': 'f' * 64}}
+        if stage == 'generate' else {'STATUS': 'PASS'}
+    ))
+    monkeypatch.setattr(q2, '_run_base_diff_verify_all', lambda *a, **kw: (
+        {'STATUS': 'VERIFY_ALL_PASS'}, {'enabled': False, 'hit': False, 'stored': False}
+    ))
+    monkeypatch.setattr(q2, '_collect_s1_registry_summary', lambda cand: None)
+    monkeypatch.setattr(q2, '_collect_cap_count_summary', lambda cand: None)
+    monkeypatch.setattr(q2, '_collect_todo_ledger_review', lambda cand: ({'open_total': 2}, ['TODO_LEDGER_EXEC_LINE=OK']))
+    rc = q2.execute(SimpleNamespace(fast=False, resume=False, gate4_mode=None, timeout=120, no_cache=True, base_cache_dir=None))
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert 'TODO_LEDGER_EXEC_LINE=OK' in out
+    rdoc = json.loads((w_full / 'draft-result.json').read_bytes())
+    assert rdoc['schema_version'] == 1
+    assert rdoc['GENERATED_SHA256'] == {'docs/GEN2.md': 'f' * 64}
+
+
+def test_td151_r2_grouped_record_strict_b2(tmp_path, monkeypatch):
+    def _setup(sub, stdout):
+        w = tmp_path / sub
+        (w / 'baseclone').mkdir(parents=True)
+        monkeypatch.setattr(q2, 'cmd', lambda args, cwd, **kw: (0, b''))
+        (w / 'base_diff_verify_all-baseclone.log').write_bytes(stdout)
+        return w
+
+    w_miss = _setup('w_miss', b'GATE4_GROUPS_RESULT status=PASS collected=1\nALL 5 GATES PASSED\n')
+    with pytest.raises(q2.DraftError, match='VERIFY_GATE4_GROUPED_MARKER_MISSING'):
+        q2._run_verify_clone(w_miss, 'baseclone', eff_timeout=60, env={}, gate4_mode='grouped')
+
+    w_seq_fb = _setup('w_seq_fb', b'GATE4_GROUPS mode=SEQUENTIAL reason=GROUP_COUNT_BELOW_2 groups=1\nALL 5 GATES PASSED\n')
+    rc, gate, _ = q2._run_verify_clone(w_seq_fb, 'baseclone', eff_timeout=60, env={}, gate4_mode='grouped')
+    assert rc == 0 and gate['GROUPED_MARKER'] is True
+
+    w_nz = tmp_path / 'w_nz'
+    (w_nz / 'baseclone').mkdir(parents=True)
+    monkeypatch.setattr(q2, 'cmd', lambda args, cwd, **kw: (1, b''))
+    (w_nz / 'base_diff_verify_all-baseclone.log').write_bytes(b'FAILED gates (1): unit_tests\n')
+    rc_nz, _, _ = q2._run_verify_clone(w_nz, 'baseclone', eff_timeout=60, env={}, gate4_mode='grouped')
+    assert rc_nz == 1
+
+    w_seq = _setup('w_seq', b'ALL 5 GATES PASSED\n')
+    rc_s, _, _ = q2._run_verify_clone(w_seq, 'baseclone', eff_timeout=60, env={}, gate4_mode='sequential')
+    assert rc_s == 0
+
+
+def test_td151_r2_fast_ignores_existing_gate4_timings_b1(tmp_path):
+    src = tmp_path / 'repo'
+    (src / 'scripts').mkdir(parents=True)
+    (src / 'scripts' / 'gate4_timings.json').write_bytes(json.dumps({
+        'schema_version': 1, 'files': {'scripts/tests/test_a.py': 5000.0},
+    }).encode('utf-8'))
+    assert q2.resolve_effective_timeout(None, source=src, gate4_mode='grouped', groups_n=2, fast=True) == (1800, 'AUTO_FALLBACK')
+    assert q2.resolve_effective_timeout(None, source=src, gate4_mode='sequential', groups_n=1, fast=True) == (1800, 'AUTO_FALLBACK')
+
+
+def test_td151_r2_execute_fast_requests_fast_timeout_b1(tmp_path, monkeypatch):
+    seen = {}
+
+    class _Stop(Exception):
+        pass
+
+    def spy(raw, **kw):
+        seen.update(kw)
+        raise _Stop()
+
+    monkeypatch.setattr(q2, '_validate_inputs', lambda ns: (
+        tmp_path, None, None, tmp_path / 'w', None, None, True, 'b' * 40, {}, set(), {},
+    ))
+    monkeypatch.setattr(q2, 'resolve_gate4_mode', lambda raw: ('sequential', 1))
+    monkeypatch.setattr(q2, 'resolve_effective_timeout', spy)
+    with pytest.raises(_Stop):
+        q2.execute_fast(SimpleNamespace(resume=False, gate4_mode=None, timeout=None))
+    assert seen.get('fast') is True
 
 
 def test_full_five_steps_end_to_end_and_cached_resume(tmp_path):

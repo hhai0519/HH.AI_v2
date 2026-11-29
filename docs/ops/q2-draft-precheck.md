@@ -4,7 +4,7 @@
 
 ```text
 python scripts/draft_precheck.py --fast --source <exact-clean-full-base-clone> --patch <reviewed-author.patch> --plan <exact-plan.json> --definition <canonical-definition.json> --prompt <canonical-prompt.txt> --workdir <new-empty-disposable-directory>
-python scripts/draft_precheck.py --source <exact-clean-full-base-clone> --patch <reviewed-author.patch> --plan <exact-plan.json> --definition <canonical-definition.json> --prompt <canonical-prompt.txt> --workdir <new-empty-disposable-directory>
+python scripts/draft_precheck.py --source <exact-clean-full-base-clone> --patch <reviewed-author.patch> --plan <exact-plan.json> --definition <canonical-definition.json> --prompt <canonical-prompt.txt> --workdir <new-empty-disposable-directory> [--base-cache-dir <outside-dir>] [--gate4-mode grouped|sequential] [--timeout <1..14400>]
 python scripts/draft_precheck.py --source <same-base> --patch <same-patch> --plan <same-plan> --definition <same-definition> --prompt <same-prompt> --workdir <same-disposable-directory> --resume
 ```
 
@@ -47,5 +47,15 @@ SHA 格式 lint：只掃作者 patch **新增的四份狀態文件行**；`SHA25
    - **A1 輸出形式矩陣並行**：第三步四環境矩陣改為同時執行，每個 `pytest` 行程指定獨立 `--basetemp`；僅於並行執行才出現之失敗，該輪改回依序執行並將競爭情形登錄待辦。
    - **A2 試錯成本排序與快慢分離**：作者化試錯依成本遞增排列並失敗即停（語法／lint → `prompt_builder` → `--fast` → 只跑本批變更測試檔 `-x` → 矩陣 → 自我突變 → `batch_sim`）；`--sw`／`--lf` 僅用於試錯階段並指定獨立暫存快取目錄，正式交付證據仍以 `-p no:cacheprovider` 完整重跑，且交付包與提示詞內之證據命令不得含 `--sw`／`--lf`。
    - **A3 主控台精簡與日誌落盤**：長任務僅輸出簡短進度／結果摘要行，完整細節寫入檔案並納入證據包雜湊核對。
+5. **含程式批次三項固定流程（USER 常設決定，2026-11-29，D-PROC-261129=A）**：
+   - **突變測試前先列清單**：執行 `diff_ast_mutate.py` 或 `dso_verify.py` 前，先以相同 `--max-mutants` 與 `--qualname` 範圍執行 `--list` 確認突變總數與涵蓋質名再跑全量；新增的快速單元測試固定置於慢速整合測試之前，以配合 `-x` 快速擊殺突變。
+   - **先送規格短複核再寫程式**：凡含程式或規格調整之批次，寫程式前先送 `SPEC_TABLES` 短複核並取得 `0/0`（前輪複核已明確界定修復範圍之閉環 R2+ 修正批得依上輪清單免重送）。
+   - **Step D 雙環境 `canonical_sha256` 一致性**：交付 D-SO 前，Base `scripts/dso_verify.py` 須在本機原環境與離線 Docker Linux 2-CPU（`--network=none --cpus=2 --cpuset-cpus=0,1 -e PYTHON_CPU_COUNT=2` 等效 2 核心環境）各執行一次，兩份 `canonical_sha256` 必須完全一致且 `0 SURVIVED` 始得送件。
+
+## TD-151 預查加速契約（Base `verify_all` 快取、隔離分組第 4 關與動態逾時）
+
+- **Base `verify_all` 外置選用快取（`--base-cache-dir`／`--no-cache`）**：預設關閉；啟用時以 `validate_base_cache_dir` 嚴格禁止符號連結、非目錄、`.git` 目錄以及與 `--source`、`--workdir` 或含 `authors.json`／`author.patch` 之套件目錄重疊（`realpath`＋`normcase`＋`commonpath` 失敗即阻斷 `BASE_CACHE_UNSAFE_PATH`）。快取鍵依 Unified Cache Contract v1（`schema_version=1`、`cache_kind="base_verify_all"`）綁定 `base_oid`、`base_tree_oid`、執行中之 `draft_precheck.py` 與同目錄 `bounded_process.py` LF SHA-256、lockfiles（`uv.lock`／`pyproject.toml`／`requirements.txt`／`.nvmrc`／`.node-lts-version`）、`importlib.metadata` 套件清單、`runtime_env`（OS／Python／Git／Node／編碼環境／環境變數與 `has_TEMP`/`has_TMP`/`has_TMPDIR`／`clone_git_config`）及 `gate4_mode`／`gate4_groups_n`／`effective_timeout_sec`；快取鍵不含 UTC／本機日期（若 `verify_all` 含依當天日期判斷之檢查，跨日舊快取僅可能導致 Base PASS／Candidate FAIL 之安全方向誤判失敗，絕不誤放行，遇此情況加 `--no-cache` 重跑即可）。僅在 `baseclone` 通過（`rc==0`、`ALL 5 GATES PASSED`、無失敗閘門與節點、分組模式具群組通過標記）時以 `mkstemp`＋`flush`＋`os.fsync`＋`os.replace` 原子寫入並維持最多 32 筆（上限 32 MiB／解碼日誌 16 MiB），絕不快取 `candclone` 或非零 Base；讀取驗證任一失敗靜默回退重跑，寫入／驅逐失敗僅印 `BASE_CACHE_WARNING=...` 不中斷預查。命中時將驗證後之完整 Base 日誌寫回 `base_diff_verify_all-baseclone.log`，完整相容 `--resume`（續跑並核對 `GATE4_MODE` 一致）。
+- **與 CI 隔離之分組平行第 4 關（`--gate4-mode grouped|sequential`）**：非 CI 環境依 `gate4_groups.group_count(cpu_count)` 自動選擇（`>=2` 採 `grouped`，否則 `sequential`）；CI／`GITHUB_ACTIONS` 下強制 `sequential` 並禁止 `--gate4-mode grouped`（`GATE4_MODE_FORBIDDEN_IN_CI`）。執行 `verify_all.py` 前自子行程環境移除 `HHAI_BATCH_SIM_ROOT`、`HHAI_GATE_DURATIONS_PREFIX` 與 `PYTEST_ADDOPTS` 之 `-p scripts.gate_durations`，分組模式改將 `HHAI_GATE_DURATIONS_PREFIX` 指向 `--workdir` 內，避免污染任何 W2 執行器期間記錄；分組綠燈須同時具備 stdout 之 `GATE4_GROUPS_RESULT status=PASS` 與磁碟診斷檔 `base_diff_verify_all-<clone>.gate4.gate4-groups.json`（`status=PASS`），唯有 stdout 明示 `GATE4_GROUPS mode=SEQUENTIAL reason=...` 退回循序時才允許免附診斷檔，其餘分組通過若缺診斷檔或內容非 `status=PASS` 一律以 `VERIFY_GATE4_GROUPED_MARKER_MISSING` 失敗。
+- **動態逾時預算（`--timeout 1..14400`）**：未指定 `--timeout` 時，依據 `scripts/gate4_timings.json` 計算預期總時長並乘以 `2.5`、夾於 `[floor, 7200]`（`grouped` 下限 `3600`、`sequential` 下限 `1800`；無表或 `--fast` 回退 `3600`／`1800`）；顯式 `--timeout` 須為 `1..14400` 整數（非布林），否則 `INVALID_TIMEOUT`。`draft-state.json`、`draft-result.json`（及 `--fast` 之 `fast-result.json`）與標準輸出皆固定記錄 `EFFECTIVE_TIMEOUT_SEC`、`TIMEOUT_SOURCE`、`GATE4_MODE` 與 `BASE_CACHE` 狀態。
 
 後續待辦（E27 N2–N6，NON_BLOCKING／NOT IMPLEMENTED）：N2 E24 衍生來源直接取用 `generate_rule_traceability.SCAN_SCOPE_PATTERNS`；N3 workdir 排他鎖；N4 環境指紋加 pytest／套件版本；N5 canonical MINISIM 可選 `--minisim` 階段；N6 CHECK20 `_c20_column_failures` 公開穩定 API。以上不得在本批報作已完成。

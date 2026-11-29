@@ -1,0 +1,15 @@
+# 任務看板批次紀錄封存 0024
+
+> 本檔由 `scripts/taskboard_archive.py records-apply` 產生，寫成後不得修改。清單與每則的 SHA-256 在 `TASKBOARD-ARCHIVE-MANIFEST.json` 的 `record_archives`，由 CHECK 29 逐位元組核對，並以 git 在封存當時 checkpoint 的 `docs/TASKBOARD.md` 逐行比對原文。
+> 封存不是刪除：下列各則是封存當時 `docs/TASKBOARD.md` 批次紀錄的原文（含續行），逐字保留。
+> 封存批次：B117-TD151-DRAFT-PRECHECK-SPEEDUP-R3-261129；封存當時 checkpoint：`ea21b3e6ccea557c5e3028f49b2657e8b44bddc4`；看板保留數：5
+
+## 封存紀錄
+
+### B117-TD136B-DSO-VERIFY-R2-261126
+
+- 原位置：`docs/TASKBOARD.md` 第 132 行起，共 1 行（封存前）
+
+````text
+**B-117／TD-136b D-SO 一鍵複核工具 scripts/dso_verify.py、N1／N2 收尾、TD-136 與 S1C-023 結案（2026-11-26；本批 B117-TD136B-DSO-VERIFY-R2-261126）**：一句話：完成 D-SO 一鍵複核工具與規範清單契約，並依使用者裁決結案 TD-136 與 S1C-023。一、前批結案與電源第 13 樣本：獨立 Macro PASS／POST-MAIN VERIFIED 前批 B117-TD136A-MUTATE-QUALNAME-R1-261126（9d76f907bfa81e43c12feadabef82464a41d8e46，唯一 parent 0eb6958687a5b9b3b2cb88ae33c3322bade9eefe，11/11 作者檔與 R1 一致；candidate Run 45778195761 與 post-main Run 45788669626 雙 job 各雙 Node 全過、10 項隔離檢查 PASS、audit_packet 17/17 MATCH）；D6 治理凍結由 8 更新為 9/20（R1 執行前依 D-SO N1 改版為 R2 屬非 S1 執行前修正，D6 計數不歸零，起算不變）。補記第 13 個第 4 關樣本（第 1 個完整純電池樣本；來源：USER 本機 Dashboard site/status/power-log.json segs［開始毫秒, 結束毫秒, 狀態, 該段最低電量%］與 overview.json 批次 steps 欄位 via 第二意見 2026-11-26）：production 2026-11-26 15:13:13.1–16:01:41.2（2908.1 秒，battery 2337.3／ac 564.0／unknown 6.8）、PRECOMMIT 區段 steps.generate 15:27:43.850–steps.precommit 15:48:35.095（1251.2 秒，battery 1251.2 秒全程電池，第 4 關 total_sec=1201.3 秒在內，所屬電池區段 14:53:48.078–15:52:10.424 最低 66%）、晉級 17:04:25.1–17:16:06.5（701.4 秒，ac 701.4 秒，最低 62%，當下百分比未記錄）。二、USER 裁決與 N1／N2：（一）D-S1C023-261126=A：以第 13 個純電池 1201.3 秒樣本結案 S1C-023（planned 轉 fixed，fixedIn=B117-D9-GATE4-GROUPS-R2-261121，依 D4 填 not_injectable，理由為電池與整機負載屬環境因素無法於 repo 注入）並同步更新 test_s1_registry.py；（二）D-TD097-261126=B：TD-097 不觸發，觸發判定以插電樣本為準、電池樣本只記錄；（三）N1（TD-134）：docs/ops/td134-diff-ast-mutate.md 補齊 diff_ast_mutate 1.1.0 全部 15 項 exit-2 判定優先序（含 RESTORE_FAILED 與 TEST_LAUNCH_ERROR），test_diff_ast_mutate.py 新增表格驅動 test_n1_exit2_precedence_order 鎖定；（四）N2（s1-registry）：修正 s1-registry.json S1C-023 followUp.note 之 B117-AUD-TAKEOVER-STATE-R1-261126 措辭。三、本批程式與工具（TD-136b R2，D-SO／E24 REQUIRED／E27 適用；B117-TD136B-DSO-VERIFY-R1-261126 經第二意見 D-SO BLOCKING 0／NON_BLOCKING 1 並已比對跨平台 canonical_sha256 一致，依 N1 改版）：新增 scripts/dso_verify.py（v1.0.0／schema 1：安全解壓兩階段先檢後寫 200／10MiB／50MiB 拒 ..／反斜線／冒號／重複／casefold／檔案與目錄前綴衝突［如 a vs a/b、A vs a/b］／解壓 OSError 轉 UNSAFE_ARCHIVE／空白句點結尾／COM¹–³／LPT¹–³／CONIN$／CONOUT$／symlink／非常規檔；雙隔離目錄＋added-lines＋TASKBOARD-RECORDS 忠實度；CONTRACT_QUALNAMES_BY_FILE AST 檢查 CONTRACT_QUALNAME_STALE exit 2；僅異動 diff_ast_mutate.py 或明確指定才傳 --qualname；嚴格白名單 canonical_sha256 與 Windows×2 預算 4500>4080 秒）、scripts/tests/test_dso_verify.py（含 3 組檔案／目錄衝突 CLI exit 2＋JSON 與目錄 mkdir OSError 負例）與 docs/ops/dso-verify.md；draft_precheck.FINGERPRINT_TOOLS 納入 dso_verify.py（更新 q2-draft-precheck.md 與 test_draft_precheck.py）。四、搬移與清冊：以 records-apply（keep 5）搬移最舊 1 則（B117-BETA2-D4-CAP-S1DRAFT-R4-261124）至 docs/archive/TASKBOARD-RECORDS-0018.md（看板維持 6 則）；TD-136 結案，累計 137 項（結案 53、承接 41、開放 43），NEXT_SLICE 推向 TD-132。新增待辦：無。
+````

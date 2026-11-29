@@ -1259,6 +1259,22 @@
      "unit_bytes": 3618
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0024.md",
+   "batch": "B117-TD151-DRAFT-PRECHECK-SPEEDUP-R3-261129",
+   "checkpoint_oid": "ea21b3e6ccea557c5e3028f49b2657e8b44bddc4",
+   "file_sha256": "ed53830aa10227aebde5db3af0e7660c1283e9ebafc4760ca033984f8b94e9ba",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD136B-DSO-VERIFY-R2-261126",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "53f538801ed8d785af4762af1fc46eb3e5de408707ff112202581fdb584d53ca",
+     "unit_bytes": 3727
+    }
+   ]
   }
  ]
 }

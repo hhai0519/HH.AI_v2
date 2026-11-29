@@ -1,5 +1,5 @@
 {
-  "base_head": "7203501",
+  "base_head": "ea21b3e",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 446,
-      "sha256": "90186707c4fc8c26759d7eeeb056f41c943b32fe7d83b34b287908e0c8fb6982"
+      "lines": 447,
+      "sha256": "51eb1a23c60ae69de5adf6a07ee73f585c5e7d2bf11f69b70567a0bf1d6e8b4b"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 416,
-      "sha256": "6558bdda492af95cf052f659bfeb7756645923e1f32c1ef81c730d7c107f84fb"
+      "lines": 417,
+      "sha256": "147b2c9183322113400b9ea807200d09ee65d448ee390ef3ce626821c9624741"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "3ff2dd948dcf633705f140bacced199093fc2ddae15f27f61a51d5b86bf99233"
+      "sha256": "57ace0bf7d46d598547dbbfb8ed0778067fb5b12e9477fa085dd0d211b5ace4f"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 210,
-      "sha256": "47128e04b16358744f87e3617fc0e8d99b613906ae2103c5295ad98d04fe473b"
+      "lines": 213,
+      "sha256": "6c387eee233aecc220559876ca181954abbd4cc3105ad84817dee8def02cc5f6"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6505,
-      "sha256": "b69a7d248e2472e9b38de977b6005135780b537c58bea55f082a1394ce2ba5de"
+      "lines": 6507,
+      "sha256": "f0ed1f7c4838da300ecf0d13be07758aa50255d7e93687eb1bfe69d059137e32"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1362,16 +1362,16 @@
         "# Allowlist (fail closed): only state documents under docs/ may go without a focused test set; any other path,",
         "# e.g. shared/*.js, .githooks/*, .gitattributes, pyproject.toml, uv.lock, .nvmrc or skills/**, may run as code."
       ],
-      "lines": 923,
-      "sha256": "4e44a6541b6ab74fb52d424801f07b4b42a3e2845920d8b0eed0a1cebeed7357"
+      "lines": 1258,
+      "sha256": "4564389355aea2082b49c335bd5e96336a06cded43e85e1f904e185cb7602b51"
     },
     "scripts/dso_verify.py": {
       "fences": 0,
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 1188,
-      "sha256": "89160219767e1613980aec6916d3a518c9f06dc585fd62a4d0762b27c6484187"
+      "lines": 1195,
+      "sha256": "1f2dede0a5fae576217966c2f61f0047088ce34e5b8d86667d376449cf48d4b8"
     },
     "scripts/execution_record.py": {
       "fences": 0,
@@ -2053,6 +2053,7 @@
       "fences": 0,
       "headings": [
         "# -*- coding: utf-8 -*-",
+        "# --- TD-151: Base verify_all cache (T-1..T-7), grouped Gate 4, and dynamic timeout ---",
         "# 2026-10-17 E27 B1-B4 / N1 focused negative controls.",
         "# B-123b-lite sixth-stage / changed-line regression contract, including C-1/C-2.",
         "# --- SO E27 reference tests: sixth-stage decision logic must be regression-tested in-repo. ---",
@@ -2064,8 +2065,8 @@
         "# --- TD-134: FINGERPRINT_TOOLS diff_ast_mutate.py ---",
         "# --- TD-136b: FINGERPRINT_TOOLS dso_verify.py ---"
       ],
-      "lines": 1193,
-      "sha256": "6235652a04a1804b5e13814433c9fee3c32abfc6a9c6445330025eaec2fe971d"
+      "lines": 2008,
+      "sha256": "1aa8a8bcf5f9ec4f4b6568568e4bce97e47d58d640095c9cec4975a706dbc66d"
     },
     "scripts/tests/test_draft_precheck_fast.py": {
       "fences": 0,
@@ -2740,7 +2741,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-11-28T23:42:55Z",
+  "generated_at": "2026-11-29T13:47:59Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

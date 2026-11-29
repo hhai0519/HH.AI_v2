@@ -1,7 +1,7 @@
 {
   "schema": 2,
-  "updated": "2026-11-28",
-  "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 25 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
+  "updated": "2026-11-29",
+  "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 26 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
       "A",
@@ -924,11 +924,14 @@
       },
       "confirmed": true,
       "distinctFrom": [
+        "S1C-009",
         "S1C-010",
+        "S1C-020",
+        "S1C-022",
         "S1C-024",
         "S1C-025"
       ],
-      "distinctBy": "審查官 AUD-GEMINI-261125 2026-11-28：S1C-010 為 CI Python 版本差異（3.11 vs 3.14）；S1C-024／S1C-025 為 Windows 路徑分隔或 CI=true 輸出形式解析（class D）；本次為 Ubuntu runner 未預定義 TEMP／TMP／TMPDIR 而 diff_ast_mutate.py 循序路徑漏設獨立暫存環境，屬跨平台環境變數差異（class C）",
+      "distinctBy": "審查官 AUD-GEMINI-261125 2026-11-28（並由 AUD-GEMINI-261128 2026-11-29 補充核對 S1C-009／S1C-020／S1C-022 獨立機制判定）：S1C-009／S1C-020／S1C-022 雖同帶 push:CANDIDATE_CI_NOT_PASS，但均屬固定牆鐘或輪詢上限之 gateway／Windows runner 時序競態（分別為 1000 ms owner.stop、5000 ms 每測試上限、50×20 ms 輪詢，皆 class A）；S1C-010 為 CI Python 版本差異（3.11 vs 3.14）；S1C-024／S1C-025 為 Windows 路徑分隔或 CI=true 輸出形式解析（class D）；本次 S1C-026 為 Ubuntu runner 未預定義 TEMP／TMP／TMPDIR 而 diff_ast_mutate.py 循序路徑漏設獨立暫存環境，屬跨平台環境變數差異（class C）",
       "followUp": {
         "plannedIn": "已修正於 B117-TD144A-TD139-PIPELINE-R3-261127（7203501631ec3b055dfc928f8b7c76a5d91ab4b0）；防再發類別待辦 TD-147 排入 TD-144b",
         "note": "S1C-026 已隨 B117-TD144A-TD139-PIPELINE-R3-261127（7203501631ec3b055dfc928f8b7c76a5d91ab4b0）POST-MAIN VERIFIED 轉為 fixed；R2 遠端證據分支 batch/b117-td144a-td139-pipeline-r2-261127（72fa0464020c03ecd28b7648caeda7cfc2122353）依 USER 2026-11-28 D-TD123-R2=A 保留；防再發類別待辦 TD-147 排入 TD-144b；R3 為第 19 個第 4 關插電樣本（Dashboard power-log.json 2D8E0AF4… 全程 ac 最低 82%，total_sec=1369.7s／el=1422.192s）"
