@@ -1,5 +1,5 @@
 {
-  "base_head": "16cc185",
+  "base_head": "7203501",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 445,
-      "sha256": "aa5bfbad92f76a82c66b1189dd185d067ca046cd2d177a64c0e1678d979d0bf3"
+      "lines": 446,
+      "sha256": "90186707c4fc8c26759d7eeeb056f41c943b32fe7d83b34b287908e0c8fb6982"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 415,
-      "sha256": "ab931f08b57dc6d64669144bb03b5b0e6ef291e9928e34727274500dd6226d7b"
+      "lines": 416,
+      "sha256": "6558bdda492af95cf052f659bfeb7756645923e1f32c1ef81c730d7c107f84fb"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "044667e446d817c0d015c624083450c3160ec0b4b75740d587abd842c76b32b1"
+      "sha256": "3ff2dd948dcf633705f140bacced199093fc2ddae15f27f61a51d5b86bf99233"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 207,
-      "sha256": "fe0ddfd8fce5c163c02096a6cb3ecbbc73376fe7c5d99c5ef4ac022a2074cee2"
+      "lines": 210,
+      "sha256": "47128e04b16358744f87e3617fc0e8d99b613906ae2103c5295ad98d04fe473b"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6504,
-      "sha256": "c9df3bec0b0c6ffd4cfbee1ccea87c710684021d86ed71f479b7b8e9c7c78e14"
+      "lines": 6505,
+      "sha256": "b69a7d248e2472e9b38de977b6005135780b537c58bea55f082a1394ce2ba5de"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -2022,8 +2022,8 @@
         "# CHECK 32 Tests: TASKBOARD Row-Length Guard (B-117 G7-b3b3-2)",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 3081,
-      "sha256": "930070339bf2a125f469a3a255432bd3e49064726d751e263519f1e75c6d0382"
+      "lines": 3085,
+      "sha256": "d7c6d771149b07f48a3253b58055e8ebf7ef64e0d7c5fea1ff14dc561a81edad"
     },
     "scripts/tests/test_delivery_pack.py": {
       "fences": 0,
@@ -2447,8 +2447,8 @@
         "# -*- coding: utf-8 -*-",
         "# --- Beta 2 (D4): reverseVerification schema, AST nodeid check, monotonic guard & CLI ---"
       ],
-      "lines": 1089,
-      "sha256": "3408c3ac047a549580eda867d6ec0f8837d767e711db3e1469be6206bb36529a"
+      "lines": 1092,
+      "sha256": "bceeb94321ea07430f63b8ddeb205da1ac3e2a056df0c27652e046a25906179f"
     },
     "scripts/tests/test_s1_registry_transitions.py": {
       "fences": 0,
@@ -2740,7 +2740,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-11-28T13:26:08Z",
+  "generated_at": "2026-11-28T23:42:55Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

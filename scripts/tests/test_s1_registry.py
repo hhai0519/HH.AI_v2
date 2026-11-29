@@ -109,7 +109,7 @@ def test_real_repo_registry_passes_check_and_summary():
     assert data['total'] == 26
     assert data['confirmed_true'] == 26
     assert data['confirmed_false'] == 0
-    assert data['by_status'] == {'fixed': 17, 'planned': 5, 'unplanned': 0, 'accepted': 4}
+    assert data['by_status'] == {'fixed': 18, 'planned': 4, 'unplanned': 0, 'accepted': 4}
     reg_doc = json.loads(cand_reg.read_bytes().decode('utf-8'))
     assert '既有 21 筆 confirmed=false' not in reg_doc['about']
     assert all('待審查官確認' not in (c.get('distinctBy') or '') for c in reg_doc['causes'])
@@ -118,7 +118,10 @@ def test_real_repo_registry_passes_check_and_summary():
     s23 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-023')
     assert s23['status'] == 'fixed' and s23['reverseVerification']['status'] == 'not_injectable'
     s26 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-026')
-    assert s26['status'] == 'planned' and s26['class'] == 'C' and s26['confirmed'] is True
+    assert s26['status'] == 'fixed' and s26['class'] == 'C' and s26['confirmed'] is True
+    assert s26['fixedIn'] == 'B117-TD144A-TD139-PIPELINE-R3-261127'
+    assert s26['fixedCommit'] == '7203501631ec3b055dfc928f8b7c76a5d91ab4b0'
+    assert 'plannedIn' not in s26
     assert s26['reverseVerification']['injectable'] is True
     assert s26['reverseVerification']['fixTask'] == 'B117-TD144A-TD139-PIPELINE-R3-261127'
     s19 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-019')

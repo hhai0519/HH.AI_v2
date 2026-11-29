@@ -908,18 +908,19 @@
       "tasks": [
         "B117-TD144A-TD139-PIPELINE-R2-261127"
       ],
-      "status": "planned",
+      "status": "fixed",
       "class": "C",
-      "plannedIn": "B117-TD144A-TD139-PIPELINE-R3-261127（循序路徑比照平行路徑建立獨立 hhai-mutate-tmp-* 暫存目錄並設定 TEMP／TMP／TMPDIR／PYTHONDONTWRITEBYTECODE=1，平行路徑補齊 TMPDIR，移除測試第 2358 行 or True 恆真斷言並新增 stripped-env 等價回歸測試；TD-144b 與 D-SO 例行增列最小白名單 Linux 類 CI 環境檢查為 TD-147）",
+      "fixedIn": "B117-TD144A-TD139-PIPELINE-R3-261127",
+      "fixedCommit": "7203501631ec3b055dfc928f8b7c76a5d91ab4b0",
       "watch": [
         "push:CANDIDATE_CI_NOT_PASS"
       ],
       "evidence": "Run 46112563633（run_number 589、push、attempt 1、branch batch/b117-td144a-td139-pipeline-r2-261127、head 72fa0464020c03ecd28b7648caeda7cfc2122353）verify job 140879131595（106,583 bytes，SHA-256 8f9fb6a5056516c78bc9c5d32ee9c0e98575645977931247e7da22432d072aab）failure：unit_tests 1 failed, 3831 passed, 16 skipped in 337.88s，FAILED scripts/tests/test_diff_ast_mutate.py::test_td144a_parallel_workers_windows_isolation_and_order（assert (2 == 0)，BASELINE_FAILED 後 workers=2 PASS）；gateway-windows job 140879131812（48,531 bytes，SHA-256 2a653d1a65d0132af1a58255f0376d36d3cfb6b8efe704ec3587f77fc04b960b）雙 Node 各 61 passed success；main 維持 16cc185d77a886d7c674552ff6980fd25c74b3ee；Executor 回覆 TIMING 2794.4s（第 4 關 total_sec=1319.9s）、S1_FULL_CAPTURE complete_capture=true，reply_check PASS；第二意見 M-261128-1340-SO-1／M-261128-1442-SO-1 於 Linux env -u TEMP -u TMP -u TMPDIR 重現全檔 1 failed／49 passed；Dashboard status/power-log.json 全程 ac 最低 82%",
       "by": "審查官 AUD-GEMINI-261125（2026-11-28 親讀 Run 46112563633 原始日誌與第二意見 M-261128-1340-SO-1／M-261128-1442-SO-1 核實）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
+        "by": "審查官 AUD-GEMINI-261128",
         "date": "2026-11-28",
-        "basis": "Run 46112563633 verify job 140879131595 原始日誌（SHA-256 8f9fb6a5…）及 gateway-windows job 140879131812（2a653d1a…）；R2 72fa0464 與 R3 本批 D4 scripts/s1_registry.py reverse-verify 真實故障注入（去 TEMP/TMP/TMPDIR/PYTHONDONTWRITEBYTECODE：R2 FAIL → R3 PASS → 突變 FAIL）"
+        "basis": "於 main=7203501631ec3b055dfc928f8b7c76a5d91ab4b0 獨立核對 R3 candidate Run 46152371526（verify 141001590403 [FE45E3FDCEE972E419497E5AB4847280C9FEE26C84920C4614EBB752602AFE28]、gateway-windows 141001590601 [35309B6A08F4BFD01F4EF9FADFA7FC765D7B0BAAEA29B916DD82335724950140]）與 post-main Run 46155041173（verify 141009724036 [FB2919A6B08D6C14F15F40804DD06CAA5CD3556DC71B333981B41C7E1EF2294F]、gateway-windows 141009723797 [5CFC6DDE41800B45F56010B04D667AD7AD98ACE7776DF83717DBEE80CF94868F]）雙 Node 全過，確認 scripts/diff_ast_mutate.py v1.2.0 循序與平行 TEMP／TMP／TMPDIR／PYTHONDONTWRITEBYTECODE=1 隔離修復與 D4 反向驗證三態輸出雜湊不變"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -929,8 +930,8 @@
       ],
       "distinctBy": "審查官 AUD-GEMINI-261125 2026-11-28：S1C-010 為 CI Python 版本差異（3.11 vs 3.14）；S1C-024／S1C-025 為 Windows 路徑分隔或 CI=true 輸出形式解析（class D）；本次為 Ubuntu runner 未預定義 TEMP／TMP／TMPDIR 而 diff_ast_mutate.py 循序路徑漏設獨立暫存環境，屬跨平台環境變數差異（class C）",
       "followUp": {
-        "plannedIn": "B117-TD144A-TD139-PIPELINE-R3-261127（已修復並附 D4 反向驗證，待 R3 POST-MAIN VERIFIED 後次批轉 fixed）；防再發類別待辦 TD-147 排入 TD-144b",
-        "note": "R2 遠端證據分支 batch/b117-td144a-td139-pipeline-r2-261127（72fa0464020c03ecd28b7648caeda7cfc2122353）依 USER 2026-11-28 D-TD123-R2=A 保留；Dashboard status/power-log.json 實測全程 ac（最低 82%，第 18 個第 4 關插電樣本 1319.9s）"
+        "plannedIn": "已修正於 B117-TD144A-TD139-PIPELINE-R3-261127（7203501631ec3b055dfc928f8b7c76a5d91ab4b0）；防再發類別待辦 TD-147 排入 TD-144b",
+        "note": "S1C-026 已隨 B117-TD144A-TD139-PIPELINE-R3-261127（7203501631ec3b055dfc928f8b7c76a5d91ab4b0）POST-MAIN VERIFIED 轉為 fixed；R2 遠端證據分支 batch/b117-td144a-td139-pipeline-r2-261127（72fa0464020c03ecd28b7648caeda7cfc2122353）依 USER 2026-11-28 D-TD123-R2=A 保留；防再發類別待辦 TD-147 排入 TD-144b；R3 為第 19 個第 4 關插電樣本（Dashboard power-log.json 2D8E0AF4… 全程 ac 最低 82%，total_sec=1369.7s／el=1422.192s）"
       },
       "todoIds": [
         "TD-121",

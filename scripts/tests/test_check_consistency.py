@@ -3040,7 +3040,11 @@ def test_check_31_real_repo_passes():
         pytest.skip("docs/governance/s1-registry.json not present in Base prior to apply")
     fails, infos = check_31_s1_registry_guard(root)
     assert fails == [], fails
-    assert any("causes=25" in i for i in infos)
+    reg_path = os.path.join(root, "docs", "governance", "s1-registry.json")
+    with open(reg_path, "rb") as fh:
+        expected_causes = len(json.loads(fh.read().decode("utf-8"))["causes"])
+    assert expected_causes >= 26
+    assert any(re.search(rf"(?<!prior_)causes={expected_causes}\b", i) for i in infos), infos
 
 
 # ---------------------------------------------------------------------------
