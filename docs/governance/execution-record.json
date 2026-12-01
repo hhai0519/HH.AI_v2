@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-STATE-TD123-B-M1M4-R1-261201",
-  "base_oid": "1aeae379a3b01c13ba117a0eecd1b86df6030f94",
+  "task_id": "B117-TD124-COLOR-ISOLATION-R1-261201",
+  "base_oid": "d97ef8bc5d7b6ee5cc02d72a5ea98a0e5385394a",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
@@ -10,11 +10,13 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0026.md",
+      "docs/archive/TASKBOARD-RECORDS-0027.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/governance/s1-registry.json",
-      "docs/refactor-backlog.md"
+      "docs/refactor-backlog.md",
+      "scripts/audit_packet.py",
+      "scripts/tests/test_audit_packet.py",
+      "scripts/tests/test_shared_primitives.py"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
@@ -22,11 +24,13 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0026.md",
+      "docs/archive/TASKBOARD-RECORDS-0027.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/governance/s1-registry.json",
-      "docs/refactor-backlog.md"
+      "docs/refactor-backlog.md",
+      "scripts/audit_packet.py",
+      "scripts/tests/test_audit_packet.py",
+      "scripts/tests/test_shared_primitives.py"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -39,11 +43,13 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0026.md",
+      "docs/archive/TASKBOARD-RECORDS-0027.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/governance/s1-registry.json",
-      "docs/refactor-backlog.md"
+      "docs/refactor-backlog.md",
+      "scripts/audit_packet.py",
+      "scripts/tests/test_audit_packet.py",
+      "scripts/tests/test_shared_primitives.py"
     ]
   },
   "evidence": [

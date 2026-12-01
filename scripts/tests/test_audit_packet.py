@@ -175,6 +175,92 @@ def fx(tmp_path):
     return Fx(tmp_path)
 
 
+def test_scrub_child_env_strips_git_color_and_pytest_addopts_case_insensitively():
+    sample = {
+        "GIT_DIR": "/bad/git",
+        "git_work_tree": "/bad/wt",
+        "FORCE_COLOR": "1",
+        "force_color": "0",
+        "PY_COLORS": "1",
+        "py_colors": "1",
+        "CLICOLOR": "1",
+        "clicolor": "1",
+        "CLICOLOR_FORCE": "1",
+        "clicolor_force": "1",
+        "PYTEST_ADDOPTS": "-k none --color=yes",
+        "pytest_addopts": "--color=yes",
+        "NO_COLOR": "1",
+        "KEEP_PLAIN": "ok",
+    }
+    out = ap._scrub_child_env(sample, "/empty-gitconfig")
+    for dropped in (
+        "GIT_DIR", "git_work_tree",
+        "FORCE_COLOR", "force_color",
+        "PY_COLORS", "py_colors",
+        "CLICOLOR", "clicolor",
+        "CLICOLOR_FORCE", "clicolor_force",
+        "PYTEST_ADDOPTS", "pytest_addopts",
+    ):
+        assert dropped not in out
+    assert out["KEEP_PLAIN"] == "ok"
+    assert out["NO_COLOR"] == "1"
+    assert out["GIT_CONFIG_GLOBAL"] == "/empty-gitconfig"
+    assert out["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert out["GIT_TERMINAL_PROMPT"] == "0"
+    assert out["GIT_NO_REPLACE_OBJECTS"] == "1"
+    out_plain = ap._scrub_child_env({"KEEP_PLAIN": "ok"}, "/empty-gitconfig")
+    assert "NO_COLOR" not in out_plain
+
+
+def _clear_color_env(monkeypatch):
+    for key in list(os.environ.keys()):
+        if key.upper() in ("FORCE_COLOR", "PY_COLORS", "NO_COLOR", "CLICOLOR", "CLICOLOR_FORCE", "PYTEST_ADDOPTS", "TERM"):
+            monkeypatch.delenv(key, raising=False)
+
+
+def test_focused_pytest_args_color_yes_is_overridden_by_trailing_color_no(fx, tmp_path, monkeypatch):
+    _clear_color_env(monkeypatch)
+    cand = fx.candidate()
+    focused = {"pytest_args": ["scripts/tests/test_ok.py", "--color=yes"], "limit_sec": 60}
+    res = _packet(fx, fx.prompt(focused=focused), cand, workdir=str(tmp_path / "wd"))
+    assert _status(res)["K_FOCUSED"] == ap.MATCH
+    totals = _detail(res, "K_FOCUSED")["totals"]
+    assert totals is not None and "\x1b" not in totals and totals.startswith("1 passed")
+
+
+def test_focused_ignores_non_color_pytest_addopts(fx, tmp_path, monkeypatch):
+    _clear_color_env(monkeypatch)
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k no_such_test")
+    cand = fx.candidate()
+    res = _packet(fx, fx.prompt(), cand, workdir=str(tmp_path / "wd"))
+    assert _status(res)["K_FOCUSED"] == ap.MATCH
+    totals = _detail(res, "K_FOCUSED")["totals"]
+    assert totals is not None and "\x1b" not in totals and totals.startswith("1 passed")
+
+
+@pytest.mark.parametrize(
+    "env_vars",
+    [
+        {"FORCE_COLOR": "1"},
+        {"FORCE_COLOR": "0"},
+        {"PY_COLORS": "1"},
+        {"NO_COLOR": "1", "PY_COLORS": "1"},
+        {"TERM": "dumb", "FORCE_COLOR": "1"},
+        {"TERM": "dumb", "PY_COLORS": "1"},
+        {"CLICOLOR_FORCE": "1"},
+    ],
+)
+def test_focused_ignores_inherited_color_env_vars(fx, tmp_path, monkeypatch, env_vars):
+    _clear_color_env(monkeypatch)
+    for k, v in env_vars.items():
+        monkeypatch.setenv(k, v)
+    cand = fx.candidate()
+    res = _packet(fx, fx.prompt(), cand, workdir=str(tmp_path / "wd"))
+    assert _status(res)["K_FOCUSED"] == ap.MATCH
+    totals = _detail(res, "K_FOCUSED")["totals"]
+    assert totals is not None and "\x1b" not in totals and totals.startswith("1 passed")
+
+
 # -- complete packet ------------------------------------------------------------------------------------------
 
 def test_complete_packet_is_all_match_and_carries_no_verdict(fx, tmp_path):

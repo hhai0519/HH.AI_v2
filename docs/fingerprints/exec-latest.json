@@ -1,5 +1,5 @@
 {
-  "base_head": "1aeae37",
+  "base_head": "d97ef8b",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 449,
-      "sha256": "df7e291a8eb1bda3a8db42524d4a0fad10cc72eb4a5887d525e5aa4d08d89398"
+      "lines": 450,
+      "sha256": "2374abcf42057a26964204dadc09489855c76600e67cc93058abc04b8f2b7744"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 419,
-      "sha256": "018ea6961a59794f267ee7eaca69c75737952575771ed96947f5253a89c5d0f8"
+      "lines": 420,
+      "sha256": "252e0b5e90726aa6b2cf56c0a53179d6c72afc2f8b0f78de76416a8250f462e9"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "4d4d1f2fcc6e48bef76bd7dc329addec98a68d611654a6021f7caadfd7a895fd"
+      "sha256": "43192c766208e334563e8de935532f9e8e6d13bc7317730e4f2f04e812aa5d71"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -641,7 +641,7 @@
         "## 五、清冊"
       ],
       "lines": 220,
-      "sha256": "8633b4a4556df87653af0789b0414155e0485a6e57f31820ec9e41a06f9f3ae2"
+      "sha256": "ff31ba4f7083412a3cfac546d868a014f5a6af419012208928b2554cf3ddb1be"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6510,
-      "sha256": "95ef25189b94023676d43f401cd566ddc74d35d3cbf16166433821e59e76d0bb"
+      "lines": 6511,
+      "sha256": "38599cd2ecdc5dbc7e9a1248d63a19e80990731a1f0f4777a3451a1436268fdd"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1175,8 +1175,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 599,
-      "sha256": "3e17e9e0ae592d0c2fd061f91ea43f2cb530138a53f39344c458689b77f5f538"
+      "lines": 611,
+      "sha256": "18009fd1e7b503cc87a2e02da67eb2fcae204be7c220c8e77e0eb06ca832bd2d"
     },
     "scripts/batch_runner.py": {
       "fences": 0,
@@ -1752,8 +1752,8 @@
         "# -- command line ---------------------------------------------------------------------------------------------",
         "# -- second-opinion counterexamples (replacement objects, source-side settings, output path, slice naming) -------"
       ],
-      "lines": 805,
-      "sha256": "13d7655a31eede099143ad97bf706a918ff2bd4ae31fdfa846816f7d180a2d58"
+      "lines": 891,
+      "sha256": "2e18b3871afba863ddc52d6a9179c8b7a6a49ee34a37a06767d3a36ba26ba7eb"
     },
     "scripts/tests/test_b119_ci_run.py": {
       "fences": 0,
@@ -2557,8 +2557,8 @@
         "# AtomicFS Tests (Primitive 2)",
         "# =============================================================================="
       ],
-      "lines": 222,
-      "sha256": "211a9758dfb171b95d6e33b3fcb7e3e9def586d08fa4e3cdb4ba01038adb45ae"
+      "lines": 238,
+      "sha256": "64f174fc88c77fb03a6436efc9832a697ffcb64290437172259deb04e8c52cb9"
     },
     "scripts/tests/test_spec_create_file.py": {
       "fences": 0,
@@ -2769,7 +2769,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-01T09:55:25Z",
+  "generated_at": "2026-12-01T18:20:51Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

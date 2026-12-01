@@ -1307,6 +1307,22 @@
      "unit_bytes": 3502
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0027.md",
+   "batch": "B117-TD124-COLOR-ISOLATION-R1-261201",
+   "checkpoint_oid": "d97ef8bc5d7b6ee5cc02d72a5ea98a0e5385394a",
+   "file_sha256": "536c9d9159bb4468ceb4a478deb7f06c68415349f1cd051a640d75df87f96808",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-STATE-TD142-ORDER-R1-261127",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "023fec7ffb059193dc8ae31fb2c39169b863cfbd6b6f0b3cccf097add2c9cb0b",
+     "unit_bytes": 2720
+    }
+   ]
   }
  ]
 }

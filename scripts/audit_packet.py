@@ -228,6 +228,20 @@ def check_workdir(workdir, repo):
     return w
 
 
+def _scrub_child_env(environ, cfg_path):
+    """Drop GIT_*, color-forcing vars and PYTEST_ADDOPTS case-insensitively without injecting NO_COLOR."""
+    drop = frozenset({'FORCE_COLOR', 'PY_COLORS', 'CLICOLOR', 'CLICOLOR_FORCE', 'PYTEST_ADDOPTS'})
+    env = {
+        k: v for k, v in environ.items()
+        if not k.upper().startswith('GIT_') and k.upper() not in drop
+    }
+    env['GIT_CONFIG_GLOBAL'] = cfg_path
+    env['GIT_CONFIG_NOSYSTEM'] = '1'
+    env['GIT_TERMINAL_PROMPT'] = '0'
+    env['GIT_NO_REPLACE_OBJECTS'] = '1'
+    return env
+
+
 class Packet:
     def __init__(self, repo, prompt, candidate, remote_refs=None, ci=None, ci_branch=None, expect_main='base',
                  workdir=None, run=default_run, check_timeout=CHECK_TIMEOUT, out=None):
@@ -256,9 +270,7 @@ class Packet:
         cfg = os.path.join(self._tmp, 'empty-gitconfig')
         with open(cfg, 'wb'):
             pass
-        self.env = {k: v for k, v in os.environ.items() if not k.upper().startswith('GIT_')}
-        self.env.update({'GIT_CONFIG_GLOBAL': cfg, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_TERMINAL_PROMPT': '0'})
-        self.env['GIT_NO_REPLACE_OBJECTS'] = '1'
+        self.env = _scrub_child_env(os.environ, cfg)
         self.mirror = None
         self.out = None
         if out is not None:
@@ -459,7 +471,7 @@ class Packet:
         if focused is None:
             self.fact('K_FOCUSED', MATCH, focused='NONE')
             return
-        rc, out = self.run([sys.executable, '-m', 'pytest', *focused['pytest_args']], clone, self.env,
+        rc, out = self.run([sys.executable, '-m', 'pytest', *focused['pytest_args'], '--color=no'], clone, self.env,
                            focused['limit_sec'])
         totals = [ln.strip().strip('=').strip() for ln in out.decode('utf-8', 'replace').splitlines()]
         totals = [ln for ln in totals if PYTEST_TOTALS.match(ln)]

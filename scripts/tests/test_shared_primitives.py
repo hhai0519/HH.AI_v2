@@ -15,6 +15,14 @@ import sys
 import pytest
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+_NODE_COLOR_DROP = frozenset({"FORCE_COLOR", "PY_COLORS", "CLICOLOR", "CLICOLOR_FORCE"})
+
+
+def _node_env() -> dict[str, str]:
+    """Build deterministic non-color child env for node (FORCE_COLOR overrides NODE_DISABLE_COLORS)."""
+    env = {k: v for k, v in os.environ.items() if k.upper() not in _NODE_COLOR_DROP}
+    env["NODE_DISABLE_COLORS"] = "1"
+    return env
 
 
 def eval_in_node(script: str) -> str:
@@ -22,8 +30,10 @@ def eval_in_node(script: str) -> str:
     res = subprocess.run(
         ["node", "-e", script],
         cwd=REPO_ROOT,
+        env=_node_env(),
         capture_output=True,
-        text=True
+        text=True,
+        encoding="utf-8",
     )
     if res.returncode != 0:
         raise RuntimeError(f"Node execution failed (code {res.returncode}):\nSTDOUT: {res.stdout}\nSTDERR: {res.stderr}")
@@ -220,3 +230,9 @@ def test_atomic_fs_temp_file_cleaned_up(tmp_path):
     assert len(files_in_dir) == 1
     assert files_in_dir[0].name == "cleanup_test.json"
     assert not any(f.name.endswith(".tmp") for f in files_in_dir)
+
+def test_eval_in_node_ignores_force_color(monkeypatch):
+    """FORCE_COLOR=1 in parent env must not inject ANSI color codes into node stdout."""
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("force_color", "1")
+    assert eval_in_node("console.log(true);") == "true"
