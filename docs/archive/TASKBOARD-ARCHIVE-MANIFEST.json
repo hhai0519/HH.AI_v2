@@ -1291,6 +1291,22 @@
      "unit_bytes": 2980
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0026.md",
+   "batch": "B117-STATE-TD123-B-M1M4-R1-261201",
+   "checkpoint_oid": "1aeae379a3b01c13ba117a0eecd1b86df6030f94",
+   "file_sha256": "4fd0f8bc573d1f0350f16a53196f7f91a20ce38f17f480fadd40d0b371c51eeb",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD140-CI-RATELIMIT-R1-261127",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "ea39b54661ab396045bfae30507ef661242b9208b4db99d3bf3ec964a53c7ea6",
+     "unit_bytes": 3502
+    }
+   ]
   }
  ]
 }

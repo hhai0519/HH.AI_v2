@@ -886,7 +886,7 @@
       "class": "D",
       "followUp": {
         "plannedIn": "已修正；同類（輸出形式隨環境改變）待辦 TD-121、TD-122 與 TD-125（Windows %TEMP% 並行，α-2）",
-        "note": "2026-11-23 01:2x 第二意見：B117-ALPHA1-GATE-DIAG-R5-261122 已同 SHA 晉級，main＝3ee29c8a6abd041eaa3a76d1ee9e45d56aee49ae（唯一 parent 9cb34eb3；20 個作者檔與 D-SO 第五輪複核之位元組逐檔相同），candidate Run 45045604198 與 post-main Run 45047983057（run_number 564、push、attempt 1）皆 success（Executor 晉級回覆原文；第二意見以 GitHub 讀取 post-main run 確認）；待審查官宣告 POST-MAIN VERIFIED 後改 fixed 並附 fixedCommit；2026-11-23 審查官 AUD-GEMINI-261123 宣告 POST-MAIN VERIFIED，改 fixed"
+        "note": "2026-11-23 01:2x 第二意見：B117-ALPHA1-GATE-DIAG-R5-261122 已同 SHA 晉級，main＝3ee29c8a6abd041eaa3a76d1ee9e45d56aee49ae（唯一 parent 9cb34eb3；20 個作者檔與 D-SO 第五輪複核之位元組逐檔相同），candidate Run 45045604198 與 post-main Run 45047983057（run_number 564、push、attempt 1）皆 success（Executor 晉級回覆原文；第二意見以 GitHub 讀取 post-main run 確認）；待審查官宣告 POST-MAIN VERIFIED 後改 fixed 並附 fixedCommit；2026-11-23 審查官 AUD-GEMINI-261123 宣告 POST-MAIN VERIFIED，改 fixed；2026-12-01（B117-STATE-TD123-B-M1M4-R1-261201）：依 USER D-TD123-261201=B 於 2026-12-01 約 16:20 完成方案 B 兩步驟（單次授權 D-TD123-261201-B），已改以保留標籤 refs/tags/evidence-s1/b117-alpha1-gate-diag-r3-261122 = f186d1e871fbf2e545fc3ab1f110b2e602db99f3 永久指向原提交，並刪除遠端分支 refs/heads/batch/b117-alpha1-gate-diag-r3-261122，經第二意見 M-261201-1623-SO-1 與審查官 git ls-remote 雙重核對結案 TD-123"
       },
       "fixedIn": "B117-ALPHA1-GATE-DIAG-R5-261122",
       "fixedCommit": "3ee29c8a6abd041eaa3a76d1ee9e45d56aee49ae",
@@ -934,7 +934,7 @@
       "distinctBy": "審查官 AUD-GEMINI-261125 2026-11-28（並由 AUD-GEMINI-261128 2026-11-29 補充核對 S1C-009／S1C-020／S1C-022 獨立機制判定）：S1C-009／S1C-020／S1C-022 雖同帶 push:CANDIDATE_CI_NOT_PASS，但均屬固定牆鐘或輪詢上限之 gateway／Windows runner 時序競態（分別為 1000 ms owner.stop、5000 ms 每測試上限、50×20 ms 輪詢，皆 class A）；S1C-010 為 CI Python 版本差異（3.11 vs 3.14）；S1C-024／S1C-025 為 Windows 路徑分隔或 CI=true 輸出形式解析（class D）；本次 S1C-026 為 Ubuntu runner 未預定義 TEMP／TMP／TMPDIR 而 diff_ast_mutate.py 循序路徑漏設獨立暫存環境，屬跨平台環境變數差異（class C）",
       "followUp": {
         "plannedIn": "已修正於 B117-TD144A-TD139-PIPELINE-R3-261127（7203501631ec3b055dfc928f8b7c76a5d91ab4b0）；防再發類別待辦 TD-147 排入 TD-144b",
-        "note": "S1C-026 已隨 B117-TD144A-TD139-PIPELINE-R3-261127（7203501631ec3b055dfc928f8b7c76a5d91ab4b0）POST-MAIN VERIFIED 轉為 fixed；R2 遠端證據分支 batch/b117-td144a-td139-pipeline-r2-261127（72fa0464020c03ecd28b7648caeda7cfc2122353）依 USER 2026-11-28 D-TD123-R2=A 保留；防再發類別待辦 TD-147 排入 TD-144b；R3 為第 19 個第 4 關插電樣本（Dashboard power-log.json 2D8E0AF4… 全程 ac 最低 82%，total_sec=1369.7s／el=1422.192s）"
+        "note": "S1C-026 已隨 B117-TD144A-TD139-PIPELINE-R3-261127（7203501631ec3b055dfc928f8b7c76a5d91ab4b0）POST-MAIN VERIFIED 轉為 fixed；R2 遠端證據分支 batch/b117-td144a-td139-pipeline-r2-261127（72fa0464020c03ecd28b7648caeda7cfc2122353）依 USER 2026-11-28 D-TD123-R2=A 保留；防再發類別待辦 TD-147 排入 TD-144b；R3 為第 19 個第 4 關插電樣本（Dashboard power-log.json 2D8E0AF4… 全程 ac 最低 82%，total_sec=1369.7s／el=1422.192s）；2026-12-01（B117-STATE-TD123-B-M1M4-R1-261201）：依 USER D-TD123-261201=B 於 2026-12-01 約 16:20 完成方案 B 兩步驟（單次授權 D-TD123-261201-B），已改以保留標籤 refs/tags/evidence-s1/b117-td144a-td139-pipeline-r2-261127 = 72fa0464020c03ecd28b7648caeda7cfc2122353 永久指向原提交，並刪除遠端分支 refs/heads/batch/b117-td144a-td139-pipeline-r2-261127，經第二意見 M-261201-1623-SO-1 與審查官 git ls-remote 雙重核對結案 TD-123"
       },
       "todoIds": [
         "TD-121",
