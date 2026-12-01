@@ -8,16 +8,18 @@ G5-a: positive and negative controls for the runner-only per-test duration recor
 
 import os
 from pathlib import Path
-import subprocess
 import sys
 
-SCRIPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS_DIR = os.path.abspath(os.path.join(TESTS_DIR, ".."))
 REPO_ROOT = os.path.dirname(SCRIPTS_DIR)
-if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)
+for _p in (TESTS_DIR, SCRIPTS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import gate_durations  # noqa: E402
 import gate_runner  # noqa: E402
+from test_child_pytest_helper import assert_child_returncode, run_child_pytest  # noqa: E402
 
 PY = gate_runner.PY
 
@@ -56,10 +58,7 @@ def _run_sample(tmp_path, env, body=SAMPLE):
     tests = tmp_path / "sample"
     tests.mkdir()
     (tests / "test_sample.py").write_text(body, encoding="utf-8", newline="\n")
-    # Same interpreter resolution as gate_runner.resolve_command: never depend on PATH's "python".
-    args = gate_runner.resolve_command([PY, "-m", "pytest", str(tests), "-q", "-p", "no:cacheprovider"])
-    cp = subprocess.run(args, cwd=REPO_ROOT, env=env, stdin=subprocess.DEVNULL,
-                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+    cp = run_child_pytest(tests, tmp_path, env=env, extra=("-q",), timeout=120)
     return cp, tests
 
 
@@ -69,7 +68,7 @@ def _records(tmp_path):
 
 def test_records_every_test_and_keeps_the_exit_status(tmp_path):
     cp, _ = _run_sample(tmp_path, _env(prefix=str(tmp_path / "raw")))
-    assert cp.returncode == 1  # the failing sample test still fails the session
+    assert_child_returncode(cp, 1, context="test_records_every_test_and_keeps_the_exit_status")
     files = _records(tmp_path)
     assert len(files) == 1 and not list(tmp_path.glob("*.tmp"))
     lines = files[0].read_text(encoding="utf-8").splitlines()
@@ -82,13 +81,13 @@ def test_records_every_test_and_keeps_the_exit_status(tmp_path):
 def test_all_passing_session_stays_zero(tmp_path):
     body = "def test_ok():\n    assert True\n"
     cp, _ = _run_sample(tmp_path, _env(prefix=str(tmp_path / "raw")), body)
-    assert cp.returncode == 0
+    assert_child_returncode(cp, 0, context="test_all_passing_session_stays_zero")
     assert len(_records(tmp_path)) == 1
 
 
 def test_without_prefix_nothing_is_written(tmp_path):
     cp, _ = _run_sample(tmp_path, _env(prefix=None))
-    assert cp.returncode == 1
+    assert_child_returncode(cp, 1, context="test_without_prefix_nothing_is_written")
     assert _records(tmp_path) == [] and list(tmp_path.glob("*.tsv")) == []
 
 
@@ -96,7 +95,7 @@ def test_unwritable_record_is_reported_and_never_changes_the_result(tmp_path):
     # Fault injection: the prefix points into a directory that does not exist.
     body = "def test_ok():\n    assert True\n"
     cp, _ = _run_sample(tmp_path, _env(prefix=str(tmp_path / "missing" / "raw")), body)
-    assert cp.returncode == 0
+    assert_child_returncode(cp, 0, context="test_unwritable_record_is_reported_and_never_changes_the_result")
     assert b"GATE_DURATIONS_UNAVAILABLE FileNotFoundError" in cp.stderr
     assert not (tmp_path / "missing").exists()
 

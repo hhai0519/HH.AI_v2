@@ -30,11 +30,13 @@ import queue
 import re
 import shlex
 import shutil
+import socket
 import stat
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -47,7 +49,7 @@ if str(SCRIPT_DIR) not in sys.path:
 import bounded_process  # noqa: E402
 
 TOOL_NAME = "diff_ast_mutate.py"
-TOOL_VERSION = "1.2.0"
+TOOL_VERSION = "1.3.0"
 SCHEMA_VERSION = 1
 
 DEFAULT_MAX_MUTANTS = 120
@@ -66,7 +68,7 @@ def _matches_qualname(qualname: str, patterns: list[str]) -> bool:
     return any(fnmatch.fnmatchcase(qualname, pat) for pat in patterns)
 
 
-HUNK_RE = re.compile(r"^@@\s+-\d+(?:,\d+)?\s+\+(\d+)(?:,(\d+))?\s+@@")
+HUNK_RE = re.compile(r"^@@\s+-\d+(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@")
 DIFF_PLUS_RE = re.compile(r"^\+\+\+\s+(?:b/)?(.+)$")
 
 NOISE_CALL_NAMES = frozenset({"print", "warn"})
@@ -248,33 +250,105 @@ def _filter_rel_paths(
     return out
 
 
+def _flush_diff_run(target_set: set[int], cur_new: int, del_run: int, add_run: int) -> None:
+    """Emit anchor lines adjacent to pure deletions so B-M4 single/multi-line deletions never yield 0 mutants."""
+    if del_run > 0 and add_run == 0:
+        if cur_new > 1:
+            target_set.add(cur_new - 1)
+        if cur_new >= 1:
+            target_set.add(cur_new)
+
+
+def _clamp_file_lines(lines: set[int] | None, content: bytes) -> set[int] | None:
+    """Clamp 1-based line numbers to [1, max(1, line_count)] for actual post-patch file bytes."""
+    if lines is None:
+        return None
+    nlines = max(1, len(content.splitlines()))
+    return {ln for ln in lines if 1 <= ln <= nlines}
+
+
 def parse_unified_diff(diff_text: str) -> dict[str, set[int]]:
-    """Parse unified diff (`-U0` or any `-U`) into {posix_rel_path: set_of_1based_added_lines}."""
+    """Parse unified diff (`-U0` or `-U3`+) into {posix_rel_path: set_of_1based_changed_lines}.
+
+    Only `+` lines are recorded inside hunks (unchanged `-U3` context lines ` ` are ignored).
+    Pure deletion hunks (minus lines without adjacent plus lines) record surrounding anchor lines
+    `cur_new - 1` and `cur_new` identically under both `-U3` and `-U0` (A2 + B-M4).
+    """
     file_lines: dict[str, set[int]] = {}
     cur_file: str | None = None
+    hunk: dict[str, int | bool] | None = None
+
+    def _finish_hunk() -> None:
+        nonlocal hunk
+        if hunk is not None and cur_file is not None:
+            if not hunk["saw_body"] and int(hunk["new_count"]) > 0:
+                ns = int(hunk["new_start"])
+                file_lines[cur_file].update(range(ns, ns + int(hunk["new_count"])))
+            else:
+                _flush_diff_run(file_lines[cur_file], int(hunk["cur_new"]), int(hunk["del_run"]), int(hunk["add_run"]))
+        hunk = None
+
     for raw_line in diff_text.splitlines():
         if raw_line.startswith("diff --git "):
+            _finish_hunk()
             cur_file = None
             continue
-        if raw_line.startswith("--- "):
-            continue
-        m_plus = DIFF_PLUS_RE.match(raw_line)
-        if m_plus:
-            target = m_plus.group(1).strip()
-            if target == "/dev/null":
-                cur_file = None
-            else:
-                if target.startswith('"') and target.endswith('"'):
-                    target = target[1:-1]
-                cur_file = _posix_rel(target)
-                file_lines.setdefault(cur_file, set())
-            continue
+        in_hunk_body = hunk is not None and (int(hunk["rem_old"]) > 0 or int(hunk["rem_new"]) > 0)
+        if not in_hunk_body:
+            if raw_line.startswith("--- "):
+                continue
+            m_plus = DIFF_PLUS_RE.match(raw_line)
+            if m_plus:
+                _finish_hunk()
+                target = m_plus.group(1).strip()
+                if target == "/dev/null":
+                    cur_file = None
+                else:
+                    if target.startswith('"') and target.endswith('"'):
+                        target = target[1:-1]
+                    cur_file = _posix_rel(target)
+                    file_lines.setdefault(cur_file, set())
+                continue
         m_hunk = HUNK_RE.match(raw_line)
         if m_hunk and cur_file is not None:
-            start = int(m_hunk.group(1))
-            count = int(m_hunk.group(2)) if m_hunk.group(2) is not None else 1
-            if count > 0:
-                file_lines[cur_file].update(range(start, start + count))
+            _finish_hunk()
+            old_count = int(m_hunk.group(1)) if m_hunk.group(1) is not None else 1
+            new_start = int(m_hunk.group(2))
+            new_count = int(m_hunk.group(3)) if m_hunk.group(3) is not None else 1
+            cur_new = new_start + 1 if new_count == 0 else new_start
+            hunk = {
+                "new_start": new_start,
+                "new_count": new_count,
+                "rem_old": old_count,
+                "rem_new": new_count,
+                "cur_new": cur_new,
+                "del_run": 0,
+                "add_run": 0,
+                "saw_body": False,
+            }
+            continue
+        if hunk is not None:
+            if raw_line.startswith("+"):
+                hunk["saw_body"] = True
+                hunk["rem_new"] = max(0, int(hunk["rem_new"]) - 1)
+                cur_n = int(hunk["cur_new"])
+                if cur_n >= 1:
+                    file_lines[cur_file].add(cur_n)
+                hunk["cur_new"] = cur_n + 1
+                hunk["add_run"] = int(hunk["add_run"]) + 1
+            elif raw_line.startswith("-"):
+                hunk["saw_body"] = True
+                hunk["rem_old"] = max(0, int(hunk["rem_old"]) - 1)
+                hunk["del_run"] = int(hunk["del_run"]) + 1
+            elif raw_line.startswith(" ") or raw_line == "":
+                hunk["saw_body"] = True
+                hunk["rem_old"] = max(0, int(hunk["rem_old"]) - 1)
+                hunk["rem_new"] = max(0, int(hunk["rem_new"]) - 1)
+                _flush_diff_run(file_lines[cur_file], int(hunk["cur_new"]), int(hunk["del_run"]), int(hunk["add_run"]))
+                hunk["del_run"] = 0
+                hunk["add_run"] = 0
+                hunk["cur_new"] = int(hunk["cur_new"]) + 1
+    _finish_hunk()
     return {k: v for k, v in file_lines.items() if v}
 
 
@@ -283,10 +357,31 @@ def _parse_diff_touched_paths(diff_text: str) -> tuple[set[str], set[str]]:
     present: set[str] = set()
     deleted: set[str] = set()
     minus_path: str | None = None
+    rem_old = 0
+    rem_new = 0
     for raw_line in diff_text.splitlines():
         if raw_line.startswith("diff --git "):
             minus_path = None
-        elif raw_line.startswith("--- "):
+            rem_old = 0
+            rem_new = 0
+            continue
+        if rem_old > 0 or rem_new > 0:
+            if raw_line.startswith("+"):
+                rem_new = max(0, rem_new - 1)
+                continue
+            if raw_line.startswith("-"):
+                rem_old = max(0, rem_old - 1)
+                continue
+            if raw_line.startswith(" ") or raw_line == "":
+                rem_old = max(0, rem_old - 1)
+                rem_new = max(0, rem_new - 1)
+                continue
+        m_hunk = HUNK_RE.match(raw_line)
+        if m_hunk:
+            rem_old = int(m_hunk.group(1)) if m_hunk.group(1) is not None else 1
+            rem_new = int(m_hunk.group(3)) if m_hunk.group(3) is not None else 1
+            continue
+        if raw_line.startswith("--- "):
             t = raw_line[4:].strip()
             if t == "/dev/null":
                 minus_path = None
@@ -1131,7 +1226,7 @@ def _build_cmd_argv(template: list[str], tests: list[str] | None) -> list[str]:
 
 
 def _inject_pytest_basetemp(argv: list[str], basetemp_dir: Path) -> list[str]:
-    """Ensure parallel worker pytest runs do not share TEMP/pytest-of-* cache directories."""
+    """Inject `--basetemp <dir>` for both sequential and parallel worker pytest runs unless caller already sets it."""
     if any(t == "--basetemp" or t.startswith("--basetemp=") for t in argv):
         return list(argv)
     for idx, tok in enumerate(argv):
@@ -1354,6 +1449,240 @@ def _store_cache(cache_dir: Path, cache_key: str, report: dict[str, Any]) -> str
     return src_sha
 
 
+def compute_checkpoint_key(cache_key: str, tool_sha: str, mutant_ids: list[str]) -> str:
+    """Compute A3/N-3 checkpoint key binding full cache key, tool_sha256, and ordered mutant IDs."""
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "cache_key": cache_key,
+        "tool_sha256": tool_sha,
+        "mutant_ids_sha256": _sha256_bytes("\n".join(mutant_ids).encode("utf-8")),
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return _sha256_bytes(raw)
+
+
+def _is_pid_alive(pid: int) -> bool:
+    """Best-effort local OS check whether a process ID is currently alive."""
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        STILL_ACTIVE = 259
+        handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not handle:
+            err = ctypes.GetLastError()
+            return err == 5  # ERROR_ACCESS_DENIED means process exists
+        try:
+            exit_code = ctypes.c_ulong(0)
+            ok = kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code))
+            if not ok:
+                return True
+            return int(exit_code.value) == STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def acquire_checkpoint_lock(cp_dir: Path, ck_key: str, *, stale_sec: float = 1800.0) -> Path:
+    """Acquire exclusive O_EXCL checkpoint lock; reclaim via unique tombstone rename if stale AND dead local PID (N-3/NB-3)."""
+    cp_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = cp_dir / f"{ck_key}.lock"
+    host = socket.gethostname()
+    now_wall = time.time()
+    lock_payload = (
+        json.dumps(
+            {"pid": os.getpid(), "host": host, "started_at": now_wall},
+            sort_keys=True,
+        )
+        + "\n"
+    ).encode("utf-8")
+
+    for first_try in (True, False):
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            if not first_try:
+                raise ToolError("CHECKPOINT_LOCKED", f"checkpoint lock active: {lock_path.name}") from None
+            try:
+                raw_before = lock_path.read_bytes()
+                existing = json.loads(raw_before.decode("utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError):
+                raise ToolError("CHECKPOINT_LOCKED", f"checkpoint lock unreadable: {lock_path.name}") from None
+            other_host = existing.get("host")
+            started_val = existing.get("started_at")
+            if other_host != host:
+                raise ToolError(
+                    "CHECKPOINT_LOCKED",
+                    f"checkpoint lock held by remote host {other_host!r} (pid={existing.get('pid')}, "
+                    f"started_at={started_val}); remove lock manually only if remote run is finished/dead: "
+                    f"{lock_path}",
+                ) from None
+            is_stale = isinstance(started_val, (int, float)) and (now_wall - float(started_val)) > stale_sec
+            dead_pid = isinstance(existing.get("pid"), int) and not _is_pid_alive(int(existing["pid"]))
+            if is_stale and dead_pid:
+                tombstone = cp_dir / f"{lock_path.name}.tomb-{os.getpid()}-{uuid.uuid4().hex}"
+                try:
+                    os.rename(str(lock_path), str(tombstone))
+                except (FileNotFoundError, OSError):
+                    raise ToolError("CHECKPOINT_LOCKED", f"checkpoint lock active: {lock_path.name}") from None
+                try:
+                    tomb_bytes = tombstone.read_bytes()
+                    if tomb_bytes == raw_before:
+                        continue
+                    try:
+                        os.link(str(tombstone), str(lock_path))
+                    except OSError:
+                        pass
+                except OSError:
+                    pass
+                finally:
+                    tombstone.unlink(missing_ok=True)
+                raise ToolError("CHECKPOINT_LOCKED", f"checkpoint lock changed during reclaim: {lock_path.name}") from None
+            raise ToolError("CHECKPOINT_LOCKED", f"checkpoint held by active/recent PID {existing.get('pid')}") from None
+        else:
+            try:
+                with os.fdopen(fd, "wb") as fh:
+                    fh.write(lock_payload)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            except Exception:
+                lock_path.unlink(missing_ok=True)
+                raise
+            return lock_path
+    raise ToolError("CHECKPOINT_LOCKED", f"cannot lock {lock_path.name}")
+
+
+def _write_checkpoint_meta(cp_dir: Path, ck_key: str, tool_sha: str, mutant_ids: list[str]) -> None:
+    meta_path = cp_dir / f"{ck_key}.meta.json"
+    meta = {
+        "schema_version": SCHEMA_VERSION,
+        "checkpoint_key": ck_key,
+        "tool_sha256": tool_sha,
+        "mutant_ids_sha256": _sha256_bytes("\n".join(mutant_ids).encode("utf-8")),
+    }
+    payload = (json.dumps(meta, sort_keys=True, indent=2) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix="cpmeta-", suffix=".tmp", dir=str(cp_dir))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, meta_path)
+    except Exception:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def load_checkpoint_records(
+    cp_dir: Path,
+    ck_key: str,
+    tool_sha: str,
+    expected_mutants: dict[str, tuple[str, str]],
+) -> dict[str, dict[str, Any]]:
+    """Load verified per-mutant checkpoint records fail-closed; reset/truncate on meta or line corruption."""
+    meta_path = cp_dir / f"{ck_key}.meta.json"
+    jsonl_path = cp_dir / f"{ck_key}.jsonl"
+    ids_sha = _sha256_bytes("\n".join(sorted(expected_mutants)).encode("utf-8"))
+    # expected_mutants may be insertion-ordered in mutant execution order; compute exact list digest too:
+    ordered_ids_sha = _sha256_bytes("\n".join(expected_mutants.keys()).encode("utf-8"))
+
+    if not jsonl_path.is_file():
+        jsonl_path.write_bytes(b"")
+        _write_checkpoint_meta(cp_dir, ck_key, tool_sha, list(expected_mutants.keys()))
+        return {}
+
+    try:
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError):
+        jsonl_path.write_bytes(b"")
+        _write_checkpoint_meta(cp_dir, ck_key, tool_sha, list(expected_mutants.keys()))
+        return {}
+
+    if (
+        meta.get("schema_version") != SCHEMA_VERSION
+        or meta.get("checkpoint_key") != ck_key
+        or meta.get("tool_sha256") != tool_sha
+        or meta.get("mutant_ids_sha256") not in (ordered_ids_sha, ids_sha)
+    ):
+        jsonl_path.write_bytes(b"")
+        _write_checkpoint_meta(cp_dir, ck_key, tool_sha, list(expected_mutants.keys()))
+        return {}
+
+    valid: dict[str, dict[str, Any]] = {}
+    kept_lines: list[bytes] = []
+    truncated = False
+    for raw_line in jsonl_path.read_bytes().splitlines():
+        if not raw_line.strip():
+            continue
+        try:
+            entry = json.loads(raw_line.decode("utf-8"))
+            if not isinstance(entry, dict):
+                raise ValueError("not dict")
+            rec_sha = entry.get("record_sha256")
+            check_copy = dict(entry)
+            check_copy.pop("record_sha256", None)
+            calc_sha = _sha256_bytes(
+                json.dumps(check_copy, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+            )
+            mid = entry.get("mutant_id")
+            if not isinstance(mid, str) or rec_sha != calc_sha or mid not in expected_mutants:
+                raise ValueError("digest or id mismatch")
+            want_orig, want_mut = expected_mutants[mid]
+            if entry.get("original_sha256") != want_orig or entry.get("mutated_sha256") != want_mut:
+                raise ValueError("byte hash mismatch")
+            rec_obj = entry.get("record")
+            if not isinstance(rec_obj, dict) or rec_obj.get("status") not in ("CAUGHT", "CAUGHT_TIMEOUT", "SURVIVED", "ACCEPTED"):
+                raise ValueError("invalid record")
+        except (UnicodeDecodeError, ValueError):
+            truncated = True
+            break
+        valid[mid] = rec_obj
+        kept_lines.append(raw_line)
+
+    if truncated:
+        jsonl_path.write_bytes(b"\n".join(kept_lines) + (b"\n" if kept_lines else b""))
+    return valid
+
+
+def append_checkpoint_record(
+    cp_dir: Path,
+    ck_key: str,
+    *,
+    mutant_id: str,
+    original_sha256: str,
+    mutated_sha256: str,
+    record: dict[str, Any],
+) -> None:
+    """Atomically append & fsync one completed mutant record to JSONL checkpoint log."""
+    body = {
+        "mutant_id": mutant_id,
+        "original_sha256": original_sha256,
+        "mutated_sha256": mutated_sha256,
+        "record": record,
+    }
+    rec_sha = _sha256_bytes(
+        json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    )
+    body["record_sha256"] = rec_sha
+    line = (json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+    jsonl_path = cp_dir / f"{ck_key}.jsonl"
+    with open(jsonl_path, "ab") as fh:
+        fh.write(line)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def prepare_isolated_copy(
     repo: Path,
     work_parent: Path,
@@ -1453,6 +1782,8 @@ def _discover_scope(
         )
         overlay_bytes: dict[str, bytes] = {}
         resolved_base_oid: str | None = None
+        scope_crosscheck = "match"
+        scope_crosscheck_diff: dict[str, list[int]] = {}
         with tempfile.TemporaryDirectory(prefix="hhai-mutate-src-", dir=tempfile.gettempdir()) as td:
             src_clone = Path(td) / "src"
             if has_git:
@@ -1472,10 +1803,53 @@ def _discover_scope(
                 )
                 if p_res.returncode != 0:
                     raise ToolError("PATCH_ERROR", f"git apply failed: {p_res.stdout.decode('utf-8', errors='replace')}")
-                for rel in sorted(filtered):
+                # N-1: Cross-check patch-parsed scope lines against git diff -U0 myers in src_clone;
+                # take union conservatively on mismatch and record mismatch diff lines.
+                u0_raw = _run_git(
+                    src_clone,
+                    ["diff", "-U0", "--no-ext-diff", "--no-color", "--no-renames", "--diff-algorithm=myers"],
+                    env=git_env,
+                ).decode("utf-8", errors="replace")
+                u0_map: dict[str, set[int] | None] = dict(parse_unified_diff(u0_raw))
+                unt_raw = _run_git(src_clone, ["ls-files", "--others", "--exclude-standard", "-z"], env=git_env).split(b"\x00")
+                for bpath in unt_raw:
+                    if not bpath:
+                        continue
+                    u_rel = _posix_rel(bpath.decode("utf-8"))
+                    u_fpath = src_clone / u_rel
+                    if u_rel.endswith(".py") and u_fpath.is_file():
+                        n_u = len(u_fpath.read_bytes().splitlines())
+                        if n_u > 0:
+                            u0_map.setdefault(u_rel, set(range(1, n_u + 1)))
+                u0_filtered = _filter_rel_paths(
+                    u0_map, include_globs=include_globs, exclude_globs=exclude_globs, explicit_files=False
+                )
+                all_cand_rels = sorted(set(filtered) | set(u0_filtered))
+                for rel in all_cand_rels:
                     fpath = src_clone / rel
-                    if fpath.is_file():
-                        file_bytes[rel] = fpath.read_bytes()
+                    if not fpath.is_file():
+                        continue
+                    fbytes = fpath.read_bytes()
+                    file_bytes[rel] = fbytes
+                    a_set = _clamp_file_lines(filtered.get(rel), fbytes)
+                    b_set = _clamp_file_lines(u0_filtered.get(rel), fbytes)
+                    if a_set is None or b_set is None:
+                        if a_set != b_set:
+                            scope_crosscheck = "mismatch"
+                            sym = (a_set or set()) ^ (b_set or set())
+                            if sym:
+                                scope_crosscheck_diff[rel] = sorted(sym)
+                        filtered[rel] = None
+                    else:
+                        if a_set != b_set:
+                            scope_crosscheck = "mismatch"
+                            scope_crosscheck_diff[rel] = sorted(a_set ^ b_set)
+                        merged = a_set | b_set
+                        if merged:
+                            filtered[rel] = merged
+                        else:
+                            file_bytes.pop(rel, None)
+                            filtered.pop(rel, None)
                 for rel in sorted(touched_all):
                     fpath = src_clone / rel
                     if fpath.is_file():
@@ -1491,6 +1865,8 @@ def _discover_scope(
             "files": [],
             "include_glob": include_globs,
             "changed_files": sorted(file_bytes),
+            "scope_crosscheck": scope_crosscheck,
+            "scope_crosscheck_diff": scope_crosscheck_diff,
         }
         ctx = {"overlay_bytes": overlay_bytes, "deleted_paths": deleted_paths, "touched_all": touched_all}
         return {k: filtered[k] for k in sorted(file_bytes)}, file_bytes, meta, ctx
@@ -1526,7 +1902,7 @@ def _discover_scope(
     # scope_kind == "git_diff"
     assert base_ref is not None
     resolved_base_oid = _run_git(repo, ["rev-parse", f"{base_ref}^{{commit}}"]).decode("utf-8").strip()
-    diff_args = ["diff", "-U0", "--no-color", "--no-ext-diff", base_ref]
+    diff_args = ["diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", "--diff-algorithm=myers", base_ref]
     if target_ref is not None:
         diff_args.append(target_ref)
     diff_bytes = _run_git(repo, diff_args)
@@ -1548,11 +1924,15 @@ def _discover_scope(
     )
     for rel in sorted(filtered):
         if target_ref is not None:
-            file_bytes[rel] = _run_git(repo, ["show", f"{target_ref}:{rel}"])
+            fbytes = _run_git(repo, ["show", f"{target_ref}:{rel}"])
+            file_bytes[rel] = fbytes
+            filtered[rel] = _clamp_file_lines(filtered[rel], fbytes)
         else:
             fpath = repo / rel
             if fpath.is_file():
-                file_bytes[rel] = fpath.read_bytes()
+                fbytes = fpath.read_bytes()
+                file_bytes[rel] = fbytes
+                filtered[rel] = _clamp_file_lines(filtered[rel], fbytes)
     meta = {
         "kind": "git_diff",
         "base": base_ref,
@@ -1637,6 +2017,7 @@ def execute_mutation_run(
     workers: int | str = 1,
     only_survived_from: Path | None = None,
     cache_dir: Path | None = None,
+    checkpoint_dir: Path | None = None,
     caller_tool_sha256: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Core orchestrator returning (exit_code, report_dict)."""
@@ -1657,8 +2038,13 @@ def execute_mutation_run(
         raise ToolError("INVALID_ARGS", "--only-survived-from cannot be combined with --list")
     if only_survived_from is not None and cache_dir is not None:
         raise ToolError("INVALID_ARGS", "--only-survived-from cannot be combined with --cache-dir")
+    if checkpoint_dir is not None and list_only:
+        raise ToolError("INVALID_ARGS", "--checkpoint-dir cannot be combined with --list")
+    if checkpoint_dir is not None and only_survived_from is not None:
+        raise ToolError("INVALID_ARGS", "--checkpoint-dir cannot be combined with --only-survived-from")
 
     resolved_cache_dir = validate_cache_dir(cache_dir, repo) if cache_dir is not None else None
+    resolved_cp_dir = validate_cache_dir(checkpoint_dir, repo) if checkpoint_dir is not None else None
     full_run = only_survived_from is None
     cache_meta_default: dict[str, Any] = {
         "enabled": resolved_cache_dir is not None,
@@ -1854,7 +2240,7 @@ def execute_mutation_run(
         )
 
     cache_key: str | None = None
-    if resolved_cache_dir is not None:
+    if resolved_cache_dir is not None or resolved_cp_dir is not None:
         related_sha, lock_sha = _collect_cache_context_hashes(
             repo=repo,
             scope_kind=scope_kind,
@@ -1886,6 +2272,8 @@ def execute_mutation_run(
             installed_pkgs_sha=_installed_packages_sha256(),
             encoding_env=_encoding_env_fingerprint(),
         )
+    if resolved_cache_dir is not None:
+        assert cache_key is not None
         cache_meta_default = {
             "enabled": True,
             "hit": False,
@@ -1896,33 +2284,238 @@ def execute_mutation_run(
         if cached is not None:
             return cached[0], cached[1]
 
+    cp_key: str | None = None
+    cp_lock_path: Path | None = None
+    cp_records: dict[str, dict[str, Any]] = {}
+    cp_hashes: dict[str, tuple[str, str]] = {}
+    if resolved_cp_dir is not None:
+        assert cache_key is not None
+        cp_key = compute_checkpoint_key(cache_key, tool_sha, [m.id for m in selected_mutants])
+        for m in selected_mutants:
+            ob = file_bytes[m.file]
+            mb = ob[:m.start_byte] + m.replacement_bytes + ob[m.end_byte:]
+            cp_hashes[m.id] = (_sha256_bytes(ob), _sha256_bytes(mb))
+        cp_lock_path = acquire_checkpoint_lock(resolved_cp_dir, cp_key)
+        cp_records = load_checkpoint_records(resolved_cp_dir, cp_key, tool_sha, cp_hashes)
+    cp_meta = {
+        "enabled": resolved_cp_dir is not None,
+        "checkpoint_key": cp_key,
+        "resumed": bool(cp_records),
+        "reused_mutants": len(cp_records),
+        "total_mutants": len(selected_mutants),
+    }
+
     target_files_sorted = sorted({m.file for m in selected_mutants})
     base_tests = sorted({t for tl in file_tests.values() for t in tl}) if test_map_path is not None else None
     base_argv = _build_cmd_argv(cmd_template, base_tests)
 
-    # Sequential fast path (workers == 1 or 1 mutant) keeps identical clock() call counts
-    if resolved_workers == 1 or len(selected_mutants) == 1:
-        iso_dir = prepare_isolated_copy(
-            repo, wp,
-            scope_kind=scope_kind,
-            base_ref=base_ref,
-            target_ref=target_ref,
-            patch_path=patch_path,
-            preserve_git=preserve_git,
-        )
-        seq_tmp_dir = Path(tempfile.mkdtemp(prefix="hhai-mutate-tmp-", dir=str(wp)))
-        run_env = os.environ.copy()
-        run_env["TEMP"] = str(seq_tmp_dir)
-        run_env["TMP"] = str(seq_tmp_dir)
-        run_env["TMPDIR"] = str(seq_tmp_dir)
-        run_env["PYTHONDONTWRITEBYTECODE"] = "1"
-        seq_bt_dir = seq_tmp_dir / "bt"
-        base_argv_seq = _inject_pytest_basetemp(base_argv, seq_bt_dir)
+    try:
+        # Sequential fast path (workers == 1 or 1 mutant) keeps identical clock() call counts
+        if resolved_workers == 1 or len(selected_mutants) == 1:
+            iso_dir: Path | None = None
+            seq_tmp_dir: Path | None = None
+            try:
+                iso_dir = prepare_isolated_copy(
+                    repo, wp,
+                    scope_kind=scope_kind,
+                    base_ref=base_ref,
+                    target_ref=target_ref,
+                    patch_path=patch_path,
+                    preserve_git=preserve_git,
+                )
+                seq_tmp_dir = Path(tempfile.mkdtemp(prefix="hhai-mutate-tmp-", dir=str(wp)))
+                run_env = os.environ.copy()
+                run_env["TEMP"] = str(seq_tmp_dir)
+                run_env["TMP"] = str(seq_tmp_dir)
+                run_env["TMPDIR"] = str(seq_tmp_dir)
+                run_env["PYTHONDONTWRITEBYTECODE"] = "1"
+                seq_bt_dir = seq_tmp_dir / "bt"
+                seq_bt_dir.mkdir(parents=True, exist_ok=True)
+                base_argv_seq = _inject_pytest_basetemp(base_argv, seq_bt_dir)
+                run_start = clock()
+                orig_shas = {rel: _sha256_bytes((iso_dir / rel).read_bytes()) for rel in target_files_sorted}
+                t0 = clock()
+                b_res = bounded_process.run_bounded(base_argv_seq, str(iso_dir), baseline_timeout, env=run_env, merge_stderr=True)
+                b_elapsed = round(clock() - t0, 3)
+                baseline_info = {
+                    "executed": True,
+                    "rc": b_res.returncode,
+                    "elapsed_sec": b_elapsed,
+                    "timed_out": b_res.timed_out,
+                    "cmd": base_argv,
+                }
+                if b_res.launch_error is not None or b_res.timed_out or b_res.returncode != 0:
+                    records = [_listed_record(m, accept_map, status="NOT_RUN") for m in selected_mutants]
+                    return 2, _build_report(
+                        tool_sha=tool_sha,
+                        mode="run",
+                        scope=scope_meta,
+                        baseline=baseline_info,
+                        mutants_records=records,
+                        skipped_nodes=skipped_nodes,
+                        invalid_count=0,
+                        stale_accepted=[],
+                        unnecessary_accepted=[],
+                        out_of_scope_accepted=out_of_scope_accepted,
+                        exit_code=2,
+                        verdict="ERROR",
+                        reason="BASELINE_FAILED",
+                        full_run=full_run,
+                        workers=resolved_workers,
+                        cache=cache_meta_default,
+                        checkpoint=cp_meta,
+                    )
+
+                records = []
+                unnecessary_accepted: list[str] = []
+                for idx, m in enumerate(selected_mutants):
+                    cached_rec = cp_records.get(m.id)
+                    if cached_rec is not None:
+                        records.append(cached_rec)
+                        if cached_rec["status"] in ("CAUGHT", "CAUGHT_TIMEOUT") and m.id in accept_map:
+                            unnecessary_accepted.append(m.id)
+                        continue
+                    if (clock() - run_start) > total_timeout:
+                        for rem in selected_mutants[idx:]:
+                            records.append(_listed_record(rem, accept_map, status="NOT_RUN"))
+                        return 2, _build_report(
+                            tool_sha=tool_sha,
+                            mode="run",
+                            scope=scope_meta,
+                            baseline=baseline_info,
+                            mutants_records=records,
+                            skipped_nodes=skipped_nodes,
+                            invalid_count=0,
+                            stale_accepted=[],
+                            unnecessary_accepted=sorted(unnecessary_accepted),
+                            out_of_scope_accepted=out_of_scope_accepted,
+                            exit_code=2,
+                            verdict="ERROR",
+                            reason="TOTAL_TIMEOUT_EXCEEDED",
+                            full_run=full_run,
+                            workers=resolved_workers,
+                            cache=cache_meta_default,
+                            checkpoint=cp_meta,
+                        )
+
+                    target_path = iso_dir / m.file
+                    orig_bytes = file_bytes[m.file]
+                    mut_bytes = orig_bytes[:m.start_byte] + m.replacement_bytes + orig_bytes[m.end_byte:]
+                    m_tests = file_tests[m.file] if test_map_path is not None else None
+                    m_argv = _inject_pytest_basetemp(_build_cmd_argv(cmd_template, m_tests), seq_bt_dir)
+                    m0 = clock()
+                    try:
+                        target_path.write_bytes(mut_bytes)
+                        m_res = bounded_process.run_bounded(m_argv, str(iso_dir), per_mutant_timeout, env=run_env, merge_stderr=True)
+                    finally:
+                        target_path.write_bytes(orig_bytes)
+                        if _sha256_bytes(target_path.read_bytes()) != orig_shas[m.file]:
+                            raise ToolError("RESTORE_FAILED", f"failed to restore {m.file} in isolated copy")
+                    m_elapsed = round(clock() - m0, 3)
+
+                    if m_res.launch_error is not None:
+                        return 2, _build_report(
+                            tool_sha=tool_sha,
+                            mode="run",
+                            scope=scope_meta,
+                            baseline=baseline_info,
+                            mutants_records=records,
+                            skipped_nodes=skipped_nodes,
+                            invalid_count=0,
+                            stale_accepted=[],
+                            unnecessary_accepted=sorted(unnecessary_accepted),
+                            out_of_scope_accepted=out_of_scope_accepted,
+                            exit_code=2,
+                            verdict="ERROR",
+                            reason="TEST_LAUNCH_ERROR",
+                            full_run=full_run,
+                            workers=resolved_workers,
+                            cache=cache_meta_default,
+                            checkpoint=cp_meta,
+                        )
+                    rec = _mutant_record(m, m_res, m_elapsed, accept_map, unnecessary_accepted)
+                    records.append(rec)
+                    if resolved_cp_dir is not None and cp_key is not None:
+                        append_checkpoint_record(
+                            resolved_cp_dir,
+                            cp_key,
+                            mutant_id=m.id,
+                            original_sha256=cp_hashes[m.id][0],
+                            mutated_sha256=cp_hashes[m.id][1],
+                            record=rec,
+                        )
+
+                survived_cnt = sum(1 for r in records if r["status"] == "SURVIVED")
+                exit_code = 1 if survived_cnt > 0 else 0
+                verdict = "FAIL" if survived_cnt > 0 else "PASS"
+                reason = "MUTANTS_SURVIVED" if survived_cnt > 0 else "OK"
+                rep = _build_report(
+                    tool_sha=tool_sha,
+                    mode="run",
+                    scope=scope_meta,
+                    baseline=baseline_info,
+                    mutants_records=records,
+                    skipped_nodes=skipped_nodes,
+                    invalid_count=0,
+                    stale_accepted=[],
+                    unnecessary_accepted=sorted(unnecessary_accepted),
+                    out_of_scope_accepted=out_of_scope_accepted,
+                    exit_code=exit_code,
+                    verdict=verdict,
+                    reason=reason,
+                    full_run=full_run,
+                    workers=resolved_workers,
+                    cache=cache_meta_default,
+                    checkpoint=cp_meta,
+                )
+                if resolved_cache_dir is not None and cache_key is not None:
+                    src_sha = _store_cache(resolved_cache_dir, cache_key, rep)
+                    rep["cache"] = {"enabled": True, "hit": False, "cache_key": cache_key, "source_report_sha256": src_sha}
+                return exit_code, rep
+            finally:
+                if iso_dir is not None:
+                    _force_rmtree(iso_dir)
+                if seq_tmp_dir is not None:
+                    _force_rmtree(seq_tmp_dir)
+
+        # Parallel worker pool (workers > 1 and len(selected_mutants) > 1)
+        pending_indices = [idx for idx, m in enumerate(selected_mutants) if m.id not in cp_records]
+        num_workers = min(resolved_workers, max(1, len(pending_indices)))
+        pool_root = Path(tempfile.mkdtemp(prefix="hhai-mutate-pool-", dir=str(wp)))
         run_start = clock()
+        state_lock = threading.Lock()
         try:
-            orig_shas = {rel: _sha256_bytes((iso_dir / rel).read_bytes()) for rel in target_files_sorted}
+            work_dirs: list[Path] = []
+            tmp_dirs: list[Path] = []
+            slot_envs: list[dict[str, str]] = []
+
+            def _make_slot(idx: int) -> None:
+                t_dir = pool_root / f"tmp_w{idx}"
+                t_dir.mkdir(parents=True, exist_ok=True)
+                bt_dir = t_dir / "bt"
+                bt_dir.mkdir(parents=True, exist_ok=True)
+                w_dir = prepare_isolated_copy(
+                    repo, pool_root,
+                    scope_kind=scope_kind,
+                    base_ref=base_ref,
+                    target_ref=target_ref,
+                    patch_path=patch_path,
+                    preserve_git=preserve_git,
+                )
+                env_s = os.environ.copy()
+                env_s["TEMP"] = str(t_dir)
+                env_s["TMP"] = str(t_dir)
+                env_s["TMPDIR"] = str(t_dir)
+                env_s["PYTHONDONTWRITEBYTECODE"] = "1"
+                work_dirs.append(w_dir)
+                tmp_dirs.append(t_dir)
+                slot_envs.append(env_s)
+
+            _make_slot(0)
+            orig_shas = {rel: _sha256_bytes((work_dirs[0] / rel).read_bytes()) for rel in target_files_sorted}
+            base_argv_w0 = _inject_pytest_basetemp(base_argv, tmp_dirs[0] / "bt")
             t0 = clock()
-            b_res = bounded_process.run_bounded(base_argv_seq, str(iso_dir), baseline_timeout, env=run_env, merge_stderr=True)
+            b_res = bounded_process.run_bounded(base_argv_w0, str(work_dirs[0]), baseline_timeout, env=slot_envs[0], merge_stderr=True)
             b_elapsed = round(clock() - t0, 3)
             baseline_info = {
                 "executed": True,
@@ -1950,24 +2543,167 @@ def execute_mutation_run(
                     full_run=full_run,
                     workers=resolved_workers,
                     cache=cache_meta_default,
+                    checkpoint=cp_meta,
                 )
 
-            records = []
-            unnecessary_accepted: list[str] = []
-            for idx, m in enumerate(selected_mutants):
+            raw_results: list[tuple[bounded_process.BoundedResult, float] | None] = [None] * len(selected_mutants)
+            retried_flags: list[bool] = [False] * len(selected_mutants)
+            abort_errors: list[tuple[str, str]] = []
+            abort_event = threading.Event()
+
+            if pending_indices:
+                for slot_idx in range(1, num_workers):
+                    _make_slot(slot_idx)
+
+                slot_queue: queue.Queue[int] = queue.Queue()
+                for slot_idx in range(num_workers):
+                    slot_queue.put(slot_idx)
+
+                def _now_locked() -> float:
+                    with state_lock:
+                        return clock()
+
+                def _run_slot(idx: int, m: MutantCandidate) -> None:
+                    if abort_event.is_set():
+                        return
+                    if (_now_locked() - run_start) > total_timeout:
+                        with state_lock:
+                            abort_errors.append(("TOTAL_TIMEOUT_EXCEEDED", "total timeout exceeded"))
+                            abort_event.set()
+                        return
+                    slot_id = slot_queue.get()
+                    try:
+                        if abort_event.is_set():
+                            return
+                        if (_now_locked() - run_start) > total_timeout:
+                            with state_lock:
+                                abort_errors.append(("TOTAL_TIMEOUT_EXCEEDED", "total timeout exceeded"))
+                                abort_event.set()
+                            return
+                        w_dir = work_dirs[slot_id]
+                        target_path = w_dir / m.file
+                        orig_bytes = file_bytes[m.file]
+                        mut_bytes = orig_bytes[:m.start_byte] + m.replacement_bytes + orig_bytes[m.end_byte:]
+                        m_tests = file_tests[m.file] if test_map_path is not None else None
+                        m_argv = _inject_pytest_basetemp(_build_cmd_argv(cmd_template, m_tests), tmp_dirs[slot_id] / "bt")
+                        m0 = _now_locked()
+                        restore_failed = False
+                        try:
+                            target_path.write_bytes(mut_bytes)
+                            m_res = bounded_process.run_bounded(
+                                m_argv, str(w_dir), per_mutant_timeout, env=slot_envs[slot_id], merge_stderr=True
+                            )
+                        finally:
+                            target_path.write_bytes(orig_bytes)
+                            if _sha256_bytes(target_path.read_bytes()) != orig_shas[m.file]:
+                                with state_lock:
+                                    abort_errors.append(("RESTORE_FAILED", f"failed to restore {m.file} in worker {slot_id}"))
+                                    abort_event.set()
+                                restore_failed = True
+                        if restore_failed:
+                            return
+                        m_elapsed = round(_now_locked() - m0, 3)
+                        if m_res.launch_error is not None:
+                            with state_lock:
+                                abort_errors.append(("TEST_LAUNCH_ERROR", f"launch failed for {m.id}: {m_res.launch_error}"))
+                                abort_event.set()
+                            return
+                        with state_lock:
+                            raw_results[idx] = (m_res, m_elapsed)
+                            if resolved_cp_dir is not None and cp_key is not None and not m_res.timed_out:
+                                dummy_unnec: list[str] = []
+                                rec_now = _mutant_record(m, m_res, m_elapsed, accept_map, dummy_unnec)
+                                append_checkpoint_record(
+                                    resolved_cp_dir,
+                                    cp_key,
+                                    mutant_id=m.id,
+                                    original_sha256=cp_hashes[m.id][0],
+                                    mutated_sha256=cp_hashes[m.id][1],
+                                    record=rec_now,
+                                )
+                    finally:
+                        slot_queue.put(slot_id)
+
+                with ThreadPoolExecutor(max_workers=num_workers) as pool:
+                    futs = [pool.submit(_run_slot, idx, selected_mutants[idx]) for idx in pending_indices]
+                    for fut in futs:
+                        fut.result()
+
+            if abort_errors:
+                codes = {c for c, _ in abort_errors}
+                if "RESTORE_FAILED" in codes:
+                    detail = next(d for c, d in abort_errors if c == "RESTORE_FAILED")
+                    raise ToolError("RESTORE_FAILED", detail)
+                reason_err = "TOTAL_TIMEOUT_EXCEEDED" if "TOTAL_TIMEOUT_EXCEEDED" in codes else "TEST_LAUNCH_ERROR"
+                partial_records: list[dict[str, Any]] = []
+                partial_unnec: list[str] = []
+                for idx, m in enumerate(selected_mutants):
+                    cached_rec = cp_records.get(m.id)
+                    if cached_rec is not None:
+                        partial_records.append(cached_rec)
+                        if cached_rec["status"] in ("CAUGHT", "CAUGHT_TIMEOUT") and m.id in accept_map:
+                            partial_unnec.append(m.id)
+                        continue
+                    item = raw_results[idx]
+                    if item is None:
+                        if reason_err == "TOTAL_TIMEOUT_EXCEEDED":
+                            partial_records.append(_listed_record(m, accept_map, status="NOT_RUN"))
+                    else:
+                        partial_records.append(_mutant_record(m, item[0], item[1], accept_map, partial_unnec))
+                return 2, _build_report(
+                    tool_sha=tool_sha,
+                    mode="run",
+                    scope=scope_meta,
+                    baseline=baseline_info,
+                    mutants_records=partial_records,
+                    skipped_nodes=skipped_nodes,
+                    invalid_count=0,
+                    stale_accepted=[],
+                    unnecessary_accepted=sorted(partial_unnec),
+                    out_of_scope_accepted=out_of_scope_accepted,
+                    exit_code=2,
+                    verdict="ERROR",
+                    reason=reason_err,
+                    full_run=full_run,
+                    workers=resolved_workers,
+                    cache=cache_meta_default,
+                    checkpoint=cp_meta,
+                )
+
+            # M2: Single-threaded recheck for any timed-out mutant after parallel pool exits
+            for idx in pending_indices:
+                m = selected_mutants[idx]
+                item = raw_results[idx]
+                assert item is not None
+                if not item[0].timed_out:
+                    continue
                 if (clock() - run_start) > total_timeout:
-                    for rem in selected_mutants[idx:]:
-                        records.append(_listed_record(rem, accept_map, status="NOT_RUN"))
+                    re_records: list[dict[str, Any]] = []
+                    re_unnec: list[str] = []
+                    for j, mj in enumerate(selected_mutants):
+                        cached_j = cp_records.get(mj.id)
+                        if cached_j is not None:
+                            re_records.append(cached_j)
+                            if cached_j["status"] in ("CAUGHT", "CAUGHT_TIMEOUT") and mj.id in accept_map:
+                                re_unnec.append(mj.id)
+                            continue
+                        rj = raw_results[j]
+                        if j < idx and rj is not None:
+                            re_records.append(
+                                _mutant_record(mj, rj[0], rj[1], accept_map, re_unnec, retried_single_threaded=retried_flags[j])
+                            )
+                        else:
+                            re_records.append(_listed_record(mj, accept_map, status="NOT_RUN"))
                     return 2, _build_report(
                         tool_sha=tool_sha,
                         mode="run",
                         scope=scope_meta,
                         baseline=baseline_info,
-                        mutants_records=records,
+                        mutants_records=re_records,
                         skipped_nodes=skipped_nodes,
                         invalid_count=0,
                         stale_accepted=[],
-                        unnecessary_accepted=sorted(unnecessary_accepted),
+                        unnecessary_accepted=sorted(re_unnec),
                         out_of_scope_accepted=out_of_scope_accepted,
                         exit_code=2,
                         verdict="ERROR",
@@ -1975,34 +2711,50 @@ def execute_mutation_run(
                         full_run=full_run,
                         workers=resolved_workers,
                         cache=cache_meta_default,
+                        checkpoint=cp_meta,
                     )
 
-                target_path = iso_dir / m.file
+                target_path = work_dirs[0] / m.file
                 orig_bytes = file_bytes[m.file]
                 mut_bytes = orig_bytes[:m.start_byte] + m.replacement_bytes + orig_bytes[m.end_byte:]
                 m_tests = file_tests[m.file] if test_map_path is not None else None
-                m_argv = _inject_pytest_basetemp(_build_cmd_argv(cmd_template, m_tests), seq_bt_dir)
-                m0 = clock()
+                m_argv = _inject_pytest_basetemp(_build_cmd_argv(cmd_template, m_tests), tmp_dirs[0] / "bt")
+                r0 = clock()
                 try:
                     target_path.write_bytes(mut_bytes)
-                    m_res = bounded_process.run_bounded(m_argv, str(iso_dir), per_mutant_timeout, env=run_env, merge_stderr=True)
+                    r_res = bounded_process.run_bounded(
+                        m_argv, str(work_dirs[0]), per_mutant_timeout, env=slot_envs[0], merge_stderr=True
+                    )
                 finally:
                     target_path.write_bytes(orig_bytes)
                     if _sha256_bytes(target_path.read_bytes()) != orig_shas[m.file]:
-                        raise ToolError("RESTORE_FAILED", f"failed to restore {m.file} in isolated copy")
-                m_elapsed = round(clock() - m0, 3)
-
-                if m_res.launch_error is not None:
+                        raise ToolError("RESTORE_FAILED", f"failed to restore {m.file} during timeout recheck")
+                r_elapsed = round(clock() - r0, 3)
+                if r_res.launch_error is not None:
+                    err_recs: list[dict[str, Any]] = []
+                    err_unnec: list[str] = []
+                    for j, mj in enumerate(selected_mutants[:idx]):
+                        cached_j = cp_records.get(mj.id)
+                        if cached_j is not None:
+                            err_recs.append(cached_j)
+                            if cached_j["status"] in ("CAUGHT", "CAUGHT_TIMEOUT") and mj.id in accept_map:
+                                err_unnec.append(mj.id)
+                            continue
+                        rj = raw_results[j]
+                        if rj is not None:
+                            err_recs.append(
+                                _mutant_record(mj, rj[0], rj[1], accept_map, err_unnec, retried_single_threaded=retried_flags[j])
+                            )
                     return 2, _build_report(
                         tool_sha=tool_sha,
                         mode="run",
                         scope=scope_meta,
                         baseline=baseline_info,
-                        mutants_records=records,
+                        mutants_records=err_recs,
                         skipped_nodes=skipped_nodes,
                         invalid_count=0,
                         stale_accepted=[],
-                        unnecessary_accepted=sorted(unnecessary_accepted),
+                        unnecessary_accepted=sorted(err_unnec),
                         out_of_scope_accepted=out_of_scope_accepted,
                         exit_code=2,
                         verdict="ERROR",
@@ -2010,8 +2762,36 @@ def execute_mutation_run(
                         full_run=full_run,
                         workers=resolved_workers,
                         cache=cache_meta_default,
+                        checkpoint=cp_meta,
                     )
-                records.append(_mutant_record(m, m_res, m_elapsed, accept_map, unnecessary_accepted))
+                raw_results[idx] = (r_res, r_elapsed)
+                retried_flags[idx] = True
+                if resolved_cp_dir is not None and cp_key is not None:
+                    dummy_unnec2: list[str] = []
+                    rec_m2 = _mutant_record(m, r_res, r_elapsed, accept_map, dummy_unnec2, retried_single_threaded=True)
+                    append_checkpoint_record(
+                        resolved_cp_dir,
+                        cp_key,
+                        mutant_id=m.id,
+                        original_sha256=cp_hashes[m.id][0],
+                        mutated_sha256=cp_hashes[m.id][1],
+                        record=rec_m2,
+                    )
+
+            records = []
+            unnecessary_accepted = []
+            for idx, m in enumerate(selected_mutants):
+                cached_rec = cp_records.get(m.id)
+                if cached_rec is not None:
+                    records.append(cached_rec)
+                    if cached_rec["status"] in ("CAUGHT", "CAUGHT_TIMEOUT") and m.id in accept_map:
+                        unnecessary_accepted.append(m.id)
+                    continue
+                item = raw_results[idx]
+                assert item is not None
+                records.append(
+                    _mutant_record(m, item[0], item[1], accept_map, unnecessary_accepted, retried_single_threaded=retried_flags[idx])
+                )
 
             survived_cnt = sum(1 for r in records if r["status"] == "SURVIVED")
             exit_code = 1 if survived_cnt > 0 else 0
@@ -2034,308 +2814,17 @@ def execute_mutation_run(
                 full_run=full_run,
                 workers=resolved_workers,
                 cache=cache_meta_default,
+                checkpoint=cp_meta,
             )
-            if cache_key is not None:
-                src_sha = _store_cache(resolved_cache_dir, cache_key, rep)  # type: ignore[arg-type]
+            if resolved_cache_dir is not None and cache_key is not None:
+                src_sha = _store_cache(resolved_cache_dir, cache_key, rep)
                 rep["cache"] = {"enabled": True, "hit": False, "cache_key": cache_key, "source_report_sha256": src_sha}
             return exit_code, rep
         finally:
-            _force_rmtree(iso_dir)
-            _force_rmtree(seq_tmp_dir)
-
-    # Parallel worker pool (workers > 1 and len(selected_mutants) > 1)
-    num_workers = min(resolved_workers, len(selected_mutants))
-    pool_root = Path(tempfile.mkdtemp(prefix="hhai-mutate-pool-", dir=str(wp)))
-    run_start = clock()
-    state_lock = threading.Lock()
-    try:
-        work_dirs: list[Path] = []
-        tmp_dirs: list[Path] = []
-        slot_envs: list[dict[str, str]] = []
-
-        def _make_slot(idx: int) -> None:
-            t_dir = pool_root / f"tmp_w{idx}"
-            t_dir.mkdir(parents=True, exist_ok=True)
-            bt_dir = t_dir / "bt"
-            bt_dir.mkdir(parents=True, exist_ok=True)
-            w_dir = prepare_isolated_copy(
-                repo, pool_root,
-                scope_kind=scope_kind,
-                base_ref=base_ref,
-                target_ref=target_ref,
-                patch_path=patch_path,
-                preserve_git=preserve_git,
-            )
-            env_s = os.environ.copy()
-            env_s["TEMP"] = str(t_dir)
-            env_s["TMP"] = str(t_dir)
-            env_s["TMPDIR"] = str(t_dir)
-            env_s["PYTHONDONTWRITEBYTECODE"] = "1"
-            work_dirs.append(w_dir)
-            tmp_dirs.append(t_dir)
-            slot_envs.append(env_s)
-
-        _make_slot(0)
-        orig_shas = {rel: _sha256_bytes((work_dirs[0] / rel).read_bytes()) for rel in target_files_sorted}
-        base_argv_w0 = _inject_pytest_basetemp(base_argv, tmp_dirs[0] / "bt")
-        t0 = clock()
-        b_res = bounded_process.run_bounded(base_argv_w0, str(work_dirs[0]), baseline_timeout, env=slot_envs[0], merge_stderr=True)
-        b_elapsed = round(clock() - t0, 3)
-        baseline_info = {
-            "executed": True,
-            "rc": b_res.returncode,
-            "elapsed_sec": b_elapsed,
-            "timed_out": b_res.timed_out,
-            "cmd": base_argv,
-        }
-        if b_res.launch_error is not None or b_res.timed_out or b_res.returncode != 0:
-            records = [_listed_record(m, accept_map, status="NOT_RUN") for m in selected_mutants]
-            return 2, _build_report(
-                tool_sha=tool_sha,
-                mode="run",
-                scope=scope_meta,
-                baseline=baseline_info,
-                mutants_records=records,
-                skipped_nodes=skipped_nodes,
-                invalid_count=0,
-                stale_accepted=[],
-                unnecessary_accepted=[],
-                out_of_scope_accepted=out_of_scope_accepted,
-                exit_code=2,
-                verdict="ERROR",
-                reason="BASELINE_FAILED",
-                full_run=full_run,
-                workers=num_workers,
-                cache=cache_meta_default,
-            )
-
-        for slot_idx in range(1, num_workers):
-            _make_slot(slot_idx)
-
-        slot_queue: queue.Queue[int] = queue.Queue()
-        for slot_idx in range(num_workers):
-            slot_queue.put(slot_idx)
-
-        raw_results: list[tuple[bounded_process.BoundedResult, float] | None] = [None] * len(selected_mutants)
-        retried_flags: list[bool] = [False] * len(selected_mutants)
-        abort_errors: list[tuple[str, str]] = []
-        abort_event = threading.Event()
-
-        def _now_locked() -> float:
-            with state_lock:
-                return clock()
-
-        def _run_slot(idx: int, m: MutantCandidate) -> None:
-            if abort_event.is_set():
-                return
-            if (_now_locked() - run_start) > total_timeout:
-                with state_lock:
-                    abort_errors.append(("TOTAL_TIMEOUT_EXCEEDED", "total timeout exceeded"))
-                    abort_event.set()
-                return
-            slot_id = slot_queue.get()
-            try:
-                if abort_event.is_set():
-                    return
-                if (_now_locked() - run_start) > total_timeout:
-                    with state_lock:
-                        abort_errors.append(("TOTAL_TIMEOUT_EXCEEDED", "total timeout exceeded"))
-                        abort_event.set()
-                    return
-                w_dir = work_dirs[slot_id]
-                target_path = w_dir / m.file
-                orig_bytes = file_bytes[m.file]
-                mut_bytes = orig_bytes[:m.start_byte] + m.replacement_bytes + orig_bytes[m.end_byte:]
-                m_tests = file_tests[m.file] if test_map_path is not None else None
-                m_argv = _inject_pytest_basetemp(_build_cmd_argv(cmd_template, m_tests), tmp_dirs[slot_id] / "bt")
-                m0 = _now_locked()
-                restore_failed = False
-                try:
-                    target_path.write_bytes(mut_bytes)
-                    m_res = bounded_process.run_bounded(
-                        m_argv, str(w_dir), per_mutant_timeout, env=slot_envs[slot_id], merge_stderr=True
-                    )
-                finally:
-                    target_path.write_bytes(orig_bytes)
-                    if _sha256_bytes(target_path.read_bytes()) != orig_shas[m.file]:
-                        with state_lock:
-                            abort_errors.append(("RESTORE_FAILED", f"failed to restore {m.file} in worker {slot_id}"))
-                            abort_event.set()
-                        restore_failed = True
-                if restore_failed:
-                    return
-                m_elapsed = round(_now_locked() - m0, 3)
-                if m_res.launch_error is not None:
-                    with state_lock:
-                        abort_errors.append(("TEST_LAUNCH_ERROR", f"launch failed for {m.id}: {m_res.launch_error}"))
-                        abort_event.set()
-                    return
-                with state_lock:
-                    raw_results[idx] = (m_res, m_elapsed)
-            finally:
-                slot_queue.put(slot_id)
-
-        with ThreadPoolExecutor(max_workers=num_workers) as pool:
-            futs = [pool.submit(_run_slot, idx, m) for idx, m in enumerate(selected_mutants)]
-            for fut in futs:
-                fut.result()
-
-        # Check fatal pool errors in strict precedence: RESTORE_FAILED > TOTAL_TIMEOUT_EXCEEDED > TEST_LAUNCH_ERROR
-        if abort_errors:
-            codes = {c for c, _ in abort_errors}
-            if "RESTORE_FAILED" in codes:
-                detail = next(d for c, d in abort_errors if c == "RESTORE_FAILED")
-                raise ToolError("RESTORE_FAILED", detail)
-            reason_err = "TOTAL_TIMEOUT_EXCEEDED" if "TOTAL_TIMEOUT_EXCEEDED" in codes else "TEST_LAUNCH_ERROR"
-            partial_records: list[dict[str, Any]] = []
-            partial_unnec: list[str] = []
-            for idx, m in enumerate(selected_mutants):
-                item = raw_results[idx]
-                if item is None:
-                    if reason_err == "TOTAL_TIMEOUT_EXCEEDED":
-                        partial_records.append(_listed_record(m, accept_map, status="NOT_RUN"))
-                else:
-                    partial_records.append(_mutant_record(m, item[0], item[1], accept_map, partial_unnec))
-            return 2, _build_report(
-                tool_sha=tool_sha,
-                mode="run",
-                scope=scope_meta,
-                baseline=baseline_info,
-                mutants_records=partial_records,
-                skipped_nodes=skipped_nodes,
-                invalid_count=0,
-                stale_accepted=[],
-                unnecessary_accepted=sorted(partial_unnec),
-                out_of_scope_accepted=out_of_scope_accepted,
-                exit_code=2,
-                verdict="ERROR",
-                reason=reason_err,
-                full_run=full_run,
-                workers=num_workers,
-                cache=cache_meta_default,
-            )
-
-        # M2: Single-threaded recheck for any timed-out mutant after parallel pool exits,
-        # strictly keeping the SAME per_mutant_timeout (no 1.5x relaxation).
-        for idx, m in enumerate(selected_mutants):
-            item = raw_results[idx]
-            assert item is not None
-            if not item[0].timed_out:
-                continue
-            if (clock() - run_start) > total_timeout:
-                re_records: list[dict[str, Any]] = []
-                re_unnec: list[str] = []
-                for j, mj in enumerate(selected_mutants):
-                    rj = raw_results[j]
-                    if j < idx:
-                        assert rj is not None
-                        re_records.append(
-                            _mutant_record(mj, rj[0], rj[1], accept_map, re_unnec, retried_single_threaded=retried_flags[j])
-                        )
-                    else:
-                        re_records.append(_listed_record(mj, accept_map, status="NOT_RUN"))
-                return 2, _build_report(
-                    tool_sha=tool_sha,
-                    mode="run",
-                    scope=scope_meta,
-                    baseline=baseline_info,
-                    mutants_records=re_records,
-                    skipped_nodes=skipped_nodes,
-                    invalid_count=0,
-                    stale_accepted=[],
-                    unnecessary_accepted=sorted(re_unnec),
-                    out_of_scope_accepted=out_of_scope_accepted,
-                    exit_code=2,
-                    verdict="ERROR",
-                    reason="TOTAL_TIMEOUT_EXCEEDED",
-                    full_run=full_run,
-                    workers=num_workers,
-                    cache=cache_meta_default,
-                )
-
-            target_path = work_dirs[0] / m.file
-            orig_bytes = file_bytes[m.file]
-            mut_bytes = orig_bytes[:m.start_byte] + m.replacement_bytes + orig_bytes[m.end_byte:]
-            m_tests = file_tests[m.file] if test_map_path is not None else None
-            m_argv = _inject_pytest_basetemp(_build_cmd_argv(cmd_template, m_tests), tmp_dirs[0] / "bt")
-            r0 = clock()
-            try:
-                target_path.write_bytes(mut_bytes)
-                r_res = bounded_process.run_bounded(
-                    m_argv, str(work_dirs[0]), per_mutant_timeout, env=slot_envs[0], merge_stderr=True
-                )
-            finally:
-                target_path.write_bytes(orig_bytes)
-                if _sha256_bytes(target_path.read_bytes()) != orig_shas[m.file]:
-                    raise ToolError("RESTORE_FAILED", f"failed to restore {m.file} during timeout recheck")
-            r_elapsed = round(clock() - r0, 3)
-            if r_res.launch_error is not None:
-                err_recs: list[dict[str, Any]] = []
-                err_unnec: list[str] = []
-                for j, mj in enumerate(selected_mutants[:idx]):
-                    rj = raw_results[j]
-                    assert rj is not None
-                    err_recs.append(
-                        _mutant_record(mj, rj[0], rj[1], accept_map, err_unnec, retried_single_threaded=retried_flags[j])
-                    )
-                return 2, _build_report(
-                    tool_sha=tool_sha,
-                    mode="run",
-                    scope=scope_meta,
-                    baseline=baseline_info,
-                    mutants_records=err_recs,
-                    skipped_nodes=skipped_nodes,
-                    invalid_count=0,
-                    stale_accepted=[],
-                    unnecessary_accepted=sorted(err_unnec),
-                    out_of_scope_accepted=out_of_scope_accepted,
-                    exit_code=2,
-                    verdict="ERROR",
-                    reason="TEST_LAUNCH_ERROR",
-                    full_run=full_run,
-                    workers=num_workers,
-                    cache=cache_meta_default,
-                )
-            raw_results[idx] = (r_res, r_elapsed)
-            retried_flags[idx] = True
-
-        records = []
-        unnecessary_accepted = []
-        for idx, m in enumerate(selected_mutants):
-            item = raw_results[idx]
-            assert item is not None
-            records.append(
-                _mutant_record(m, item[0], item[1], accept_map, unnecessary_accepted, retried_single_threaded=retried_flags[idx])
-            )
-
-        survived_cnt = sum(1 for r in records if r["status"] == "SURVIVED")
-        exit_code = 1 if survived_cnt > 0 else 0
-        verdict = "FAIL" if survived_cnt > 0 else "PASS"
-        reason = "MUTANTS_SURVIVED" if survived_cnt > 0 else "OK"
-        rep = _build_report(
-            tool_sha=tool_sha,
-            mode="run",
-            scope=scope_meta,
-            baseline=baseline_info,
-            mutants_records=records,
-            skipped_nodes=skipped_nodes,
-            invalid_count=0,
-            stale_accepted=[],
-            unnecessary_accepted=sorted(unnecessary_accepted),
-            out_of_scope_accepted=out_of_scope_accepted,
-            exit_code=exit_code,
-            verdict=verdict,
-            reason=reason,
-            full_run=full_run,
-            workers=num_workers,
-            cache=cache_meta_default,
-        )
-        if cache_key is not None:
-            src_sha = _store_cache(resolved_cache_dir, cache_key, rep)  # type: ignore[arg-type]
-            rep["cache"] = {"enabled": True, "hit": False, "cache_key": cache_key, "source_report_sha256": src_sha}
-        return exit_code, rep
+            _force_rmtree(pool_root)
     finally:
-        _force_rmtree(pool_root)
+        if cp_lock_path is not None:
+            cp_lock_path.unlink(missing_ok=True)
 
 
 def _listed_record(
@@ -2383,6 +2872,7 @@ def _build_report(
     full_run: bool = True,
     workers: int = 1,
     cache: dict[str, Any] | None = None,
+    checkpoint: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     caught = sum(1 for r in mutants_records if r["status"] == "CAUGHT")
     caught_timeout = sum(1 for r in mutants_records if r["status"] == "CAUGHT_TIMEOUT")
@@ -2395,6 +2885,13 @@ def _build_report(
         "cache_key": None,
         "source_report_sha256": None,
     }
+    cp_block = checkpoint if checkpoint is not None else {
+        "enabled": False,
+        "checkpoint_key": None,
+        "resumed": False,
+        "reused_mutants": 0,
+        "total_mutants": 0,
+    }
     return {
         "schema_version": SCHEMA_VERSION,
         "tool": TOOL_NAME,
@@ -2404,6 +2901,7 @@ def _build_report(
         "full_run": bool(full_run),
         "workers": int(workers),
         "cache": cache_block,
+        "checkpoint": cp_block,
         "scope": scope,
         "baseline": baseline,
         "summary": {
@@ -2452,6 +2950,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--workers", default="1", help="Parallel worker count 1..8 or 'auto' (default: 1)")
     ap.add_argument("--only-survived-from", help="Dev-only rerun of SURVIVED mutant IDs from a prior report (sets full_run=false)")
     ap.add_argument("--cache-dir", help="External content-addressed cache directory strictly outside --repo")
+    ap.add_argument("--checkpoint-dir", help="External per-mutant JSONL checkpoint/resume directory strictly outside --repo (A3)")
     ap.add_argument("--caller-tool-sha256", help="Optional 64-hex caller verifier LF SHA-256 bound into cache key")
     ap.add_argument("--json-out", help="Write schema v1 JSON report to this path")
     ap.add_argument("--work-parent", help="Directory for disposable isolated copy (default: TEMP)")
@@ -2499,6 +2998,7 @@ def main(argv: list[str] | None = None) -> int:
             workers=ns.workers,
             only_survived_from=Path(ns.only_survived_from).resolve() if ns.only_survived_from else None,
             cache_dir=Path(ns.cache_dir) if ns.cache_dir else None,
+            checkpoint_dir=Path(ns.checkpoint_dir) if ns.checkpoint_dir else None,
             caller_tool_sha256=ns.caller_tool_sha256,
         )
     except ToolError as exc:

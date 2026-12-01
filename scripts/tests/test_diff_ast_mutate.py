@@ -64,6 +64,627 @@ class FakeClock:
 # --- Fast In-Memory Unit Tests for TD-144a / M2 / M3 / S5 (placed first for -x) ---
 
 
+def test_td144b_fast_unit_parse_unified_diff_u0_vs_u3_and_bm4_deletion() -> None:
+    """A2/B-M4: -U0 and -U3 parse identically, ignoring context lines while anchoring pure deletions."""
+    u3_mod = (
+        "diff --git a/pkg/mod.py b/pkg/mod.py\n"
+        "+ignored_preamble_line\n"
+        "--- a/pkg/mod.py\n"
+        "+++ b/pkg/mod.py\n"
+        "@@ -8,7 +8,7 @@ def unchanged_and_changed():\n"
+        "     a = 1\n"
+        "     b = 2\n"
+        "     c = 3\n"
+        "-    d = 4\n"
+        "+    d = 40\n"
+        "     e = 5\n"
+        "     f = 6\n"
+        "     g = 7\n"
+    )
+    u0_mod = (
+        "diff --git a/pkg/mod.py b/pkg/mod.py\n"
+        "--- a/pkg/mod.py\n"
+        "+++ b/pkg/mod.py\n"
+        "@@ -11,1 +11,1 @@\n"
+        "-    d = 4\n"
+        "+    d = 40\n"
+    )
+    assert dam.parse_unified_diff(u3_mod) == {"pkg/mod.py": {11}}
+    assert dam.parse_unified_diff(u0_mod) == {"pkg/mod.py": {11}}
+
+    # B-M4 pure deletion: middle of file, plus line 1 deletion and EOF deletion + /dev/null deleted file + empty context + no-newline + multi-hunk.
+    u3_del = (
+        "diff --git a/pkg/del.py b/pkg/del.py\n"
+        "--- a/pkg/del.py\n"
+        "+++ b/pkg/del.py\n"
+        "@@ -1,4 +1,2 @@\n"
+        " def f(x):\n"
+        "-    if x:\n"
+        "-        return 1\n"
+        "     return x + 2\n"
+    )
+    u0_del = (
+        "diff --git a/pkg/del.py b/pkg/del.py\n"
+        "--- a/pkg/del.py\n"
+        "+++ b/pkg/del.py\n"
+        "@@ -2,2 +1,0 @@\n"
+        "-    if x:\n"
+        "-        return 1\n"
+    )
+    parsed_u3 = dam.parse_unified_diff(u3_del)
+    parsed_u0 = dam.parse_unified_diff(u0_del)
+    assert parsed_u3 == parsed_u0 == {"pkg/del.py": {1, 2}}
+
+    # Pure deletion at line 1 (cur_new == 1 after +0,0 -> cur_new = 1, cur_new > 1 False -> only {1}; and cur_new == 0 -> {})
+    top_del = "--- a/top.py\n+++ b/top.py\n@@ -1,1 +0,0 @@\n-first = 1\n"
+    assert dam.parse_unified_diff(top_del) == {"top.py": {1}}
+    s0: set[int] = set()
+    dam._flush_diff_run(s0, 0, 1, 0)
+    assert s0 == set()
+    s1: set[int] = set()
+    dam._flush_diff_run(s1, 1, 1, 0)
+    assert s1 == {1}
+    s5: set[int] = set()
+    dam._flush_diff_run(s5, 5, 1, 1)
+    assert s5 == set()
+
+    # Deleted file (/dev/null) with rogue @@, header-only hunk + single-line no-count hunk, quoted path, empty context '', no-newline alone, top-line +1 & cur_n=0, pure-del flushed by diff --git
+    complex_diff = (
+        "diff --git a/gone.py b/gone.py\n"
+        "--- a/gone.py\n"
+        "+++ /dev/null\n"
+        "@@ -1,2 +0,0 @@\n"
+        "-old = 1\n"
+        "-old2 = 2\n"
+        "@@ -1,1 +1,1 @@\n"
+        "+rogue_under_devnull = 1\n"
+        "--- a/plain.py\n"
+        "+++ \"plain.py\"\n"
+        "@@ -1,0 +0,1 @@\n"
+        "+zero_line_ignored = 1\n"
+        "@@ -0,0 +1,1 @@\n"
+        "+line1 = 1\n"
+        "@@ -2,0 +2,2 @@\n"
+        "@@ -5 +5 @@\n"
+        "@@ -6,4 +6,4 @@\n"
+        " a = 1\n"
+        "+add1 = 1\n"
+        "-del1 = 1\n"
+        "@@ -12,1 +12,2 @@\n"
+        "+\n"
+        "\n"
+        "+after_empty_ctx = 1\n"
+        "@@ -20,1 +20,2 @@\n"
+        "+l20 = 1\n"
+        "\\ No newline at end of file\n"
+        "+l21_no_empty_ctx = 1\n"
+        "diff --git a/del_before_git.py b/del_before_git.py\n"
+        "--- a/del_before_git.py\n"
+        "+++ b/del_before_git.py\n"
+        "@@ -3,1 +2,0 @@\n"
+        "-gone_before_git = 1\n"
+        "diff --git a/mid_plain.py b/mid_plain.py\n"
+        "--- a/mid_plain.py\n"
+        "+++ b/mid_plain.py\n"
+        "@@ -1,1 +1,1 @@\n"
+        " keep = 1\n"
+        "--- a/plain_next.py\n"
+        "+++ b/plain_next.py\n"
+        "@@ -3,1 +2,0 @@\n"
+        "-del_before_plain = 1\n"
+        "--- a/plain_next2.py\n"
+        "+++ b/plain_next2.py\n"
+        "@@ -1,1 +1,1 @@\n"
+        "+after_plain_next = 1\n"
+        "diff --git a/unparsed.py b/unparsed.py\n"
+        "+orphan_after_diff_git = 1\n"
+    )
+    assert dam.parse_unified_diff(complex_diff) == {
+        "plain.py": {1, 2, 3, 5, 7, 12, 14, 20, 21},
+        "del_before_git.py": {2, 3},
+        "plain_next.py": {2, 3},
+        "plain_next2.py": {1},
+    }
+
+    # Clamp boundary lines: 0 ignored, 1 kept when nlines >= 1, EOF kept, > nlines dropped, empty file -> nlines=1
+    assert dam._clamp_file_lines({0, 1, 3, 4}, b"a = 1\nb = 2\nc = 3\n") == {1, 3}
+    assert dam._clamp_file_lines({0, 1, 2}, b"") == {1}
+    assert dam._clamp_file_lines(None, b"a = 1\n") is None
+
+
+def test_td144b_fast_unit_parse_unified_diff_triple_plus_minus_nb4() -> None:
+    """NB-4: Hunk remaining old/new counts prevent `+++ ` or `--- ` inside Python multiline strings from forging file headers."""
+    diff_with_triple = (
+        "diff --git a/a.py b/a.py\n"
+        "--- a/a.py\n"
+        "+++ b/a.py\n"
+        "@@ -1,3 +1,3 @@\n"
+        ' s = """\n'
+        "+++ x\n"
+        "--- y\n"
+        ' """\n'
+        "--- a/b.py\n"
+        "+++ b/b.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-old = 1\n"
+        "+new = 2\n"
+        " keep = 3\n"
+    )
+    parsed = dam.parse_unified_diff(diff_with_triple)
+    assert parsed == {"a.py": {2}, "b.py": {1}}
+    present, deleted = dam._parse_diff_touched_paths(diff_with_triple)
+    assert present == {"a.py", "b.py"} and deleted == set()
+
+    # Pure deletion of `--- y`, pure insertion of `+++ x`, backslash no-newline before `+++ `, plus deleted/quoted/devnull touched paths
+    diff_pure_and_touched = (
+        "diff --git a/padd.py b/padd.py\n"
+        "--- /dev/null\n"
+        '+++ "padd.py"\n'
+        "@@ -0,0 +1,2 @@\n"
+        "+++ line1\n"
+        "\\ No newline at end of file\n"
+        "+++ line2\n"
+        "--- a/pdel.py\n"
+        "+++ b/pdel.py\n"
+        "@@ -2,1 +1,0 @@\n"
+        "--- removed\n"
+        "diff --git a/gone.py b/gone.py\n"
+        '--- "a/gone.py"\n'
+        "+++ /dev/null\n"
+        "@@ -1,1 +0,0 @@\n"
+        "-bye\n"
+        "--- a/next.py\n"
+        "+++ b/next.py\n"
+        "@@ -1,1 +1,2 @@\n"
+        " k = 1\n"
+        "+v = 2\n"
+    )
+    assert dam.parse_unified_diff(diff_pure_and_touched) == {"padd.py": {1, 2}, "pdel.py": {1, 2}, "next.py": {2}}
+    assert dam._parse_diff_touched_paths(diff_pure_and_touched) == ({"padd.py", "pdel.py", "next.py"}, {"gone.py"})
+
+    # Negative check on pure deletion of `--- z` inside hunk (also decrements rem_old cleanly):
+    diff_del_minus = (
+        "--- a/m.py\n"
+        "+++ b/m.py\n"
+        "@@ -1,3 +1,2 @@\n"
+        ' s = """\n'
+        "---- z\n"
+        ' """\n'
+        "--- a/next.py\n"
+        "+++ b/next.py\n"
+        "@@ -1,1 +1,2 @@\n"
+        " k = 1\n"
+        "+v = 2\n"
+    )
+    assert dam.parse_unified_diff(diff_del_minus) == {"m.py": {1, 2}, "next.py": {2}}
+    assert dam._parse_diff_touched_paths(diff_del_minus) == ({"m.py", "next.py"}, set())
+
+    # Additional boundary/mutation-killing checks for parse_unified_diff + _parse_diff_touched_paths:
+    # Check _parse_diff_touched_paths starting immediately with a header (kills rem_old=1 init)
+    assert dam._parse_diff_touched_paths("--- a/first_del.py\n+++ /dev/null\n") == (set(), {"first_del.py"})
+
+    diff_boundaries = (
+        # Leading --- /dev/null then +++ /dev/null -> no /dev/null in deleted
+        "--- /dev/null\n"
+        "+++ /dev/null\n"
+        "--- a/lead_del.py\n"
+        "+++ /dev/null\n"
+        # Pure insertion where line1 is +normal (saw_body=True) and line2 is +++ inside rem_new only -> kills or False
+        "--- a/padd2.py\n"
+        "+++ b/padd2.py\n"
+        "@@ -0,0 +1,2 @@\n"
+        "+normal = 1\n"
+        "+++ in_pure_add\n"
+        # Omitted old_count in pure deletion -> kills m_hunk.group(1) default 1->0 & False
+        "--- a/omit_old.py\n"
+        "+++ b/omit_old.py\n"
+        "@@ -2 +1,0 @@\n"
+        "--- dropped_with_triple\n"
+        # Omitted old_count with 1 ctx + 1 pure del inside @@ -1,2 +1,1 @@ -> kills parse_unified_diff group(1) is not None -> False
+        "--- a/ctx_then_del.py\n"
+        "+++ b/ctx_then_del.py\n"
+        "@@ -1,2 +1,1 @@\n"
+        " keep = 1\n"
+        "--- dropped_after_ctx\n"
+        # Context line AT END of hunk before --- a/after_ctx_gone.py (kills max(1, rem_old - 1) in _parse_diff_touched_paths)
+        "diff --git a/ctx_del.py b/ctx_del.py\n"
+        "--- a/ctx_del.py\n"
+        "+++ b/ctx_del.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-old\n"
+        "+new\n"
+        "\n"
+        "--- a/gone_after_empty.py\n"
+        "+++ /dev/null\n"
+        # Header-only incomplete hunk reset by diff --git
+        "--- a/incomp.py\n"
+        "+++ b/incomp.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        "diff --git a/after_incomp.py b/after_incomp.py\n"
+        "--- a/after_incomp.py\n"
+        "+++ /dev/null\n"
+        # Single-quote one-sided paths (not wrapped in matching "...")
+        '--- a/"qstart\n'
+        '+++ "qstart\n'
+        "@@ -1,0 +1,1 @@\n"
+        "+qs = 1\n"
+        '--- a/qend"\n'
+        '+++ qend"\n'
+        "@@ -1,0 +1,1 @@\n"
+        "+qe = 1\n"
+        # rem_old>0 with rem_new==0 where last '-' line is --- spoof_del.py before +++ /dev/null (kills False or rem_new>0 & rem_old>1)
+        "--- a/owner_del.py\n"
+        "+++ b/owner_del.py\n"
+        "@@ -1,2 +1,0 @@\n"
+        "-d1\n"
+        "--- spoof_del.py\n"
+        "+++ /dev/null\n"
+        # Omitted old_count with rem_old==1, rem_new==0 before +++ /dev/null (kills L381 else 1->0)
+        "--- a/owner_omit.py\n"
+        "+++ b/owner_omit.py\n"
+        "@@ -1 +1,0 @@\n"
+        "--- spoof_omit.py\n"
+        "+++ /dev/null\n"
+        # Omitted new_count -> +++ body
+        "--- a/omit_new.py\n"
+        "+++ b/omit_new.py\n"
+        "@@ -1,0 +1 @@\n"
+        "+++ added_under_omit_new\n"
+        "--- a/real_tail_del.py\n"
+        "+++ /dev/null\n"
+    )
+    parsed_b = dam.parse_unified_diff(diff_boundaries)
+    assert parsed_b == {
+        "padd2.py": {1, 2},
+        "omit_old.py": {1, 2},
+        "ctx_then_del.py": {1, 2},
+        "ctx_del.py": {1},
+        "incomp.py": {1, 2},
+        '"qstart': {1},
+        'qend"': {1},
+        "owner_del.py": {1, 2},
+        "owner_omit.py": {1, 2},
+        "omit_new.py": {1},
+    }
+    p_pres, p_del = dam._parse_diff_touched_paths(diff_boundaries)
+    assert p_pres == {"padd2.py", "omit_old.py", "ctx_then_del.py", "ctx_del.py", "incomp.py", '"qstart', 'qend"', "omit_new.py"}
+    assert p_del == {"lead_del.py", "gone_after_empty.py", "after_incomp.py", "owner_del.py", "owner_omit.py", "real_tail_del.py"}
+
+
+def test_td144b_fast_unit_checkpoint_key_lock_and_jsonl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A3/N-3: checkpoint key binds tool_sha, O_EXCL lock reclaims only stale+dead local PID, JSONL truncates corrupt tail."""
+    import os
+    import socket
+
+    k1 = dam.compute_checkpoint_key("c" * 64, "t" * 64, ["m1", "m2"])
+    k2 = dam.compute_checkpoint_key("c" * 64, "u" * 64, ["m1", "m2"])
+    k3 = dam.compute_checkpoint_key("c" * 64, "t" * 64, ["m2", "m1"])
+    assert len(k1) == 64 and k1 != k2 and k1 != k3
+
+    cp_dir = tmp_path / "nested" / "cp"
+    open_modes: list[int] = []
+    flush_calls: list[str] = []
+    fsync_fds: list[int] = []
+    real_open = os.open
+    real_fdopen = os.fdopen
+    real_fsync = os.fsync
+
+    class _FlushSpy:
+        def __init__(self, inner, tag: str) -> None:
+            self._inner = inner
+            self._tag = tag
+
+        def write(self, data):
+            return self._inner.write(data)
+
+        def flush(self) -> None:
+            flush_calls.append(self._tag)
+            self._inner.flush()
+
+        def fileno(self) -> int:
+            return self._inner.fileno()
+
+        def __enter__(self):
+            self._inner.__enter__()
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            return self._inner.__exit__(exc_type, exc, tb)
+
+    def _spy_open(path, flags, mode=0o777):
+        if str(path).endswith(".lock"):
+            open_modes.append(mode)
+        return real_open(path, flags, mode)
+
+    def _spy_fdopen(fd, *a, **kw):
+        return _FlushSpy(real_fdopen(fd, *a, **kw), "lock")
+
+    def _spy_fsync(fd):
+        fsync_fds.append(fd)
+        return real_fsync(fd)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "open", _spy_open)
+        mp.setattr(os, "fdopen", _spy_fdopen)
+        mp.setattr(os, "fsync", _spy_fsync)
+        lock_path = dam.acquire_checkpoint_lock(cp_dir, k1)
+    assert lock_path.exists() and open_modes == [0o644] and flush_calls == ["lock"] and len(fsync_fds) == 1
+    lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
+    assert lock_doc["pid"] == os.getpid() and lock_doc["host"] == socket.gethostname()
+    with pytest.raises(dam.ToolError) as exc_active:
+        dam.acquire_checkpoint_lock(cp_dir, k1, stale_sec=1800.0)
+    assert exc_active.value.code == "CHECKPOINT_LOCKED"
+
+    # Simulate stale started_at from dead PID on same host -> must reclaim via tombstone rename.
+    lock_path.write_text(
+        json.dumps({"pid": 99999999, "host": socket.gethostname(), "started_at": 1.0}),
+        encoding="utf-8",
+        newline="\n",
+    )
+    monkeypatch.setattr(dam, "_is_pid_alive", lambda pid: False)
+    reclaimed = dam.acquire_checkpoint_lock(cp_dir, k1, stale_sec=60.0)
+    assert reclaimed == lock_path
+    assert "heartbeat" not in json.loads(reclaimed.read_text(encoding="utf-8"))
+    reclaimed.unlink(missing_ok=True)
+
+    # Stale reclaim losing rename race -> must raise CHECKPOINT_LOCKED without touching winner lock
+    stale_payload = json.dumps({"pid": 99999999, "host": socket.gethostname(), "started_at": 1.0})
+    lock_path.write_text(stale_payload, encoding="utf-8", newline="\n")
+    real_rename = os.rename
+    race_renames: list[tuple[str, str]] = []
+
+    def _race_rename(src: str, dst: str) -> None:
+        if Path(src) == lock_path and ".tomb-" in dst:
+            race_renames.append((src, dst))
+            lock_path.write_text(
+                json.dumps({"pid": 8888, "host": socket.gethostname(), "started_at": 9999999999.0}),
+                encoding="utf-8",
+                newline="\n",
+            )
+        real_rename(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rename", _race_rename)
+        with pytest.raises(dam.ToolError) as exc_race:
+            dam.acquire_checkpoint_lock(cp_dir, k1, stale_sec=60.0)
+        assert exc_race.value.code == "CHECKPOINT_LOCKED" and "checkpoint lock changed during reclaim:" in str(exc_race.value)
+        assert len(race_renames) == 1 and list(cp_dir.glob("*.tomb-*")) == []
+    lock_path.unlink(missing_ok=True)
+
+    # Active PID even with old started_at -> must fail-closed; unreadable lock -> fail-closed.
+    lock_path.write_text(
+        json.dumps({"pid": 4242, "host": socket.gethostname(), "started_at": 1.0}),
+        encoding="utf-8",
+        newline="\n",
+    )
+    monkeypatch.setattr(dam, "_is_pid_alive", lambda pid: True)
+    with pytest.raises(dam.ToolError):
+        dam.acquire_checkpoint_lock(cp_dir, k1, stale_sec=60.0)
+    lock_path.write_text("{corrupt", encoding="utf-8", newline="\n")
+    with pytest.raises(dam.ToolError):
+        dam.acquire_checkpoint_lock(cp_dir, k1, stale_sec=60.0)
+    lock_path.unlink(missing_ok=True)
+
+    # Checkpoint meta/jsonl load & validation branches
+    expected = {"m1": ("orig1", "mut1"), "m2": ("orig2", "mut2")}
+    jsonl_p = cp_dir / f"{k1}.jsonl"
+    meta_p = cp_dir / f"{k1}.meta.json"
+
+    # Missing meta while stale jsonl exists -> must truncate jsonl to b"" and recreate meta
+    jsonl_p.write_bytes(b"stale\n")
+    assert dam.load_checkpoint_records(cp_dir, k1, "t" * 64, expected) == {}
+    assert jsonl_p.read_bytes() == b"" and meta_p.is_file()
+
+    # Missing jsonl while valid meta exists -> must recreate empty jsonl
+    jsonl_p.unlink()
+    assert dam.load_checkpoint_records(cp_dir, k1, "t" * 64, expected) == {}
+    assert jsonl_p.read_bytes() == b""
+
+    # Missing jsonl AND missing meta on fresh dir -> must recreate empty jsonl AND meta_p
+    meta_p.unlink()
+    jsonl_p.unlink()
+    assert dam.load_checkpoint_records(cp_dir, k1, "t" * 64, expected) == {}
+    assert jsonl_p.read_bytes() == b"" and meta_p.is_file()
+
+    # Corrupt meta -> resets
+    meta_p.write_bytes(b"{bad")
+    jsonl_p.write_bytes(b"stale\n")
+    assert dam.load_checkpoint_records(cp_dir, k1, "t" * 64, expected) == {}
+    assert jsonl_p.read_bytes() == b""
+
+    # Individual meta field mismatches each reset jsonl & rewrite meta
+    for bad_field, bad_val in (
+        ("schema_version", 999),
+        ("checkpoint_key", "other"),
+        ("tool_sha256", "u" * 64),
+        ("mutant_ids_sha256", "0" * 64),
+    ):
+        dam._write_checkpoint_meta(cp_dir, k1, "t" * 64, ["m1", "m2"])
+        meta_obj = json.loads(meta_p.read_text(encoding="utf-8"))
+        meta_obj[bad_field] = bad_val
+        meta_p.write_text(json.dumps(meta_obj), encoding="utf-8", newline="\n")
+        jsonl_p.write_bytes(b"stale\n")
+        assert dam.load_checkpoint_records(cp_dir, k1, "t" * 64, expected) == {}
+        assert jsonl_p.read_bytes() == b""
+        assert json.loads(meta_p.read_text(encoding="utf-8"))[bad_field] != bad_val
+
+    # Append record + flush + fsync verification
+    import builtins
+    real_builtin_open = builtins.open
+    flush_calls.clear()
+    fsync_fds.clear()
+
+    def _spy_builtin_open(file, mode="r", *a, **kw):
+        f = real_builtin_open(file, mode, *a, **kw)
+        if str(file).endswith(".jsonl") and mode == "ab":
+            return _FlushSpy(f, "jsonl")
+        return f
+
+    with monkeypatch.context() as mp:
+        mp.setattr(builtins, "open", _spy_builtin_open)
+        mp.setattr(os, "fsync", _spy_fsync)
+        dam.append_checkpoint_record(
+            cp_dir, k1, mutant_id="m1", original_sha256="orig1", mutated_sha256="mut1",
+            record={"id": "m1", "status": "CAUGHT", "file": "a.py", "line": 1},
+        )
+    assert flush_calls == ["jsonl"] and len(fsync_fds) == 1
+    valid_line = jsonl_p.read_bytes()
+
+    # Valid non-truncated load must NOT rewrite jsonl_path
+    wb_calls: list[Path] = []
+    real_write_bytes = Path.write_bytes
+
+    def _spy_write_bytes(self: Path, data: bytes) -> int:
+        wb_calls.append(self)
+        return real_write_bytes(self, data)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(Path, "write_bytes", _spy_write_bytes)
+        loaded_clean = dam.load_checkpoint_records(cp_dir, k1, "t" * 64, expected)
+    assert list(loaded_clean.keys()) == ["m1"] and wb_calls == []
+
+    # Blank line skipped + valid preserved + corrupt tail truncated with trailing \n
+    jsonl_p.write_bytes(b"\n" + valid_line + b'{"mutant_id": "m2", "truncated')
+    loaded = dam.load_checkpoint_records(cp_dir, k1, "t" * 64, expected)
+    assert list(loaded.keys()) == ["m1"] and loaded["m1"]["status"] == "CAUGHT"
+    assert jsonl_p.read_bytes() == valid_line
+
+    # First line invalid -> empty valid dict & jsonl truncated to b""
+    def _signed_line(obj: dict) -> bytes:
+        cp = dict(obj)
+        h = dam._sha256_bytes(json.dumps(cp, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+        cp["record_sha256"] = h
+        return (json.dumps(cp, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n").encode("utf-8")
+
+    bad_entries = [
+        b"[1, 2]\n",
+        b'{"mutant_id":"m1","original_sha256":"orig1","mutated_sha256":"mut1","record":{"status":"CAUGHT"},"record_sha256":"bad"}\n',
+        _signed_line({"mutant_id": [1, 2], "original_sha256": "orig1", "mutated_sha256": "mut1", "record": {"status": "CAUGHT"}}),
+        _signed_line({"mutant_id": "unknown", "original_sha256": "orig1", "mutated_sha256": "mut1", "record": {"status": "CAUGHT"}}),
+        _signed_line({"mutant_id": "m1", "original_sha256": "wrong", "mutated_sha256": "mut1", "record": {"status": "CAUGHT"}}),
+        _signed_line({"mutant_id": "m1", "original_sha256": "orig1", "mutated_sha256": "wrong", "record": {"status": "CAUGHT"}}),
+        _signed_line({"mutant_id": "m1", "original_sha256": "orig1", "mutated_sha256": "mut1", "record": "not-dict"}),
+        _signed_line({"mutant_id": "m1", "original_sha256": "orig1", "mutated_sha256": "mut1", "record": {"status": "ERROR"}}),
+    ]
+    for bad_ln in bad_entries:
+        jsonl_p.write_bytes(bad_ln)
+        assert dam.load_checkpoint_records(cp_dir, k1, "t" * 64, expected) == {}
+        assert jsonl_p.read_bytes() == b""
+
+
+def test_td144b_fast_unit_checkpoint_lock_reclaim_race_and_remote_host_nb3(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """NB-3: Tombstone rename ensures at most one reclaimer wins an interleaved race; remote host emits manual message."""
+    import os
+    import socket
+
+    cp_dir = tmp_path / "cp_race"
+    cp_dir.mkdir()
+    ck = "d" * 64
+    lock_path = cp_dir / f"{ck}.lock"
+    lock_path.write_text(
+        json.dumps({"pid": 777777, "host": socket.gethostname(), "started_at": 1.0}),
+        encoding="utf-8",
+        newline="\n",
+    )
+    monkeypatch.setattr(dam, "_is_pid_alive", lambda pid: False)
+
+    real_rename = os.rename
+    reclaimers_log: list[str] = []
+    competitor_ran = False
+
+    # Case (a1): Competitor wins tombstone rename while loser is about to rename -> loser hits FileNotFoundError, only winner gets lock.
+    def _racer_rename_fnf(src: str, dst: str) -> None:
+        nonlocal competitor_ran
+        if not competitor_ran and Path(src) == lock_path and ".tomb-" in dst:
+            competitor_ran = True
+            tomb_winner = cp_dir / f"{ck}.lock.tomb-winner"
+            real_rename(src, str(tomb_winner))
+            tomb_winner.unlink(missing_ok=True)
+            winner_p = dam.acquire_checkpoint_lock(cp_dir, ck, stale_sec=60.0)
+            reclaimers_log.append(f"WINNER:{winner_p.name}")
+            raise FileNotFoundError(src)
+        real_rename(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rename", _racer_rename_fnf)
+        with pytest.raises(dam.ToolError) as e_loser:
+            dam.acquire_checkpoint_lock(cp_dir, ck, stale_sec=60.0)
+        assert e_loser.value.code == "CHECKPOINT_LOCKED"
+    assert reclaimers_log == [f"WINNER:{ck}.lock"]
+    assert lock_path.is_file() and json.loads(lock_path.read_text(encoding="utf-8"))["pid"] == os.getpid()
+    assert list(cp_dir.glob("*.tomb-*")) == []
+
+    # Case (a2): Tombstone read-back mismatch (file swapped before rename completed) -> fail-closed & restore newer lock via os.link
+    lock_path.write_text(
+        json.dumps({"pid": 777778, "host": socket.gethostname(), "started_at": 1.0}),
+        encoding="utf-8",
+        newline="\n",
+    )
+    swapped = False
+
+    def _racer_swap(src: str, dst: str) -> None:
+        nonlocal swapped
+        if not swapped and Path(src) == lock_path and ".tomb-" in dst:
+            swapped = True
+            Path(src).write_text(
+                json.dumps({"pid": 777779, "host": socket.gethostname(), "started_at": 1.0}),
+                encoding="utf-8",
+                newline="\n",
+            )
+        real_rename(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rename", _racer_swap)
+        with pytest.raises(dam.ToolError) as e_swap:
+            dam.acquire_checkpoint_lock(cp_dir, ck, stale_sec=60.0)
+        assert e_swap.value.code == "CHECKPOINT_LOCKED"
+    assert lock_path.is_file() and json.loads(lock_path.read_text(encoding="utf-8"))["pid"] == 777779
+    assert list(cp_dir.glob("*.tomb-*")) == []
+
+    # (b) Remote host lock must never reclaim and error must explain manual removal path + condition
+    remote_lock = cp_dir / "remote_ck.lock"
+    remote_lock.write_text(
+        json.dumps({"pid": 123, "host": "docker-container-node9", "started_at": 1.0}),
+        encoding="utf-8",
+        newline="\n",
+    )
+    with pytest.raises(dam.ToolError) as e_rem:
+        dam.acquire_checkpoint_lock(cp_dir, "remote_ck", stale_sec=60.0)
+    assert e_rem.value.code == "CHECKPOINT_LOCKED"
+    msg = str(e_rem.value)
+    assert "remote host" in msg and str(remote_lock) in msg and "started_at=1.0" in msg and "remove lock manually" in msg
+
+    # Case (a3): Attempt #2 retry hits FileExistsError (competitor created lock between tombstone rename and retry O_EXCL) -> must fail closed after 2 opens
+    lock_path.write_text(
+        json.dumps({"pid": 777776, "host": socket.gethostname(), "started_at": 1.0}),
+        encoding="utf-8",
+        newline="\n",
+    )
+    real_open = os.open
+    open_calls = 0
+
+    def _retry_collide_open(path, flags, mode=0o777):
+        nonlocal open_calls
+        if Path(path) == lock_path:
+            open_calls += 1
+            if open_calls == 2:
+                lock_path.write_text(
+                    json.dumps({"pid": 6666, "host": socket.gethostname(), "started_at": 1.0}),
+                    encoding="utf-8",
+                    newline="\n",
+                )
+        return real_open(path, flags, mode)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "open", _retry_collide_open)
+        with pytest.raises(dam.ToolError) as e_retry:
+            dam.acquire_checkpoint_lock(cp_dir, ck, stale_sec=60.0)
+        assert e_retry.value.code == "CHECKPOINT_LOCKED" and "checkpoint lock active:" in str(e_retry.value)
+    assert open_calls == 2
+
+
 def test_td144a_fast_unit_workers_discover_and_cache_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Kill every branch of resolve_workers, discover_changed_qualnames, and validate_cache_dir in milliseconds."""
     assert dam.resolve_workers(None) == 1
@@ -1514,7 +2135,7 @@ def test_td136a_qualname_filter_stability_cap_and_test_map(tmp_path: Path) -> No
     ])
     assert rc_run == 0
     run_doc = json.loads(run_p.read_bytes())
-    assert run_doc["tool_version"] == "1.2.0"
+    assert run_doc["tool_version"] == dam.TOOL_VERSION
     assert run_doc["full_run"] is True
     assert run_doc["summary"]["full_run"] is True
     assert run_doc["summary"]["verdict"] == "PASS" and run_doc["summary"]["total"] == 5 and run_doc["summary"]["caught"] == 5
@@ -2573,3 +3194,228 @@ def test_td144a_s1c026_stripped_temp_env_parity(tmp_path: Path, monkeypatch: pyt
     assert d1["summary"]["total"] == d2["summary"]["total"] >= 4
     assert d1["summary"]["caught"] == d2["summary"]["caught"] == d1["summary"]["total"]
     assert not list(tmp_path.glob("hhai-mutate-*"))
+
+
+def test_td144b_r3_explicit_basetemp_and_mkdtemp_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """R3 §5: preserve caller-supplied --basetemp and clean iso_dir if mkdtemp fails later."""
+    bt = tmp_path / "custom_bt"
+    cmd_eq = dam._inject_pytest_basetemp(["python", "-m", "pytest", f"--basetemp={bt}", "-q"], tmp_path / "ign")
+    cmd_sp = dam._inject_pytest_basetemp(["python", "-m", "pytest", "--basetemp", str(bt), "-q"], tmp_path / "ign")
+    assert cmd_eq.count(f"--basetemp={bt}") == 1 and str(tmp_path / "ign") not in cmd_eq
+    assert cmd_sp.count("--basetemp") == 1 and str(tmp_path / "ign") not in cmd_sp
+
+    repo = tmp_path / "repo"
+    wp = tmp_path / "wp"
+    wp.mkdir()
+    _init_git_repo(repo, {"app.py": b"def fn(x):\n    return x + 1\n", "test_app.py": b"from app import fn\ndef test_f():\n    assert fn(1) == 2\n"})
+    real_mkdtemp = dam.tempfile.mkdtemp
+    created_dirs: list[Path] = []
+    calls = {"n": 0}
+
+    def flaky_mkdtemp(*args, **kwargs):
+        calls["n"] += 1
+        if calls["n"] >= 2:
+            raise OSError("simulated mkdtemp exhaustion")
+        p = Path(real_mkdtemp(*args, **kwargs))
+        created_dirs.append(p)
+        return str(p)
+
+    monkeypatch.setattr(dam.tempfile, "mkdtemp", flaky_mkdtemp)
+    with pytest.raises(OSError, match="simulated mkdtemp exhaustion"):
+        dam.execute_mutation_run(
+            repo=repo,
+            scope_kind="files",
+            base_ref=None,
+            target_ref=None,
+            patch_path=None,
+            explicit_files=["app.py"],
+            include_globs=[],
+            exclude_globs=[],
+            include_untracked=False,
+            list_only=False,
+            test_cmd=_pytest_cmd("test_app.py"),
+            test_map_path=None,
+            accept_path=None,
+            max_mutants=20,
+            per_mutant_timeout=10.0,
+            total_timeout=30.0,
+            baseline_timeout=15.0,
+            work_parent=wp,
+            preserve_git=False,
+            qualnames=None,
+            monotonic_fn=None,
+            workers=1,
+            only_survived_from=None,
+            cache_dir=None,
+            checkpoint_dir=None,
+            caller_tool_sha256=None,
+        )
+    assert created_dirs and not created_dirs[0].exists()
+    assert not list(wp.glob("hhai-mutate-*"))
+
+
+def test_td144b_a2_bm4_n1_u0_scope_and_crosscheck_e2e(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A2 + B-M4 + N-1: unchanged neighbor functions stay unmutated, pure deletion emits anchors, and Myers mismatch takes union."""
+    repo = tmp_path / "repo"
+    base_src = (
+        "def untouched_top(a, b):\n"
+        "    if a > 0 and b > 0:\n"
+        "        return a + b + 1\n"
+        "    return 0\n"
+        "\n"
+        "\n"
+        "def guarded_target(x):\n"
+        "    if x < 0:\n"
+        "        return -1\n"
+        "    return x + 10\n"
+    ).encode("utf-8")
+    test_src = (
+        "from mod import untouched_top, guarded_target\n"
+        "def test_all():\n"
+        "    assert untouched_top(1, 2) == 4\n"
+        "    assert guarded_target(5) == 15\n"
+    ).encode("utf-8")
+    base_oid = _init_git_repo(repo, {"mod.py": base_src, "test_mod.py": test_src})
+    new_src = (
+        "def untouched_top(a, b):\n"
+        "    if a > 0 and b > 0:\n"
+        "        return a + b + 1\n"
+        "    return 0\n"
+        "\n"
+        "\n"
+        "def guarded_target(x):\n"
+        "    return x + 10\n"
+    )
+    (repo / "mod.py").write_text(new_src, encoding="utf-8", newline="\n")
+    patch_bytes = subprocess.check_output(["git", "-C", str(repo), "diff", "-U3"])
+    patch_p = tmp_path / "del.patch"
+    patch_p.write_bytes(patch_bytes)
+    subprocess.run(["git", "-C", str(repo), "checkout", "--", "mod.py"], check=True)
+
+    rep_out = tmp_path / "list.json"
+    code = dam.main(
+        ["--repo", str(repo), "--patch", str(patch_p), "--list", "--work-parent", str(tmp_path), "--json-out", str(rep_out)]
+    )
+    assert code == 0
+    rep = json.loads(rep_out.read_text(encoding="utf-8"))
+    assert rep["scope"]["scope_crosscheck"] == "match"
+    assert rep["scope"]["scope_crosscheck_diff"] == {}
+    qualnames = {m["qualname"] for m in rep["mutants"]}
+    assert "guarded_target" in qualnames
+    assert "untouched_top" not in qualnames
+
+    # Simulate Myers mismatch (N-1): Myers returns extra changed line in untouched_top.
+    orig_run_git = dam._run_git
+
+    def fake_run_git(r: Path, args: list[str], *, env=None):
+        res = orig_run_git(r, args, env=env)
+        if "--diff-algorithm=myers" in args and "-U0" in args:
+            extra = (
+                b"diff --git a/mod.py b/mod.py\n"
+                b"--- a/mod.py\n+++ b/mod.py\n"
+                b"@@ -2,1 +2,1 @@\n-    if a > 0 and b > 0:\n+    if a > 0 and b > 0:\n"
+            )
+            return res + extra
+        return res
+
+    monkeypatch.setattr(dam, "_run_git", fake_run_git)
+    rep_mis = tmp_path / "list_mis.json"
+    assert dam.main(
+        ["--repo", str(repo), "--patch", str(patch_p), "--list", "--work-parent", str(tmp_path), "--json-out", str(rep_mis)]
+    ) == 0
+    mis = json.loads(rep_mis.read_text(encoding="utf-8"))
+    assert mis["scope"]["scope_crosscheck"] == "mismatch"
+    assert mis["scope"]["scope_crosscheck_diff"].get("mod.py") == [2]
+    assert "untouched_top" in {m["qualname"] for m in mis["mutants"]}
+
+
+def test_td144b_a3_n3_checkpoint_resume_canonical_parity(tmp_path: Path) -> None:
+    """A3 + N-3: resuming from partial checkpoint re-runs baseline, skips done mutants, and matches clean canonical_sha256."""
+    import os
+
+    repo = tmp_path / "repo"
+    hit_log = tmp_path / "hits.log"
+    wp = tmp_path / "wp"
+    wp.mkdir()
+    base_oid = _init_git_repo(
+        repo,
+        {
+            "calc.py": b"def calc(a, b):\n    return 0\n",
+            "test_calc.py": (
+                "import os\n"
+                "from pathlib import Path\n"
+                "from calc import calc\n"
+                "def test_c():\n"
+                "    p = os.environ.get('MUTATE_HIT_LOG')\n"
+                "    if p:\n"
+                "        Path(p).open('a', encoding='utf-8').write('hit\\n')\n"
+                "    assert calc(5, 2) == 8\n"
+                "    assert calc(3, 3) == 6\n"
+                "    assert calc(1, 5) == 2\n"
+            ).encode("utf-8"),
+        },
+    )
+    (repo / "calc.py").write_text(
+        "def calc(a, b):\n    if a > b:\n        return a + b + 1\n    return a * 2\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    subprocess.run(["git", "-C", str(repo), "add", "calc.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "impl calc"], check=True)
+    head_oid = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+    clean_out = tmp_path / "clean.json"
+    tcmd = _pytest_cmd("test_calc.py")
+    rc_clean = dam.main(
+        ["--repo", str(repo), "--base", base_oid, "--target", head_oid, "--test-cmd", tcmd, "--work-parent", str(wp), "--json-out", str(clean_out)]
+    )
+    assert rc_clean == 0
+    clean = json.loads(clean_out.read_text(encoding="utf-8"))
+    assert clean["summary"]["total"] >= 4
+
+    cp_dir = tmp_path / "cp_store"
+    first_out = tmp_path / "first.json"
+    assert (
+        dam.main(
+            [
+                "--repo", str(repo), "--base", base_oid, "--target", head_oid,
+                "--test-cmd", tcmd, "--checkpoint-dir", str(cp_dir), "--work-parent", str(wp), "--json-out", str(first_out),
+            ]
+        )
+        == 0
+    )
+    jsonl_files = list(cp_dir.glob("*.jsonl"))
+    assert len(jsonl_files) == 1
+    lines = jsonl_files[0].read_bytes().splitlines()
+    assert len(lines) == clean["summary"]["total"]
+    half = max(1, len(lines) // 2)
+    jsonl_files[0].write_bytes(b"\n".join(lines[:half]) + b"\n{corrupt_tail")
+
+    old_log = os.environ.get("MUTATE_HIT_LOG")
+    os.environ["MUTATE_HIT_LOG"] = str(hit_log)
+    try:
+        resumed_out = tmp_path / "resumed.json"
+        rc_res = dam.main(
+            [
+                "--repo", str(repo), "--base", base_oid, "--target", head_oid,
+                "--test-cmd", tcmd, "--checkpoint-dir", str(cp_dir), "--work-parent", str(wp), "--json-out", str(resumed_out),
+            ]
+        )
+    finally:
+        if old_log is None:
+            os.environ.pop("MUTATE_HIT_LOG", None)
+        else:
+            os.environ["MUTATE_HIT_LOG"] = old_log
+    assert rc_res == 0
+    resumed = json.loads(resumed_out.read_text(encoding="utf-8"))
+    assert resumed["summary"] == clean["summary"]
+    assert [(m["id"], m["display_id"], m["qualname"], m["file"], m["lineno"], m["op"], m["rc"], m["status"]) for m in resumed["mutants"]] == [
+        (m["id"], m["display_id"], m["qualname"], m["file"], m["lineno"], m["op"], m["rc"], m["status"]) for m in clean["mutants"]
+    ]
+    assert resumed["checkpoint"]["enabled"] is True
+    assert resumed["checkpoint"]["resumed"] is True
+    assert resumed["checkpoint"]["reused_mutants"] == half
+    assert resumed["checkpoint"]["total_mutants"] == clean["summary"]["total"]
+    assert not list(cp_dir.glob("*.lock"))
+    hits = len(hit_log.read_text(encoding="utf-8").splitlines())
+    assert hits == 1 + (clean["summary"]["total"] - half)

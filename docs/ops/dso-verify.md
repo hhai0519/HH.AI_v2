@@ -12,6 +12,7 @@
 - **M1 禁止自我驗證（驗證工具版本＝Base 版本）**：`dso_verify.py` 第 9 步呼叫審查端自身所屬版本庫目錄下之 `diff_ast_mutate.py`（未存在時退回 `work_base/scripts/diff_ast_mutate.py`），**嚴禁執行候選 `work_patched/scripts/diff_ast_mutate.py`**。若當批修改對象正是 `scripts/dso_verify.py` 或 `scripts/diff_ast_mutate.py` 本身，審查官預檢與第二意見 D-SO **必須以 Base（`main`）上既有工具驗證該批 `PACK.zip`**；候選新版工具結果僅得列為附加參考證據，絕不得作為唯一放行依據。
 - **M3 快取邊界**：選用 `--mutate-cache-dir <dir>`（預設關閉）必須位於 `--repo`、W2 與 `--pack` 目錄之外（否則 exit `2` `INVALID_ARGS`），且嚴禁放進 `DSO-PACK-*.zip`；第二意見獨立重跑預設維持冷執行。
 - **S2 同電腦資源避讓**：當 Executor `scripts/batch_runner.py` 正在本機執行時，審查官嚴禁對本機同電腦使用 `--mutate-workers > 1`。
+- **Windows 短 ASCII `TEMP`/`TMP` 操作規範（R3 §5）**：在 Windows 執行 `dso_verify.py` 或 `diff_ast_mutate.py` 時，須先將 `TEMP` 與 `TMP` 指向純 ASCII 短路徑（例如 `<short-ascii-temp>`，建議長度 `<= 16` 字元，絕不含非 ASCII 字元，亦不沿用前任個人暫存路徑字面），以保留 3 層巢狀（`hhai-dso-verify-*` → `hhai-mutate-pool-*` → `tmp_w0/bt/test_<max_node>0/`，依 pytest `_pytest/tmpdir.py MAXVAL=30` 計）之 Windows 260-char `MAX_PATH` 餘裕（實測 `len(TEMP)=12` 時外層 `204`、內層 `235 <= 240`）。
 
 ```text
 python scripts/dso_verify.py --repo <clean-base-clone> --pack <DSO-PACK.zip> --json-out dso-verify-report.json
@@ -48,7 +49,7 @@ python scripts/dso_verify.py --repo <clean-base-clone> --pack <DSO-PACK.zip> --q
 
 ## 四、明確契約函式清單（`CONTRACT_QUALNAMES_BY_FILE`）
 
-工具禁止以啟發式推斷關鍵函式，僅查閱明確字典 `CONTRACT_QUALNAMES_BY_FILE`（目前涵蓋 `scripts/dso_verify.py`、`scripts/diff_ast_mutate.py`、`scripts/draft_precheck.py`、`scripts/s1_registry.py`、`scripts/taskboard_archive.py`、`scripts/cap_count.py`、`scripts/audit_packet.py`、`scripts/delivery_pack.py`、`scripts/reply_check.py`）：
+工具禁止以啟發式推斷關鍵函式，僅查閱明確字典 `CONTRACT_QUALNAMES_BY_FILE`（目前涵蓋 `scripts/dso_verify.py`、`scripts/diff_ast_mutate.py`、`scripts/aud_pipeline.py`、`scripts/draft_precheck.py`、`scripts/s1_registry.py`、`scripts/taskboard_archive.py`、`scripts/cap_count.py`、`scripts/audit_packet.py`、`scripts/delivery_pack.py`、`scripts/reply_check.py`）：
 
 1. **過期偵測（`CONTRACT_QUALNAME_STALE`，exit `2`）**：呼叫突變步驟前，`validate_contract_qualnames` 先以 `ast.parse` 掃描該批變更檔；凡存在於 `CONTRACT_QUALNAMES_BY_FILE` 且任一列名質名（qualname）不存在於目標檔案 AST 者，立即以 exit `2` `CONTRACT_QUALNAME_STALE` 中止，不因部分樣式尚可匹配而靜默放行。
 2. **`--qualname` 傳遞邊界（#2）**：`dso_verify.py` 僅於(a) 呼叫端明確傳入 `--qualname` 或(b) 本批變更之非測試 Python 檔包含 `scripts/diff_ast_mutate.py` 本身時，才向 `diff_ast_mutate.py` 傳遞 `--qualname`；其餘批次皆跑全量變更行差異突變。

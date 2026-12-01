@@ -1,0 +1,1525 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Unified auditor pipeline CLI (TD-144b / TD-138 / TD-092 / TD-147 / TD-150 / TD-153 / TD-127).
+
+Five subcommands:
+  - preflight-lint : cheapest-first MAX_PATH, hygiene/Tab lint, static AST guard, --fast gate
+  - env-matrix     : min-env (Linux env -i / Windows analogue), docker-linux (git archive), output-form
+  - dso-pack       : SPEC_TABLES gate, --list & fast-first check, reproducible pack, dual Step D
+  - ci-parse       : pure GitHub Actions REST JSON + raw logs parser -> ci_input.json + ci_extract.json
+  - template-init  : scaffold definition.json, plan.json, author_checklist.json outside --repo
+
+Four-state exit codes:
+  0 = PASS (also NOT_RUN_PLATFORM only when --allow-not-run-platform without --require-linux)
+  1 = CHECK_FAIL
+  2 = INVALID_ARGS_OR_UNSAFE_INPUT
+  3 = INTERNAL_ERROR_OR_TIMEOUT
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import concurrent.futures
+from datetime import datetime, timedelta, timezone
+import hashlib
+import importlib.metadata
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import shutil
+import stat
+import sys
+import tempfile
+import time
+import tokenize
+import zipfile
+from typing import Any
+
+SCRIPTS_DIR = Path(__file__).resolve().parent
+sys.path.insert(0, str(SCRIPTS_DIR))
+try:
+    import bounded_process  # noqa: E402
+finally:
+    sys.path.pop(0)
+
+TOOL_NAME = "aud_pipeline.py"
+TOOL_VERSION = "1.0.0"
+SCHEMA_VERSION = 1
+
+EXIT_PASS = 0
+EXIT_CHECK_FAIL = 1
+EXIT_INVALID_ARGS = 2
+EXIT_INTERNAL = 3
+
+MAX_PATH_LIMIT = 240
+PYTEST_MAXVAL = 30  # pytest 9.1.1 _pytest/tmpdir.py MAXVAL
+DEFAULT_GIT_TIMEOUT = 120.0
+DEFAULT_AST_GUARD_TIMEOUT = 30.0
+DEFAULT_PYTEST_TIMEOUT = 600.0
+DEFAULT_MATRIX_TOTAL_TIMEOUT = 2400.0
+DEFAULT_DOCKER_TIMEOUT = 900.0
+DEFAULT_DSO_VERIFY_TIMEOUT = 4500.0
+
+STRICT_TEXT_TAB_SUFFIXES = frozenset({".md", ".json", ".yml", ".yaml", ".toml"})
+BINARY_SKIP_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".zip", ".gz", ".exe", ".dll", ".pyc", ".db", ".sqlite"})
+FIXED_ZIP_DATETIME = (1980, 1, 1, 0, 0, 0)
+WIN_RESERVED_STEMS = frozenset(
+    {"CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
+
+HEX40_RE = re.compile(r"^[0-9a-f]{40}$", re.IGNORECASE)
+HEX64_RE = re.compile(r"^[0-9a-f]{64}$", re.IGNORECASE)
+SPEC_REF_RE = re.compile(r"^M-\d{6}-\d{4}-[A-Z0-9-]+$")
+DOCKER_DIGEST_RE = re.compile(r"^([a-z0-9][a-z0-9._/-]*(?::[A-Za-z0-9._-]+)?)@sha256:([0-9a-f]{64})$")
+DOCKER_ID_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+TASKBOARD_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+PYTEST_PASSED_RE = re.compile(r"\b(\d+)\s+passed\s+in\s+[0-9.]+s\b")
+PYTEST_FAIL_LINE_RE = re.compile(r"^(?:FAILED|ERROR)\s+\S|\b[1-9]\d*\s+(?:failed|errors?)\b", re.MULTILINE)
+NODE_VER_LINE_RE = re.compile(r"(?:NODE_VERSION_ACTUAL=|node:\s+)(v\d+\.\d+\.\d+)\b")
+
+LINUX_ENV_WHITELIST_KEYS = ("PATH", "HOME", "LANG", "CI", "GITHUB_ACTIONS")
+WIN_STRIP_KEYS = frozenset({"TEMP", "TMP", "TMPDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH"})
+NO_CACHE_STATUSES = frozenset({"NOT_RUN_PLATFORM", "PASS_WITH_PARALLEL_INTERFERENCE"})
+FAST_NAME_HINTS = ("fast", "unit")
+SLOW_NAME_HINTS = ("slow", "e2e", "integration", "full")
+
+
+class PipelineError(Exception):
+    """Structured error mapped deterministically to exit code 1, 2, or 3."""
+
+    def __init__(self, exit_code: int, reason_code: str, detail: str = "") -> None:
+        super().__init__(detail or reason_code)
+        self.exit_code = int(exit_code)
+        self.reason_code = reason_code
+        self.detail = detail or reason_code
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _lf_sha256(path: Path) -> str:
+    return _sha256_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+
+
+def _canonical_sha256(obj: Any) -> str:
+    encoded = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return _sha256_bytes(encoded)
+
+
+def _norm_key(p: Path) -> str:
+    resolved = os.path.realpath(str(p), strict=False)
+    return resolved.casefold() if os.name == "nt" else resolved
+
+
+def _has_reparse_or_symlink_ancestor(path: Path) -> bool:
+    cur = path
+    seen: set[str] = set()
+    while True:
+        s = str(cur)
+        if s in seen:
+            break
+        seen.add(s)
+        try:
+            st = os.lstat(cur)
+        except OSError:
+            pass
+        else:
+            if stat.S_ISLNK(st.st_mode):
+                return True
+            attrs = getattr(st, "st_file_attributes", 0)
+            if attrs & 0x400:  # FILE_ATTRIBUTE_REPARSE_POINT
+                return True
+        if cur.parent == cur:
+            break
+        cur = cur.parent
+    return False
+
+
+def validate_external_dir(path: str | Path, forbidden_roots: list[str | Path] | tuple[str | Path, ...], label: str = "dir") -> Path:
+    """Reject directory if regular file, reparse/symlink, or inside/equal to any forbidden root (exit 2)."""
+    p = Path(path)
+    if p.exists() and not p.is_dir():
+        raise PipelineError(EXIT_INVALID_ARGS, "INVALID_EXTERNAL_DIR", f"{label} is not a directory: {p}")
+    if _has_reparse_or_symlink_ancestor(p):
+        raise PipelineError(EXIT_INVALID_ARGS, "REPARSE_OR_SYMLINK_FORBIDDEN", f"{label} traverses symlink/reparse point: {p}")
+    cand_norm = _norm_key(p)
+    for root in forbidden_roots:
+        root_norm = _norm_key(Path(root))
+        try:
+            common = os.path.commonpath([cand_norm, root_norm])
+        except ValueError:
+            continue
+        if common == root_norm:
+            raise PipelineError(EXIT_INVALID_ARGS, "DIR_INSIDE_FORBIDDEN_ROOT", f"{label} lies inside forbidden root {root}: {p}")
+    return Path(os.path.realpath(str(p), strict=False))
+
+
+def validate_temp_dir_max_path(temp_dir: str | Path, max_rel_len: int) -> dict[str, int]:
+    """Validate ASCII-only temp path and 3-layer nested MAX_PATH <= 240 with MAXVAL=30 (exit 2 on fail)."""
+    if max_rel_len < 0:
+        raise PipelineError(EXIT_INVALID_ARGS, "INVALID_MAX_REL_LEN", f"negative max_rel_len: {max_rel_len}")
+    raw_str = str(temp_dir)
+    if not raw_str or not raw_str.isascii():
+        raise PipelineError(EXIT_INVALID_ARGS, "TEMP_NON_ASCII", f"--temp-dir must be non-empty ASCII: {raw_str!r}")
+    base_str = raw_str.rstrip("/\\")
+    if not os.path.isabs(base_str):
+        raise PipelineError(EXIT_INVALID_ARGS, "TEMP_NOT_ABSOLUTE", f"--temp-dir must be absolute: {raw_str!r}")
+    outer_prefix = "/hhai-dso-verify-XXXXXXXX/hhai-mutate-XXXXXXXX/"
+    inner_prefix = f"/hhai-dso-verify-XXXXXXXX/hhai-mutate-pool-XXXXXXXX/tmp_w0/bt/test_{'x' * PYTEST_MAXVAL}0/"
+    outer_len = len(base_str) + len(outer_prefix) + max_rel_len
+    inner_len = len(base_str) + len(inner_prefix) + 48
+    max_len = max(outer_len, inner_len)
+    if max_len > MAX_PATH_LIMIT:
+        raise PipelineError(
+            EXIT_INVALID_ARGS,
+            "MAX_PATH_EXCEEDED",
+            f"temp={base_str!r} outer={outer_len} inner={inner_len} exceeds MAX_PATH={MAX_PATH_LIMIT}",
+        )
+    return {"base_len": len(base_str), "outer_len": outer_len, "inner_len": inner_len, "limit": MAX_PATH_LIMIT}
+
+
+def validate_docker_image_ref(image_ref: str) -> dict[str, str | None]:
+    """N-2/NB-5: Accept repo@sha256:<64hex> (image_id=None) or local sha256:<64hex> (image_id=ref); reject bare tags."""
+    ref = (image_ref or "").strip()
+    if not ref:
+        raise PipelineError(EXIT_INVALID_ARGS, "DOCKER_IMAGE_EMPTY", "--docker-image must be specified")
+    m_dig = DOCKER_DIGEST_RE.match(ref)
+    if m_dig:
+        return {"ref": ref, "kind": "repo_digest", "repo_digest": ref, "image_id": None}
+    m_id = DOCKER_ID_RE.match(ref)
+    if m_id:
+        return {"ref": ref, "kind": "image_id", "repo_digest": None, "image_id": ref}
+    raise PipelineError(
+        EXIT_INVALID_ARGS,
+        "DOCKER_IMAGE_NOT_PINNED",
+        f"--docker-image must be repo@sha256:<64hex> or sha256:<64hex>, got: {ref!r}",
+    )
+
+
+def resolve_docker_image_id(image_ref: str, *, work_dir: Path | str | None = None, timeout: float = 30.0) -> str | None:
+    """NB-5: Resolve actual local config digest (`sha256:<64hex>`) via `docker image inspect --format {{.Id}}`."""
+    ref = (image_ref or "").strip()
+    if not ref:
+        return None
+    if DOCKER_ID_RE.match(ref):
+        return ref
+    cwd = str(work_dir) if work_dir is not None else os.getcwd()
+    res = bounded_process.run_bounded(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", ref],
+        cwd,
+        timeout,
+        merge_stderr=True,
+    )
+    if res.launch_error is not None or res.timed_out or res.returncode != 0:
+        return None
+    out = res.stdout.decode("utf-8", errors="replace").strip()
+    if DOCKER_ID_RE.match(out):
+        return out
+    return None
+
+
+def parse_git_status_z_paths(status_raw: bytes) -> list[str]:
+    """NB-2: Parse `git status --porcelain=v1 -z` bytes, skipping R/C source path tokens."""
+    paths: list[str] = []
+    skip_next = False
+    for ent in status_raw.split(b"\x00"):
+        if skip_next:
+            skip_next = False
+            continue
+        if len(ent) < 4:
+            continue
+        xy = ent[:2].decode("ascii", errors="replace")
+        paths.append(ent[3:].decode("utf-8", errors="replace"))
+        if "R" in xy or "C" in xy:
+            skip_next = True
+    return paths
+
+
+def lint_file_hygiene(
+    rel: str,
+    raw_bytes: bytes,
+    *,
+    tab_allowlist: tuple[str, ...] | list[str] = (),
+    baseline_bytes: bytes | None = None,
+) -> list[str]:
+    """Check UTF-8 no BOM, pure LF, no new/ESC C0 control chars, extension-scoped Tabs, and TASKBOARD single-line format."""
+    issues: list[str] = []
+    norm_rel = rel.replace("\\", "/")
+    p = Path(norm_rel)
+    if p.suffix.lower() in BINARY_SKIP_SUFFIXES:
+        return []
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        issues.append(f"{norm_rel}:utf8_bom")
+    if b"\r" in raw_bytes:
+        issues.append(f"{norm_rel}:crlf_or_cr")
+    try:
+        text = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError:
+        issues.append(f"{norm_rel}:invalid_utf8")
+        return issues
+    if baseline_bytes is None:
+        for idx, ch in enumerate(text):
+            o = ord(ch)
+            if o < 32 and ch not in ("\n", "\t"):
+                issues.append(f"{norm_rel}:c0_control_{o}_at_{idx}")
+                break
+    else:
+        esc_idx = text.find("\x1b")
+        if esc_idx != -1:
+            issues.append(f"{norm_rel}:c0_control_27_at_{esc_idx}")
+        else:
+            base_text = baseline_bytes.decode("utf-8", errors="ignore")
+            base_c0_lines: Counter[str] = Counter(base_text.split("\n"))
+            cand_seen: Counter[str] = Counter()
+            offset = 0
+            for ln in text.split("\n"):
+                first_c0 = next(((col, ord(ch)) for col, ch in enumerate(ln) if ord(ch) < 32 and ch != "\t"), None)
+                if first_c0 is not None:
+                    cand_seen[ln] += 1
+                    if cand_seen[ln] > base_c0_lines[ln]:
+                        col, first_ord = first_c0
+                        issues.append(f"{norm_rel}:c0_control_{first_ord}_at_{offset + col}")
+                        break
+                offset += len(ln) + 1
+    if norm_rel not in tab_allowlist:
+        if p.suffix.lower() in STRICT_TEXT_TAB_SUFFIXES and "\t" in text:
+            issues.append(f"{norm_rel}:tab_in_strict_text")
+        elif p.suffix.lower() == ".py" and "\t" in text:
+            try:
+                toks = tokenize.generate_tokens(io.StringIO(text).readline)
+                for tok in toks:
+                    if tok.type in (tokenize.INDENT, tokenize.COMMENT, tokenize.NL) and "\t" in tok.string:
+                        issues.append(f"{norm_rel}:tab_in_python_indent_or_comment_line_{tok.start[0]}")
+                        break
+            except tokenize.TokenError:
+                issues.append(f"{norm_rel}:python_tokenize_error")
+    if norm_rel == "docs/TASKBOARD.md":
+        for lno, line in enumerate(text.splitlines(), 1):
+            if "\t" in line:
+                issues.append(f"{norm_rel}:tab_line_{lno}")
+            if line.startswith("**最後更新**") and not TASKBOARD_DATE_RE.search(line):
+                issues.append(f"{norm_rel}:missing_last_updated_date")
+    return issues
+
+
+def _run_git_bounded(repo: Path, args: list[str], *, timeout: float = DEFAULT_GIT_TIMEOUT) -> bytes:
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    res = bounded_process.run_bounded(
+        ["git", "--no-optional-locks", "-c", "core.autocrlf=false", "-C", str(repo), *args],
+        str(repo),
+        timeout,
+        env=env,
+        merge_stderr=True,
+    )
+    if res.launch_error is not None or res.timed_out:
+        raise PipelineError(EXIT_INTERNAL, "GIT_TIMEOUT_OR_LAUNCH", f"git {' '.join(args)} failed/timed out")
+    if res.returncode != 0:
+        out_txt = res.stdout.decode("utf-8", errors="replace").strip()
+        raise PipelineError(EXIT_INVALID_ARGS, "GIT_COMMAND_FAILED", f"git {' '.join(args)} rc={res.returncode}: {out_txt}")
+    return res.stdout
+
+
+def _clone_isolated(repo_p: Path, dst_dir: Path, cwd: str, fail_code: str, detail: str) -> None:
+    git_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    git_env["GIT_TERMINAL_PROMPT"] = "0"
+    res = bounded_process.run_bounded(
+        ["git", "--no-optional-locks", "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-C", str(repo_p), "clone", "-q", "--no-local", "--template=", str(repo_p), str(dst_dir)],
+        cwd,
+        DEFAULT_GIT_TIMEOUT,
+        env=git_env,
+        merge_stderr=True,
+    )
+    if res.launch_error is not None or res.timed_out:
+        raise PipelineError(EXIT_INTERNAL, fail_code, detail)
+    if res.returncode != 0:
+        raise PipelineError(EXIT_INVALID_ARGS, fail_code, res.stdout.decode("utf-8", errors="replace"))
+
+
+def compute_tested_tree_oid(repo: str | Path, base_oid: str, patch_path: str | Path | None = None) -> tuple[str, str]:
+    """B-M3/B-M5: Apply patch into isolated clone (--index / git add -A) and return (base_tree_oid, tested_tree_oid)."""
+    repo_p = Path(repo).resolve()
+    resolved_base = _run_git_bounded(repo_p, ["rev-parse", f"{base_oid}^{{commit}}"]).decode("utf-8").strip()
+    base_tree_oid = _run_git_bounded(repo_p, ["rev-parse", f"{resolved_base}^{{tree}}"]).decode("utf-8").strip()
+    if patch_path is None:
+        return base_tree_oid, base_tree_oid
+    patch_p = Path(patch_path).resolve()
+    if not patch_p.is_file():
+        raise PipelineError(EXIT_INVALID_ARGS, "PATCH_NOT_FOUND", f"patch not found: {patch_p}")
+    patch_bytes = patch_p.read_bytes()
+    with tempfile.TemporaryDirectory(prefix="hhai-treeoid-") as td:
+        clone_dir = Path(td) / "c"
+        _clone_isolated(repo_p, clone_dir, td, "GIT_CLONE_FAILED", "clone timed out or failed to launch")
+        _run_git_bounded(clone_dir, ["checkout", "-q", resolved_base])
+        if patch_bytes.strip():
+            # Apply + stage ALL modified and newly added files so write-tree captures complete tested tree (B-M5)
+            _run_git_bounded(clone_dir, ["apply", "--index", str(patch_p)])
+            _run_git_bounded(clone_dir, ["add", "-A"])
+        tested_tree_oid = _run_git_bounded(clone_dir, ["write-tree"]).decode("utf-8").strip()
+        if patch_bytes.strip() and tested_tree_oid == base_tree_oid:
+            raise PipelineError(EXIT_CHECK_FAIL, "EMPTY_PATCH_TREE_UNCHANGED", "non-empty patch yielded unchanged tree OID")
+        return base_tree_oid, tested_tree_oid
+
+
+def _collect_env_signature() -> dict[str, Any]:
+    pkgs = sorted(
+        f"{(dist.metadata.get('Name') or dist.name)}=={dist.version}"
+        for dist in importlib.metadata.distributions()
+    )
+    return {
+        "python": platform.python_version(),
+        "platform": sys.platform,
+        "installed_packages_sha256": _sha256_bytes("\n".join(pkgs).encode("utf-8")),
+    }
+
+
+def compute_stage_cache_key(
+    subcommand: str,
+    *,
+    tested_tree_oid: str,
+    tool_shas: dict[str, str],
+    env_sig: dict[str, Any],
+    flags: dict[str, Any],
+    docker_image_digest: str | None = None,
+) -> str:
+    """TD-150/B-M3: Bind full tested_tree_oid, tool SHAs, installed package fingerprint, env, docker digest, and flags."""
+    if not isinstance(tested_tree_oid, str) or not HEX40_RE.match(tested_tree_oid):
+        raise PipelineError(EXIT_INVALID_ARGS, "INVALID_TESTED_TREE_OID", f"tested_tree_oid must be 40-hex: {tested_tree_oid!r}")
+    payload = {
+        "schema_version": SCHEMA_VERSION,
+        "subcommand": subcommand,
+        "tested_tree_oid": tested_tree_oid.lower(),
+        "tool_shas": dict(sorted(tool_shas.items())),
+        "env_sig": env_sig,
+        "flags": flags,
+        "docker_image_digest": docker_image_digest,
+    }
+    return _canonical_sha256(payload)
+
+
+def try_load_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, *, tested_tree_oid: str) -> dict[str, Any] | None:
+    """Load Unified Cache Contract v1 entry; return None fail-closed on any mismatch or corruption."""
+    p = cache_dir / f"{cache_key}.json"
+    try:
+        if not p.is_file(follow_symlinks=False):
+            return None
+        doc = json.loads(p.read_bytes().decode("utf-8"))
+        payload = doc["payload"]
+        if (
+            doc.get("schema_version") != SCHEMA_VERSION
+            or doc.get("cache_kind") != f"aud_pipeline:{subcommand}"
+            or doc.get("cache_key") != cache_key
+            or doc.get("source_payload_sha256") != _canonical_sha256(payload)
+            or payload.get("tested_tree_oid") != tested_tree_oid
+            or payload.get("exit_code") != EXIT_PASS
+            or payload.get("overall_status") in NO_CACHE_STATUSES
+        ):
+            return None
+        return payload
+    except (OSError, UnicodeDecodeError, ValueError, TypeError, KeyError):
+        return None
+
+
+def store_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, payload: dict[str, Any]) -> None:
+    """Atomically store Unified Cache Contract v1 entry; refuses forbidden subcommands or non-PASS states."""
+    if subcommand in ("dso-pack", "template-init"):
+        return
+    if payload.get("exit_code") != EXIT_PASS or payload.get("overall_status") in NO_CACHE_STATUSES:
+        return
+    src_sha = _canonical_sha256(payload)
+    envelope = {
+        "schema_version": SCHEMA_VERSION,
+        "cache_kind": f"aud_pipeline:{subcommand}",
+        "cache_key": cache_key,
+        "source_payload_sha256": src_sha,
+        "created_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "payload": payload,
+    }
+    raw = (json.dumps(envelope, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix="tmp-cache-", suffix=".tmp", dir=str(cache_dir))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(raw)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, cache_dir / f"{cache_key}.json")
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+
+
+def check_test_order_fast_first(py_path: Path, fast_names: list[str] | tuple[str, ...] | None = None) -> list[str]:
+    """TD-153 (1): Ensure fast/unit tests appear before slow/integration/e2e tests inside a test file."""
+    import ast
+
+    src = py_path.read_text(encoding="utf-8")
+    tree = ast.parse(src, filename=str(py_path))
+    test_fns = [
+        node.name
+        for node in tree.body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test_")
+    ]
+    explicit_fast = set(fast_names) if fast_names is not None else set()
+    seen_slow: str | None = None
+    violations: list[str] = []
+    for name in test_fns:
+        low = name.lower()
+        is_fast = (name in explicit_fast) or any(h in low for h in FAST_NAME_HINTS)
+        is_slow = (name not in explicit_fast) and any(h in low for h in SLOW_NAME_HINTS)
+        if is_slow and seen_slow is None:
+            seen_slow = name
+        elif is_fast and seen_slow is not None:
+            violations.append(f"{py_path.name}:{name}_after_{seen_slow}")
+    return violations
+
+
+def check_spec_review_gate(
+    changed_paths: list[str] | tuple[str, ...],
+    *,
+    spec_review_ref: str | None,
+    spec_file_sha256: str | None,
+    closed_loop_exempt: str | None,
+) -> dict[str, Any]:
+    """TD-153 (3): Changes touching scripts/ require valid --spec-review-ref & 64-hex --spec-file-sha256 unless exempt."""
+    norm = [p.replace("\\", "/") for p in changed_paths]
+    touches_scripts = any(p.startswith("scripts/") for p in norm)
+    if not touches_scripts:
+        return {"required": False, "status": "NOT_APPLICABLE", "touches_scripts": False}
+    if closed_loop_exempt and closed_loop_exempt.strip():
+        return {"required": True, "status": "EXEMPT", "reason": closed_loop_exempt.strip(), "touches_scripts": True}
+    ref = (spec_review_ref or "").strip()
+    sha = (spec_file_sha256 or "").strip().lower()
+    if not SPEC_REF_RE.match(ref) or not HEX64_RE.match(sha):
+        raise PipelineError(
+            EXIT_CHECK_FAIL,
+            "MISSING_SPEC_REVIEW_GATE",
+            f"scripts/ touched without valid --spec-review-ref ({ref!r}) and 64-hex --spec-file-sha256",
+        )
+    return {"required": True, "status": "VERIFIED", "spec_review_ref": ref, "spec_file_sha256": sha, "touches_scripts": True}
+
+
+def _validate_pack_relpath(rel: str) -> None:
+    if not rel or rel.startswith("/") or "\\" in rel or ":" in rel or "\x00" in rel:
+        raise PipelineError(EXIT_INVALID_ARGS, "UNSAFE_PACK_ENTRY", f"unsafe entry name: {rel!r}")
+    parts = rel.split("/")
+    for seg in parts:
+        if not seg or seg in (".", "..") or seg.endswith(" ") or seg.endswith("."):
+            raise PipelineError(EXIT_INVALID_ARGS, "UNSAFE_PACK_ENTRY", f"unsafe path segment in {rel!r}")
+        if seg.upper().split(".")[0] in WIN_RESERVED_STEMS:
+            raise PipelineError(EXIT_INVALID_ARGS, "UNSAFE_PACK_ENTRY", f"reserved Windows name in {rel!r}")
+
+
+def build_reproducible_pack(source_dir: str | Path, out_zip: str | Path, *, zip_entry_time: str = "fixed") -> dict[str, Any]:
+    """Build deterministic reproducible ZIP (POSIX sorted, 0o644, fixed 1980-01-01 or explicit 'taiwan' timestamp)."""
+    if zip_entry_time not in ("fixed", "taiwan"):
+        raise PipelineError(EXIT_INVALID_ARGS, "INVALID_ZIP_ENTRY_TIME", f"zip_entry_time must be fixed|taiwan: {zip_entry_time!r}")
+    src = Path(source_dir).resolve()
+    if not src.is_dir():
+        raise PipelineError(EXIT_INVALID_ARGS, "SOURCE_DIR_MISSING", f"source_dir not found: {src}")
+    entries: list[tuple[str, Path]] = []
+    seen_cf: set[str] = set()
+    for root, dirs, files in os.walk(src, followlinks=False):
+        dirs.sort()
+        files.sort()
+        root_p = Path(root)
+        for d in dirs:
+            if (root_p / d).is_symlink():
+                raise PipelineError(EXIT_INVALID_ARGS, "SYMLINK_FORBIDDEN", f"symlink directory forbidden: {root_p / d}")
+        for fn in files:
+            fpath = root_p / fn
+            st = os.lstat(fpath)
+            if not stat.S_ISREG(st.st_mode):
+                raise PipelineError(EXIT_INVALID_ARGS, "UNSAFE_FILE_TYPE", f"non-regular or symlink file: {fpath}")
+            rel = fpath.relative_to(src).as_posix()
+            _validate_pack_relpath(rel)
+            cf = rel.casefold()
+            if cf in seen_cf:
+                raise PipelineError(EXIT_INVALID_ARGS, "CASEFOLD_COLLISION", f"casefold duplicate: {rel}")
+            seen_cf.add(cf)
+            entries.append((rel, fpath))
+    entries.sort(key=lambda item: item[0])
+    if zip_entry_time == "fixed":
+        ts = FIXED_ZIP_DATETIME
+    else:
+        tw = datetime.now(timezone(timedelta(hours=8)))
+        ts = (tw.year, tw.month, tw.day, tw.hour, tw.minute, tw.second)
+
+    out_p = Path(out_zip).resolve()
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_zip = tempfile.mkstemp(prefix="tmp-pack-", suffix=".zip", dir=str(out_p.parent))
+    os.close(fd)
+    try:
+        with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for rel, fpath in entries:
+                zi = zipfile.ZipInfo(filename=rel, date_time=ts)
+                zi.create_system = 3
+                zi.external_attr = (0o644 & 0xFFFF) << 16
+                zf.writestr(zi, fpath.read_bytes())
+        os.replace(tmp_zip, out_p)
+    except Exception:
+        try:
+            os.unlink(tmp_zip)
+        except OSError:
+            pass
+        raise
+    zip_bytes = out_p.read_bytes()
+    return {"zip_path": str(out_p), "zip_sha256": _sha256_bytes(zip_bytes), "zip_bytes": len(zip_bytes), "entry_count": len(entries)}
+
+
+def _extract_gateway_passed(text: str) -> list[int]:
+    return [int(m.group(1)) for m in PYTEST_PASSED_RE.finditer(text)]
+
+
+def parse_ci_artifacts(
+    run_json_bytes: bytes,
+    jobs_json_bytes: bytes,
+    verify_log_bytes: bytes,
+    gateway_log_bytes: bytes,
+    *,
+    expected_nodes: tuple[str, str],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """B-5: Parse GitHub REST run+jobs JSON and raw job logs, emitting ci_input & ci_extract dicts."""
+    try:
+        run_obj = json.loads(run_json_bytes.decode("utf-8"))
+        jobs_obj = json.loads(jobs_json_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PipelineError(EXIT_CHECK_FAIL, "CI_JSON_INVALID", f"invalid REST JSON: {exc}") from None
+
+    head_sha = run_obj.get("head_sha")
+    run_id = run_obj.get("id")
+    run_attempt = run_obj.get("run_attempt")
+    if (
+        not isinstance(run_id, int)
+        or not isinstance(run_attempt, int)
+        or run_attempt < 1
+        or not isinstance(head_sha, str)
+        or not HEX40_RE.match(head_sha)
+        or run_obj.get("status") != "completed"
+        or run_obj.get("conclusion") != "success"
+    ):
+        raise PipelineError(EXIT_CHECK_FAIL, "CI_RUN_NOT_SUCCESS", f"run status/conclusion invalid: {run_obj.get('status')}/{run_obj.get('conclusion')}")
+
+    jobs_raw = jobs_obj.get("jobs") if isinstance(jobs_obj, dict) else jobs_obj
+    if not isinstance(jobs_raw, list):
+        raise PipelineError(EXIT_CHECK_FAIL, "CI_JOBS_INVALID", "jobs JSON missing list")
+
+    req_jobs = ("verify", "gateway-windows")
+    norm_jobs: list[dict[str, Any]] = []
+    for jname in req_jobs:
+        matches = [j for j in jobs_raw if isinstance(j, dict) and j.get("name") == jname]
+        if len(matches) != 1 or matches[0].get("status") != "completed" or matches[0].get("conclusion") != "success":
+            raise PipelineError(EXIT_CHECK_FAIL, "CI_JOB_NOT_SUCCESS", f"required job {jname} not completed/success")
+        norm_jobs.append({"name": jname, "status": "completed", "conclusion": "success"})
+
+    want_nodes = [v if v.startswith("v") else f"v{v}" for v in expected_nodes]
+    v_text = ANSI_RE.sub("", verify_log_bytes.decode("utf-8", errors="replace"))
+    g_text = ANSI_RE.sub("", gateway_log_bytes.decode("utf-8", errors="replace"))
+
+    for label, txt in (("verify", v_text), ("gateway-windows", g_text)):
+        if PYTEST_FAIL_LINE_RE.search(txt):
+            raise PipelineError(EXIT_CHECK_FAIL, "CI_LOG_HAS_FAILURE", f"{label} raw log contains FAILED/ERROR")
+        found_nodes = set(NODE_VER_LINE_RE.findall(txt))
+        for wn in want_nodes:
+            if wn not in found_nodes:
+                raise PipelineError(EXIT_CHECK_FAIL, "CI_NODE_VERSION_MISSING", f"{label} log missing Node {wn} (found {sorted(found_nodes)})")
+
+    verify_gates = v_text.count("ALL 5 GATES PASSED")
+    if verify_gates != 2:
+        raise PipelineError(EXIT_CHECK_FAIL, "CI_VERIFY_GATES_MISMATCH", f"expected 2 ALL 5 GATES PASSED, got {verify_gates}")
+    gw_counts = _extract_gateway_passed(g_text)
+    if len(gw_counts) != 2 or any(c < 1 for c in gw_counts):
+        raise PipelineError(EXIT_CHECK_FAIL, "CI_GATEWAY_PASSED_MISMATCH", f"expected 2 gateway-windows passed>=1 counts, got {gw_counts}")
+
+    gw_marker = f"{min(gw_counts)} passed"
+    ci_input = {
+        "schema_version": SCHEMA_VERSION,
+        "run_id": run_id,
+        "run_attempt": run_attempt,
+        "head_sha": head_sha,
+        "head_branch": run_obj.get("head_branch"),
+        "event": run_obj.get("event"),
+        "workflow_name": run_obj.get("name") or "Verify",
+        "status": "completed",
+        "conclusion": "success",
+        "jobs": norm_jobs,
+        "raw_markers": {"verify": "ALL 5 GATES PASSED", "gateway-windows": gw_marker},
+    }
+    ci_extract = {
+        "schema_version": SCHEMA_VERSION,
+        "run_id": run_id,
+        "run_attempt": run_attempt,
+        "head_sha": head_sha,
+        "expected_nodes": want_nodes,
+        "verify_gates_count": verify_gates,
+        "gateway_passed_counts": gw_counts,
+        "verify_log_sha256": _sha256_bytes(verify_log_bytes),
+        "gateway_log_sha256": _sha256_bytes(gateway_log_bytes),
+    }
+    return ci_input, ci_extract
+
+
+def _build_envelope(
+    *,
+    subcommand: str,
+    base_oid: str | None,
+    candidate_sha: str | None,
+    overall_status: str,
+    exit_code: int,
+    elapsed_sec: float,
+    checks: list[dict[str, Any]],
+    cache_block: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    tool_sha = _lf_sha256(Path(__file__).resolve())
+    failures = sum(1 for c in checks if c.get("status") in ("FAIL", "ERROR"))
+    cb = cache_block or {
+        "enabled": False,
+        "hit": False,
+        "cache_kind": None,
+        "cache_key": None,
+        "source_payload_sha256": None,
+        "tested_tree_oid": None,
+        "bypass_reason": "NOT_ENABLED",
+    }
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "tool": TOOL_NAME,
+        "tool_version": TOOL_VERSION,
+        "tool_sha256": tool_sha,
+        "subcommand": subcommand,
+        "base_oid": base_oid,
+        "candidate_sha": candidate_sha,
+        "platform": sys.platform,
+        "python_version": platform.python_version(),
+        "overall_status": overall_status,
+        "exit_code": int(exit_code),
+        "elapsed_sec": round(float(elapsed_sec), 3),
+        "failures_count": failures,
+        "cache": cb,
+        "checks": checks,
+    }
+
+
+def _check_positive_timeout(val: float, name: str) -> float:
+    if val <= 0:
+        raise PipelineError(EXIT_INVALID_ARGS, "INVALID_TIMEOUT", f"{name} must be > 0, got {val}")
+    return float(val)
+
+
+def _preflight_lint_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    t0 = time.monotonic()
+    repo_p = Path(ns.repo).resolve()
+    base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ns.base}^" + "{commit}"]).decode("utf-8").strip()
+    ast_timeout = _check_positive_timeout(ns.ast_guard_timeout, "--ast-guard-timeout")
+    fast_timeout = _check_positive_timeout(ns.fast_timeout, "--fast-timeout")
+
+    temp_dir = ns.temp_dir or os.environ.get("TEMP") or tempfile.gettempdir()
+    checks: list[dict[str, Any]] = []
+
+    # 1. MAX_PATH 3-layer check (cheapest)
+    tp0 = time.monotonic()
+    mp_details = validate_temp_dir_max_path(temp_dir, ns.max_rel_len)
+    checks.append({"name": "temp_max_path", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - tp0, 3), "details": mp_details})
+
+    # Compute tested_tree_oid cleanly (B-M3/B-M5)
+    base_tree_oid, tested_tree_oid = compute_tested_tree_oid(repo_p, base_oid, ns.patch)
+
+    # Check cache if enabled (TD-150 opt-in)
+    cache_dir_p: Path | None = None
+    cache_key: str | None = None
+    if ns.cache_dir:
+        cache_dir_p = validate_external_dir(ns.cache_dir, [repo_p], "--cache-dir")
+        tool_shas = {
+            "aud_pipeline.py": _lf_sha256(Path(__file__).resolve()),
+            "draft_precheck.py": _lf_sha256(repo_p / "scripts/draft_precheck.py"),
+        }
+        cache_key = compute_stage_cache_key(
+            "preflight-lint",
+            tested_tree_oid=tested_tree_oid,
+            tool_shas=tool_shas,
+            env_sig=_collect_env_signature(),
+            flags={"max_rel_len": ns.max_rel_len, "has_fast": bool(ns.patch and ns.plan and ns.definition and ns.prompt)},
+        )
+        cached = try_load_stage_cache(cache_dir_p, "preflight-lint", cache_key, tested_tree_oid=tested_tree_oid)
+        if cached is not None:
+            cb = {
+                "enabled": True,
+                "hit": True,
+                "cache_kind": "aud_pipeline:preflight-lint",
+                "cache_key": cache_key,
+                "source_payload_sha256": _canonical_sha256(cached),
+                "tested_tree_oid": tested_tree_oid,
+                "bypass_reason": None,
+            }
+            return _build_envelope(
+                subcommand="preflight-lint",
+                base_oid=base_oid,
+                candidate_sha=None,
+                overall_status="PASS",
+                exit_code=EXIT_PASS,
+                elapsed_sec=time.monotonic() - t0,
+                checks=cached["checks"],
+                cache_block=cb,
+            )
+
+    # Prepare clean worktree if patch given, otherwise scan repo target files
+    with tempfile.TemporaryDirectory(prefix="hhai-plint-", dir=temp_dir) as td:
+        scan_root = repo_p
+        scan_paths: list[str] = list(ns.files or [])
+        if ns.patch:
+            scan_root = Path(td) / "cand"
+            _clone_isolated(repo_p, scan_root, td, "CLONE_FAILED", "preflight-lint clone failed")
+            _run_git_bounded(scan_root, ["checkout", "-q", base_oid])
+            patch_p = Path(ns.patch).resolve()
+            if patch_p.read_bytes().strip():
+                _run_git_bounded(scan_root, ["apply", "--index", str(patch_p)])
+                _run_git_bounded(scan_root, ["add", "-A"])
+            changed_raw = _run_git_bounded(scan_root, ["diff", "--name-only", "--cached", "-z", base_oid])
+            scan_paths = [p.decode("utf-8") for p in changed_raw.split(b"\x00") if p]
+        elif not scan_paths:
+            status_raw = _run_git_bounded(repo_p, ["status", "--porcelain=v1", "--untracked-files=all", "-z"])
+            scan_paths = [
+                rel
+                for rel in parse_git_status_z_paths(status_raw)
+                if (repo_p / rel).is_file()
+            ]
+
+        # 2. File Hygiene & Extension-scoped Tab Lint
+        t_hyg = time.monotonic()
+        hyg_issues: list[str] = []
+        git_cat_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+        git_cat_env["GIT_TERMINAL_PROMPT"] = "0"
+        for rel in sorted(set(scan_paths)):
+            fpath = scan_root / rel
+            if fpath.is_file():
+                cat_res = bounded_process.run_bounded(
+                    ["git", "--no-optional-locks", "-C", str(repo_p), "cat-file", "-p", f"{base_oid}:{rel}"],
+                    str(repo_p),
+                    DEFAULT_GIT_TIMEOUT,
+                    env=git_cat_env,
+                    merge_stderr=True,
+                )
+                base_raw = cat_res.stdout if (cat_res.launch_error is None and not cat_res.timed_out and cat_res.returncode == 0) else None
+                hyg_issues.extend(
+                    lint_file_hygiene(rel, fpath.read_bytes(), tab_allowlist=ns.tab_allowlist or [], baseline_bytes=base_raw)
+                )
+        if hyg_issues:
+            checks.append({"name": "file_hygiene", "status": "FAIL", "reason_code": "HYGIENE_VIOLATION", "elapsed_sec": round(time.monotonic() - t_hyg, 3), "details": {"issues": hyg_issues}})
+            return _build_envelope(subcommand="preflight-lint", base_oid=base_oid, candidate_sha=None, overall_status="CHECK_FAIL", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
+        checks.append({"name": "file_hygiene", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t_hyg, 3), "details": {"scanned": len(set(scan_paths))}})
+
+        # 3. N-4 Static AST Guard pre-check via pytest subprocess (seconds, before slow steps)
+        t_ast = time.monotonic()
+        ast_target = scan_root / "scripts/tests/test_gate_runner.py"
+        if ast_target.is_file():
+            ast_cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", str(ast_target), "-k", "deadline_guard or encoded"]
+            a_env = dict(os.environ)
+            a_env["TEMP"] = str(temp_dir)
+            a_env["TMP"] = str(temp_dir)
+            a_res = bounded_process.run_bounded(ast_cmd, str(scan_root), ast_timeout, env=a_env, merge_stderr=True)
+            if a_res.launch_error is not None or a_res.timed_out:
+                checks.append({"name": "static_ast_guard", "status": "ERROR", "reason_code": "AST_GUARD_TIMEOUT", "elapsed_sec": round(time.monotonic() - t_ast, 3), "details": {}})
+                return _build_envelope(subcommand="preflight-lint", base_oid=base_oid, candidate_sha=None, overall_status="INTERNAL_ERROR", exit_code=EXIT_INTERNAL, elapsed_sec=time.monotonic() - t0, checks=checks)
+            if a_res.returncode != 0:
+                out_tail = a_res.stdout.decode("utf-8", errors="replace").splitlines()[-15:]
+                checks.append({"name": "static_ast_guard", "status": "FAIL", "reason_code": "AST_GUARD_VIOLATION", "elapsed_sec": round(time.monotonic() - t_ast, 3), "details": {"output_tail": out_tail}})
+                return _build_envelope(subcommand="preflight-lint", base_oid=base_oid, candidate_sha=None, overall_status="CHECK_FAIL", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
+            checks.append({"name": "static_ast_guard", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t_ast, 3), "details": {"tested_tree_oid": tested_tree_oid}})
+
+        # 4. B-3: Reuse draft_precheck.py --fast when patch + plan + definition + prompt provided
+        if ns.patch and ns.plan and ns.definition and ns.prompt:
+            t_fast = time.monotonic()
+            fast_wd = Path(td) / "fast_wd"
+            dp_cmd = [
+                sys.executable, str(repo_p / "scripts/draft_precheck.py"),
+                "--source", str(repo_p), "--patch", str(Path(ns.patch).resolve()),
+                "--plan", str(Path(ns.plan).resolve()), "--definition", str(Path(ns.definition).resolve()),
+                "--prompt", str(Path(ns.prompt).resolve()), "--workdir", str(fast_wd), "--fast",
+            ]
+            f_env = dict(os.environ)
+            f_env["TEMP"] = str(temp_dir)
+            f_env["TMP"] = str(temp_dir)
+            f_res = bounded_process.run_bounded(dp_cmd, str(repo_p), fast_timeout, env=f_env, merge_stderr=True)
+            if f_res.launch_error is not None or f_res.timed_out:
+                checks.append({"name": "draft_precheck_fast", "status": "ERROR", "reason_code": "FAST_PRECHECK_TIMEOUT", "elapsed_sec": round(time.monotonic() - t_fast, 3), "details": {}})
+                return _build_envelope(subcommand="preflight-lint", base_oid=base_oid, candidate_sha=None, overall_status="INTERNAL_ERROR", exit_code=EXIT_INTERNAL, elapsed_sec=time.monotonic() - t0, checks=checks)
+            fr_p = fast_wd / "fast-result.json"
+            ok_fast = f_res.returncode == 0 and fr_p.is_file() and json.loads(fr_p.read_text(encoding="utf-8")).get("overall") == "FAST_PRECHECK_PASS"
+            if not ok_fast:
+                checks.append({"name": "draft_precheck_fast", "status": "FAIL", "reason_code": "FAST_PRECHECK_FAIL", "elapsed_sec": round(time.monotonic() - t_fast, 3), "details": {"rc": f_res.returncode}})
+                return _build_envelope(subcommand="preflight-lint", base_oid=base_oid, candidate_sha=None, overall_status="CHECK_FAIL", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
+            checks.append({"name": "draft_precheck_fast", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t_fast, 3), "details": {"overall": "FAST_PRECHECK_PASS"}})
+
+    cb_final = {
+        "enabled": bool(cache_dir_p),
+        "hit": False,
+        "cache_kind": "aud_pipeline:preflight-lint" if cache_dir_p else None,
+        "cache_key": cache_key,
+        "source_payload_sha256": None,
+        "tested_tree_oid": tested_tree_oid,
+        "bypass_reason": None if cache_dir_p else "NOT_ENABLED",
+    }
+    if cache_dir_p and cache_key:
+        store_stage_cache(cache_dir_p, "preflight-lint", cache_key, {"exit_code": EXIT_PASS, "overall_status": "PASS", "tested_tree_oid": tested_tree_oid, "checks": checks})
+    return _build_envelope(
+        subcommand="preflight-lint", base_oid=base_oid, candidate_sha=None,
+        overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks, cache_block=cb_final,
+    )
+
+
+def _stripped_win_env(basetemp: Path) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k.upper() not in WIN_STRIP_KEYS}
+    env["TEMP"] = str(basetemp)
+    env["TMP"] = str(basetemp)
+    return env
+
+
+def _docker_archive_and_run(
+    *,
+    repo_p: Path,
+    base_oid: str,
+    patch_path: Path | None,
+    docker_info: dict[str, str | None],
+    test_targets: list[str],
+    docker_timeout: float,
+    host_tested_tree_oid: str,
+    deps_volume: str | None = None,
+    uv_lock_sha256: str | None = None,
+) -> dict[str, Any]:
+    t0 = time.monotonic()
+    # Build isolated worktree and stream git archive tar (never mounts host Windows tree, B-M1)
+    with tempfile.TemporaryDirectory(prefix="hhai-darchive-") as td:
+        src_tree = Path(td) / "tree"
+        _clone_isolated(repo_p, src_tree, td, "GIT_CLONE_FAILED", "docker archive clone failed")
+        _run_git_bounded(src_tree, ["checkout", "-q", base_oid])
+        if patch_path is not None and patch_path.read_bytes().strip():
+            _run_git_bounded(src_tree, ["apply", "--index", str(patch_path.resolve())])
+            _run_git_bounded(src_tree, ["add", "-A"])
+        else:
+            _run_git_bounded(src_tree, ["add", "-A"])
+        tar_path = Path(td) / "work.tar"
+        _run_git_bounded(src_tree, ["write-tree"])
+        # Commit temporary snapshot cleanly on detached HEAD so `git archive` includes applied patch
+        _run_git_bounded(src_tree, ["-c", "user.name=aud", "-c", "user.email=aud@local", "commit", "-q", "-m", "snapshot", "--allow-empty"])
+        _run_git_bounded(src_tree, ["archive", "--format=tar", "-o", str(tar_path), "HEAD"])
+
+        # Copy tar into container or invoke python/tar extraction with --network=none and strict env -i
+        tests_arg = " ".join(test_targets)
+        inner_sh = (
+            "set -e; mkdir -p /tmp/work /tmp/bt; tar -xf /tmp/in.tar -C /tmp/work; "
+            "cd /tmp/work; git init -q; git config core.autocrlf false; git config core.symlinks true; "
+            "git add -A; OID=$(git write-tree); echo CONTAINER_TREE_OID=$OID; "
+            f"[ \"$OID\" = \"{host_tested_tree_oid}\" ] || {{ echo TREE_OID_MISMATCH; exit 9; }}; "
+            f"exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 CI=true GITHUB_ACTIONS=true "
+            f"python3 -m pytest -p no:cacheprovider -q --basetemp=/tmp/bt {tests_arg}"
+        )
+        container_name = f"hhai-envm-{os.getpid()}-{int(time.time() * 1000) % 100000}"
+        # First create container (not yet started) OR use temp cid mount for tar only?
+        # Using `--mount` ONLY on isolated tar file in temp dir (`td`, NEVER host repo/workspace) is clean & read-only,
+        # OR `docker create` + `docker cp` + `docker start -a` requires ZERO host mounts at all! Use `docker create` + `docker cp`!
+        d_cmd = [
+            "docker", "create", "--network=none", "--cpus=2", "--cpuset-cpus=0,1", "-e", "PYTHON_CPU_COUNT=2",
+        ]
+        if deps_volume:
+            d_cmd.extend(["-v", f"{deps_volume}:/opt/deps:ro"])
+        d_cmd.extend(["--name", container_name, str(docker_info["ref"]), "sh", "-c", inner_sh])
+        cr = bounded_process.run_bounded(d_cmd, td, 60.0, merge_stderr=True)
+        if cr.launch_error is not None or cr.timed_out or cr.returncode != 0:
+            raise PipelineError(EXIT_INTERNAL, "DOCKER_UNAVAILABLE", cr.stdout.decode("utf-8", errors="replace"))
+        try:
+            cp_r = bounded_process.run_bounded(["docker", "cp", str(tar_path), f"{container_name}:/tmp/in.tar"], td, 60.0, merge_stderr=True)
+            if cp_r.returncode != 0:
+                raise PipelineError(EXIT_INTERNAL, "DOCKER_CP_FAILED", cp_r.stdout.decode("utf-8", errors="replace"))
+            run_r = bounded_process.run_bounded(["docker", "start", "-a", container_name], td, docker_timeout, merge_stderr=True)
+            if run_r.launch_error is not None or run_r.timed_out:
+                raise PipelineError(EXIT_INTERNAL, "DOCKER_TIMEOUT", "docker linux run timed out")
+            out_txt = run_r.stdout.decode("utf-8", errors="replace")
+            resolved_image_id = docker_info.get("image_id") or resolve_docker_image_id(str(docker_info["ref"]), work_dir=td)
+            return {
+                "rc": run_r.returncode,
+                "elapsed_sec": round(time.monotonic() - t0, 3),
+                "tested_tree_oid": host_tested_tree_oid,
+                "docker_image_digest": docker_info.get("repo_digest") or resolved_image_id,
+                "image_id": resolved_image_id,
+                "uv_lock_sha256": uv_lock_sha256,
+                "output_tail": out_txt.splitlines()[-10:],
+            }
+        finally:
+            bounded_process.run_bounded(["docker", "rm", "-f", container_name], td, 30.0, merge_stderr=True)
+
+
+def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    t0 = time.monotonic()
+    repo_p = Path(ns.repo).resolve()
+    base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ns.base}^" + "{commit}"]).decode("utf-8").strip()
+    pytest_to = _check_positive_timeout(ns.pytest_timeout, "--pytest-timeout")
+    docker_to = _check_positive_timeout(ns.docker_timeout, "--docker-timeout")
+    temp_dir = ns.temp_dir or os.environ.get("TEMP") or tempfile.gettempdir()
+    validate_temp_dir_max_path(temp_dir, 60)
+
+    patch_p = Path(ns.patch).resolve() if ns.patch else None
+    _, tested_tree_oid = compute_tested_tree_oid(repo_p, base_oid, patch_p)
+    test_targets = list(ns.tests or [])
+    if not test_targets:
+        raise PipelineError(EXIT_INVALID_ARGS, "NO_TESTS_SPECIFIED", "--tests required for env-matrix")
+
+    mode = ns.mode
+    if mode == "docker-linux":
+        dinfo = validate_docker_image_ref(ns.docker_image or "")
+        uv_p = repo_p / "uv.lock"
+        uv_sha = _lf_sha256(uv_p) if uv_p.is_file() else None
+        if ns.prepare_deps_volume:
+            if not ns.deps_volume:
+                raise PipelineError(EXIT_INVALID_ARGS, "MISSING_DEPS_VOLUME", "--deps-volume required with --prepare-deps-volume")
+            v_res = bounded_process.run_bounded(
+                ["docker", "volume", "create", ns.deps_volume], str(repo_p), 30.0, merge_stderr=True
+            )
+            if v_res.launch_error is not None or v_res.returncode != 0:
+                raise PipelineError(EXIT_INTERNAL, "DOCKER_VOLUME_FAILED", "cannot create deps volume")
+        res = _docker_archive_and_run(
+            repo_p=repo_p, base_oid=base_oid, patch_path=patch_p, docker_info=dinfo,
+            test_targets=test_targets, docker_timeout=docker_to, host_tested_tree_oid=tested_tree_oid,
+            deps_volume=ns.deps_volume, uv_lock_sha256=uv_sha,
+        )
+        ok = res["rc"] == 0
+        checks = [{"name": "docker_linux", "status": "PASS" if ok else "FAIL", "reason_code": "OK" if ok else "DOCKER_TESTS_FAILED", "elapsed_sec": res["elapsed_sec"], "details": res}]
+        return _build_envelope(
+            subcommand="env-matrix", base_oid=base_oid, candidate_sha=None,
+            overall_status="PASS" if ok else "CHECK_FAIL", exit_code=EXIT_PASS if ok else EXIT_CHECK_FAIL,
+            elapsed_sec=time.monotonic() - t0, checks=checks,
+            cache_block={"enabled": False, "hit": False, "cache_kind": None, "cache_key": None, "source_payload_sha256": None, "tested_tree_oid": tested_tree_oid, "bypass_reason": "NOT_ENABLED"},
+        )
+
+    if mode == "min-env":
+        checks = []
+        if os.name == "nt" and not ns.docker_image:
+            # Run Windows analogue explicitly labelled windows_analogue; decide NOT_RUN_PLATFORM exit code via B-M2
+            with tempfile.TemporaryDirectory(prefix="hhai-wanalogue-", dir=temp_dir) as td:
+                bt = Path(td) / "bt"
+                bt.mkdir()
+                w_env = _stripped_win_env(bt)
+                w_cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", f"--basetemp={bt}", *test_targets]
+                w_res = bounded_process.run_bounded(w_cmd, str(repo_p), pytest_to, env=w_env, merge_stderr=True)
+                if w_res.launch_error is not None or w_res.timed_out:
+                    raise PipelineError(EXIT_INTERNAL, "WIN_ANALOGUE_TIMEOUT", "windows_analogue timed out")
+                w_ok = w_res.returncode == 0
+                checks.append({
+                    "name": "windows_analogue",
+                    "status": "PASS" if w_ok else "FAIL",
+                    "reason_code": "OK" if w_ok else "WIN_ANALOGUE_FAILED",
+                    "elapsed_sec": round(time.monotonic() - t0, 3),
+                    "details": {"rc": w_res.returncode, "tested_tree_oid": tested_tree_oid},
+                })
+            # B-M2: Non-Linux without Docker defaults to exit 1 CHECK_FAIL unless explicit --allow-not-run-platform (without --require-linux)
+            allowed = bool(ns.allow_not_run_platform) and not bool(ns.require_linux)
+            checks.append({
+                "name": "linux_min_env",
+                "status": "SKIPPED" if allowed else "FAIL",
+                "reason_code": "NOT_RUN_PLATFORM",
+                "elapsed_sec": 0.0,
+                "details": {"platform": sys.platform, "allowed_not_run": allowed},
+            })
+            return _build_envelope(
+                subcommand="env-matrix", base_oid=base_oid, candidate_sha=None,
+                overall_status="NOT_RUN_PLATFORM" if allowed else "CHECK_FAIL",
+                exit_code=EXIT_PASS if allowed else EXIT_CHECK_FAIL,
+                elapsed_sec=time.monotonic() - t0, checks=checks,
+            )
+
+        if os.name != "nt":
+            # Native Linux strict env -i whitelist
+            with tempfile.TemporaryDirectory(prefix="hhai-linmin-", dir=temp_dir) as td:
+                cmd = [
+                    "env", "-i",
+                    f"PATH={os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}",
+                    "HOME=/tmp", "LANG=C.UTF-8", "CI=true", "GITHUB_ACTIONS=true",
+                    sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", f"--basetemp={td}", *test_targets,
+                ]
+                l_res = bounded_process.run_bounded(cmd, str(repo_p), pytest_to, merge_stderr=True)
+                if l_res.launch_error is not None or l_res.timed_out:
+                    raise PipelineError(EXIT_INTERNAL, "LINUX_MIN_ENV_TIMEOUT", "linux min-env timed out")
+                ok = l_res.returncode == 0
+                checks = [{"name": "linux_min_env", "status": "PASS" if ok else "FAIL", "reason_code": "OK" if ok else "LINUX_MIN_ENV_FAILED", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"rc": l_res.returncode}}]
+                return _build_envelope(subcommand="env-matrix", base_oid=base_oid, candidate_sha=None, overall_status="PASS" if ok else "CHECK_FAIL", exit_code=EXIT_PASS if ok else EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+        # Windows with --docker-image delegates cleanly to Docker strict env -i
+        dinfo = validate_docker_image_ref(ns.docker_image)
+        res = _docker_archive_and_run(
+            repo_p=repo_p, base_oid=base_oid, patch_path=patch_p, docker_info=dinfo,
+            test_targets=test_targets, docker_timeout=docker_to, host_tested_tree_oid=tested_tree_oid,
+        )
+        ok = res["rc"] == 0
+        checks = [{"name": "linux_min_env_docker", "status": "PASS" if ok else "FAIL", "reason_code": "OK" if ok else "DOCKER_FAILED", "elapsed_sec": res["elapsed_sec"], "details": res}]
+        return _build_envelope(subcommand="env-matrix", base_oid=base_oid, candidate_sha=None, overall_status="PASS" if ok else "CHECK_FAIL", exit_code=EXIT_PASS if ok else EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+    # output-form mode: CLEAN, CI=true, FORCE_COLOR=1, PY_COLORS=1 (parallel first, sequential fallback on non-timeout failure)
+    variants: list[tuple[str, dict[str, str]]] = [
+        ("CLEAN", {}),
+        ("CI_TRUE", {"CI": "true", "GITHUB_ACTIONS": "true"}),
+        ("FORCE_COLOR", {"FORCE_COLOR": "1"}),
+        ("PY_COLORS", {"PY_COLORS": "1"}),
+    ]
+    with tempfile.TemporaryDirectory(prefix="hhai-oform-", dir=temp_dir) as td:
+        def _run_var(name: str, extra: dict[str, str], tag: str) -> dict[str, Any]:
+            vt0 = time.monotonic()
+            bt = Path(td) / f"{tag}_{name}"
+            bt.mkdir(parents=True, exist_ok=True)
+            v_env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", "FORCE_COLOR", "PY_COLORS", "NO_COLOR")}
+            v_env["TEMP"] = str(bt)
+            v_env["TMP"] = str(bt)
+            v_env.update(extra)
+            v_cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", f"--basetemp={bt}", *test_targets]
+            r = bounded_process.run_bounded(v_cmd, str(repo_p), pytest_to, env=v_env, merge_stderr=True)
+            return {
+                "name": name,
+                "timed_out": r.timed_out or (r.launch_error is not None),
+                "rc": r.returncode,
+                "elapsed_sec": round(time.monotonic() - vt0, 3),
+            }
+
+        par_results: list[dict[str, Any]] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            futs = [pool.submit(_run_var, vname, vextra, "par") for vname, vextra in variants]
+            for f in futs:
+                par_results.append(f.result())
+
+        if any(r["timed_out"] for r in par_results):
+            checks = [{"name": "output_form_parallel", "status": "ERROR", "reason_code": "OUTPUT_FORM_TIMEOUT", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"parallel": par_results}}]
+            return _build_envelope(subcommand="env-matrix", base_oid=base_oid, candidate_sha=None, overall_status="INTERNAL_ERROR", exit_code=EXIT_INTERNAL, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+        if all(r["rc"] == 0 for r in par_results):
+            checks = [{"name": "output_form", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"parallel": par_results}}]
+            return _build_envelope(subcommand="env-matrix", base_oid=base_oid, candidate_sha=None, overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+        # Sequential fallback for non-timeout failure
+        seq_results = [_run_var(vname, vextra, "seq") for vname, vextra in variants]
+        if any(r["timed_out"] for r in seq_results):
+            checks = [{"name": "output_form_sequential", "status": "ERROR", "reason_code": "OUTPUT_FORM_TIMEOUT", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"parallel": par_results, "sequential": seq_results}}]
+            return _build_envelope(subcommand="env-matrix", base_oid=base_oid, candidate_sha=None, overall_status="INTERNAL_ERROR", exit_code=EXIT_INTERNAL, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+        seq_ok = all(r["rc"] == 0 for r in seq_results)
+        status_label = "PASS_WITH_PARALLEL_INTERFERENCE" if seq_ok else "CHECK_FAIL"
+        checks = [{
+            "name": "output_form",
+            "status": "PASS" if seq_ok else "FAIL",
+            "reason_code": status_label if seq_ok else "OUTPUT_FORM_FAILED",
+            "elapsed_sec": round(time.monotonic() - t0, 3),
+            "details": {"parallel": par_results, "sequential": seq_results},
+        }]
+        return _build_envelope(
+            subcommand="env-matrix", base_oid=base_oid, candidate_sha=None,
+            overall_status=status_label, exit_code=EXIT_PASS if seq_ok else EXIT_CHECK_FAIL,
+            elapsed_sec=time.monotonic() - t0, checks=checks,
+        )
+
+
+def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    t0 = time.monotonic()
+    repo_p = Path(ns.repo).resolve()
+    base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ns.base}^" + "{commit}"]).decode("utf-8").strip()
+    stage_dir = validate_external_dir(ns.stage_dir, [repo_p], "--stage-dir")
+    out_zip = Path(ns.out_zip).resolve()
+    validate_external_dir(out_zip.parent, [repo_p], "--out-zip parent")
+
+    checks: list[dict[str, Any]] = []
+    # Changed paths list (from patch or --changed-files)
+    changed_paths: list[str] = list(ns.changed_files or [])
+    if ns.patch:
+        patch_p = Path(ns.patch).resolve()
+        if not patch_p.is_file():
+            raise PipelineError(EXIT_INVALID_ARGS, "PATCH_NOT_FOUND", f"patch missing: {patch_p}")
+        for ln in patch_p.read_bytes().decode("utf-8", errors="replace").splitlines():
+            if ln.startswith("+++ b/"):
+                changed_paths.append(ln[6:].strip())
+    changed_paths = sorted(set(changed_paths))
+
+    # 1. TD-153 (3) SPEC_TABLES Gate
+    gate_info = check_spec_review_gate(
+        changed_paths,
+        spec_review_ref=ns.spec_review_ref,
+        spec_file_sha256=ns.spec_file_sha256,
+        closed_loop_exempt=ns.closed_loop_exempt,
+    )
+    checks.append({"name": "spec_review_gate", "status": "PASS", "reason_code": gate_info["status"], "elapsed_sec": 0.0, "details": gate_info})
+
+    # 2. TD-153 (1) Test ordering check (fast unit tests before slow/integration tests)
+    order_violations: list[str] = []
+    for tf in ns.test_files or []:
+        tp = Path(tf).resolve()
+        if not tp.is_file():
+            raise PipelineError(EXIT_INVALID_ARGS, "TEST_FILE_NOT_FOUND", f"test file not found: {tp}")
+        order_violations.extend(check_test_order_fast_first(tp, fast_names=ns.fast_tests))
+    if order_violations:
+        checks.append({"name": "test_order_fast_first", "status": "FAIL", "reason_code": "TEST_ORDER_VIOLATION", "elapsed_sec": 0.0, "details": {"violations": order_violations}})
+        return _build_envelope(subcommand="dso-pack", base_oid=base_oid, candidate_sha=None, overall_status="CHECK_FAIL", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
+    checks.append({"name": "test_order_fast_first", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": {"checked": len(ns.test_files or [])}})
+
+    # 3. TD-127 dual matrix check -> linux_evidence = VERIFIED or PENDING_SO
+    linux_evidence = "VERIFIED"
+    for lbl, jp in (("base_matrix", ns.base_matrix_json), ("cand_matrix", ns.cand_matrix_json)):
+        if jp:
+            doc = json.loads(Path(jp).read_text(encoding="utf-8"))
+            if doc.get("overall_status") == "NOT_RUN_PLATFORM":
+                if not ns.allow_not_run_platform:
+                    raise PipelineError(EXIT_CHECK_FAIL, "NOT_RUN_PLATFORM_FORBIDDEN", f"{lbl} had NOT_RUN_PLATFORM")
+                linux_evidence = "PENDING_SO"
+            elif doc.get("exit_code") != 0:
+                raise PipelineError(EXIT_CHECK_FAIL, "MATRIX_NOT_PASS", f"{lbl} failed: {doc.get('overall_status')}")
+    checks.append({"name": "matrix_check", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": {"linux_evidence": linux_evidence}})
+
+    # 4. TD-153 (1) Base diff_ast_mutate.py --list pre-check when --patch provided
+    mutant_count: int | None = None
+    if ns.patch:
+        t_ml = time.monotonic()
+        ml_out = stage_dir / "_list_precheck.json"
+        dam_cmd = [
+            sys.executable, str(repo_p / "scripts/diff_ast_mutate.py"),
+            "--repo", str(repo_p), "--patch", str(Path(ns.patch).resolve()),
+            "--list", "--max-mutants", str(ns.max_mutants), "--json-out", str(ml_out),
+        ]
+        for q in ns.qualnames or []:
+            dam_cmd.extend(["--qualname", q])
+        ml_res = bounded_process.run_bounded(dam_cmd, str(repo_p), 120.0, merge_stderr=True)
+        if ml_res.launch_error is not None or ml_res.timed_out:
+            raise PipelineError(EXIT_INTERNAL, "MUTATE_LIST_TIMEOUT", "diff_ast_mutate --list failed/timed out")
+        if ml_res.returncode != 0 or not ml_out.is_file():
+            raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_LIST_FAILED", ml_res.stdout.decode("utf-8", errors="replace"))
+        ml_doc = json.loads(ml_out.read_text(encoding="utf-8"))
+        mutant_count = int(ml_doc["summary"]["total"])
+        ml_out.unlink(missing_ok=True)
+        checks.append({"name": "mutate_list_precheck", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t_ml, 3), "details": {"mutant_list_count": mutant_count}})
+
+    # Build EVIDENCE_MANIFEST.json + SHA256SUMS.txt inside stage_dir
+    files_meta: dict[str, dict[str, Any]] = {}
+    sha_lines: list[str] = []
+    for root, dirs, files in os.walk(stage_dir, followlinks=False):
+        dirs.sort()
+        files.sort()
+        for fn in files:
+            if fn in ("EVIDENCE_MANIFEST.json", "SHA256SUMS.txt"):
+                continue
+            fp = Path(root) / fn
+            rel = fp.relative_to(stage_dir).as_posix()
+            raw = fp.read_bytes()
+            h = _sha256_bytes(raw)
+            files_meta[rel] = {"sha256": h, "bytes": len(raw)}
+            sha_lines.append(f"{h}  {rel}")
+
+    manifest_doc = {
+        "schema_version": SCHEMA_VERSION,
+        "task_id": ns.task_id,
+        "base_oid": base_oid,
+        "linux_evidence": linux_evidence,
+        "spec_review_gate": gate_info,
+        "mutant_list_count": mutant_count,
+        "files": files_meta,
+        "runs": [{"step": c["name"], "elapsed_sec": c["elapsed_sec"], "status": c["status"]} for c in checks],
+    }
+    manifest_bytes = (json.dumps(manifest_doc, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    (stage_dir / "EVIDENCE_MANIFEST.json").write_bytes(manifest_bytes)
+    sha_lines.append(f"{_sha256_bytes(manifest_bytes)}  EVIDENCE_MANIFEST.json")
+    sha_lines.sort(key=lambda ln: ln.split("  ", 1)[1])
+    (stage_dir / "SHA256SUMS.txt").write_bytes(("\n".join(sha_lines) + "\n").encode("utf-8"))
+
+    pack_info = build_reproducible_pack(stage_dir, out_zip, zip_entry_time=ns.zip_entry_time)
+    checks.append({"name": "reproducible_zip", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t0, 3), "details": pack_info})
+
+    # 5. Optional TD-153 (2) + A1 dual-env Base dso_verify orchestration (sequential default, --parallel-dual opt-in)
+    if ns.run_dual_dso_verify:
+        dso_to = _check_positive_timeout(ns.dso_verify_timeout, "--dso-verify-timeout")
+        dinfo = validate_docker_image_ref(ns.docker_image or "")
+
+        def _run_host_dso() -> dict[str, Any]:
+            ht0 = time.monotonic()
+            with tempfile.TemporaryDirectory(prefix="hhai-dsoh-") as htd:
+                out_j = Path(htd) / "host_dso.json"
+                cmd = [sys.executable, str(repo_p / "scripts/dso_verify.py"), "--repo", str(repo_p), "--pack", str(out_zip), "--mutate-workers", "2", "--json-out", str(out_j)]
+                for q in ns.qualnames or []:
+                    cmd.extend(["--qualname", q])
+                r = bounded_process.run_bounded(cmd, str(repo_p), dso_to, merge_stderr=True)
+                if r.launch_error is not None or r.timed_out:
+                    raise PipelineError(EXIT_INTERNAL, "HOST_DSO_TIMEOUT", "host dso_verify timed out")
+                doc = json.loads(out_j.read_text(encoding="utf-8")) if out_j.is_file() else {}
+                return {"rc": r.returncode, "status": doc.get("overall_status"), "canonical_sha256": doc.get("canonical_sha256"), "elapsed_sec": round(time.monotonic() - ht0, 3)}
+
+        def _run_docker_dso() -> dict[str, Any]:
+            dt0 = time.monotonic()
+            # Stream read-only Base repo + pack into container, invoke Base dso_verify.py inside offline Linux 2-CPU
+            with tempfile.TemporaryDirectory(prefix="hhai-dsod-") as dtd:
+                base_tar = Path(dtd) / "base.tar"
+                _run_git_bounded(repo_p, ["archive", "--format=tar", "-o", str(base_tar), "HEAD"])
+                out_j = Path(dtd) / "docker_dso.json"
+                cname = f"hhai-dso-{os.getpid()}-{int(time.time() * 1000) % 100000}"
+                q_flags = " ".join(f"--qualname {q}" for q in (ns.qualnames or []))
+                sh_cmd = (
+                    "set -e; mkdir -p /tmp/base /tmp/wp; tar -xf /tmp/base.tar -C /tmp/base; "
+                    "cd /tmp/base; git init -q; git config user.name a; git config user.email a@b; git config core.autocrlf false; git add -A; git commit -qm b; "
+                    f"python3 /tmp/base/scripts/dso_verify.py --repo /tmp/base --pack /tmp/pack.zip --work-parent /tmp/wp --mutate-workers 2 {q_flags} --json-out /tmp/dso_out.json"
+                )
+                cr = bounded_process.run_bounded(
+                    ["docker", "create", "--network=none", "--cpus=2", "--cpuset-cpus=0,1", "-e", "PYTHON_CPU_COUNT=2", "--name", cname, str(dinfo["ref"]), "sh", "-c", sh_cmd],
+                    dtd, 60.0, merge_stderr=True,
+                )
+                if cr.launch_error is not None or cr.returncode != 0:
+                    raise PipelineError(EXIT_INTERNAL, "DOCKER_UNAVAILABLE", cr.stdout.decode("utf-8", errors="replace"))
+                try:
+                    bounded_process.run_bounded(["docker", "cp", str(base_tar), f"{cname}:/tmp/base.tar"], dtd, 60.0, merge_stderr=True)
+                    bounded_process.run_bounded(["docker", "cp", str(out_zip), f"{cname}:/tmp/pack.zip"], dtd, 60.0, merge_stderr=True)
+                    rr = bounded_process.run_bounded(["docker", "start", "-a", cname], dtd, dso_to, merge_stderr=True)
+                    if rr.launch_error is not None or rr.timed_out:
+                        raise PipelineError(EXIT_INTERNAL, "DOCKER_DSO_TIMEOUT", "docker dso_verify timed out")
+                    bounded_process.run_bounded(["docker", "cp", f"{cname}:/tmp/dso_out.json", str(out_j)], dtd, 30.0, merge_stderr=True)
+                    doc = json.loads(out_j.read_text(encoding="utf-8")) if out_j.is_file() else {}
+                    return {"rc": rr.returncode, "status": doc.get("overall_status"), "canonical_sha256": doc.get("canonical_sha256"), "elapsed_sec": round(time.monotonic() - dt0, 3)}
+                finally:
+                    bounded_process.run_bounded(["docker", "rm", "-f", cname], dtd, 30.0, merge_stderr=True)
+
+        if ns.parallel_dual:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f_h = pool.submit(_run_host_dso)
+                f_d = pool.submit(_run_docker_dso)
+                h_res, d_res = f_h.result(), f_d.result()
+        else:
+            h_res = _run_host_dso()
+            d_res = _run_docker_dso()
+
+        parity = (
+            h_res.get("rc") == 0
+            and d_res.get("rc") == 0
+            and h_res.get("status") == "VERIFIED"
+            and d_res.get("status") == "VERIFIED"
+            and bool(h_res.get("canonical_sha256"))
+            and h_res.get("canonical_sha256") == d_res.get("canonical_sha256")
+        )
+        checks.append({
+            "name": "dual_dso_verify",
+            "status": "PASS" if parity else "FAIL",
+            "reason_code": "OK" if parity else "DUAL_CANONICAL_MISMATCH_OR_FAIL",
+            "elapsed_sec": round(time.monotonic() - t0, 3),
+            "details": {"parallel_dual": bool(ns.parallel_dual), "parallel_dual_timings": {"host_sec": h_res["elapsed_sec"], "docker_sec": d_res["elapsed_sec"]}, "host": h_res, "docker": d_res},
+        })
+        if not parity:
+            return _build_envelope(subcommand="dso-pack", base_oid=base_oid, candidate_sha=None, overall_status="CHECK_FAIL", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+    return _build_envelope(subcommand="dso-pack", base_oid=base_oid, candidate_sha=None, overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+
+def _ci_parse_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    t0 = time.monotonic()
+    repo_p = Path(ns.repo).resolve()
+    ref = ns.ref or "HEAD"
+    nvmrc = _run_git_bounded(repo_p, ["show", f"{ref}:.nvmrc"]).decode("utf-8").strip()
+    lts = _run_git_bounded(repo_p, ["show", f"{ref}:.node-lts-version"]).decode("utf-8").strip()
+    base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ref}^" + "{commit}"]).decode("utf-8").strip()
+
+    ci_in, ci_ex = parse_ci_artifacts(
+        Path(ns.run_json).read_bytes(),
+        Path(ns.jobs_json).read_bytes(),
+        Path(ns.verify_log).read_bytes(),
+        Path(ns.gateway_log).read_bytes(),
+        expected_nodes=(nvmrc, lts),
+    )
+    if ns.out_ci_input:
+        out_ci = Path(ns.out_ci_input).resolve()
+        out_ci.parent.mkdir(parents=True, exist_ok=True)
+        out_ci.write_bytes((json.dumps(ci_in, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    if ns.out_extract:
+        out_ex = Path(ns.out_extract).resolve()
+        out_ex.parent.mkdir(parents=True, exist_ok=True)
+        out_ex.write_bytes((json.dumps(ci_ex, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+    checks = [{"name": "ci_parse", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t0, 3), "details": ci_ex}]
+    return _build_envelope(subcommand="ci-parse", base_oid=base_oid, candidate_sha=ci_in["head_sha"], overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+
+def _template_init_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    t0 = time.monotonic()
+    repo_p = Path(ns.repo).resolve()
+    out_dir = validate_external_dir(ns.out_dir, [repo_p], "--out-dir")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ns.base}^" + "{commit}"]).decode("utf-8").strip()
+    slug = ns.task_id.lower()
+    branch = f"batch/{slug}"
+
+    is_test_fix = ns.template == "test-fix"
+    focused = {"pytest_args": ["-q", "-rs", "scripts/tests/test_example.py"], "limit_sec": 600} if is_test_fix else None
+    plan_doc = {
+        "schema_version": 1,
+        "task_id": ns.task_id,
+        "kind": "production",
+        "base_oid": base_oid,
+        "branch": branch,
+        "commit_message": f"{ns.task_id}: {ns.summary}",
+        "one_liner": ns.summary,
+        "bundle_output": False,
+        "e24": bool(is_test_fix),
+        "runner_update": False,
+        "focused": focused,
+    }
+    defn_doc = {
+        "schema_version": 1,
+        "task_id": ns.task_id,
+        "kind": "production",
+        "template": ns.template,
+        "base_oid": base_oid,
+        "branch": branch,
+        "focused": focused,
+        "text_ops": [],
+    }
+    checklist_doc = {
+        "schema_version": 1,
+        "task_id": ns.task_id,
+        "template": ns.template,
+        "requires_spec_tables": bool(is_test_fix),
+        "requires_dso": bool(is_test_fix),
+        "requires_e27": bool(is_test_fix),
+    }
+    for fname, obj in (("plan.json", plan_doc), ("definition.json", defn_doc), ("author_checklist.json", checklist_doc)):
+        (out_dir / fname).write_bytes((json.dumps(obj, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+
+    checks = [{"name": "template_init", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"out_dir": str(out_dir), "template": ns.template}}]
+    return _build_envelope(subcommand="template-init", base_oid=base_oid, candidate_sha=None, overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(description="Unified Auditor Pipeline CLI (TD-144b)")
+    sub = ap.add_subparsers(dest="subcommand", required=True)
+
+    p_pl = sub.add_parser("preflight-lint", help="Run cheapest-first lint, MAX_PATH, AST guard & optional --fast")
+    p_pl.add_argument("--repo", default=".")
+    p_pl.add_argument("--base", default="HEAD")
+    p_pl.add_argument("--patch")
+    p_pl.add_argument("--plan")
+    p_pl.add_argument("--definition")
+    p_pl.add_argument("--prompt")
+    p_pl.add_argument("--files", nargs="*")
+    p_pl.add_argument("--tab-allowlist", nargs="*")
+    p_pl.add_argument("--temp-dir")
+    p_pl.add_argument("--max-rel-len", type=int, default=146)
+    p_pl.add_argument("--cache-dir")
+    p_pl.add_argument("--ast-guard-timeout", type=float, default=DEFAULT_AST_GUARD_TIMEOUT)
+    p_pl.add_argument("--fast-timeout", type=float, default=DEFAULT_PYTEST_TIMEOUT)
+    p_pl.add_argument("--json-out")
+
+    p_em = sub.add_parser("env-matrix", help="Run min-env, docker-linux, or output-form matrix")
+    p_em.add_argument("--repo", default=".")
+    p_em.add_argument("--base", default="HEAD")
+    p_em.add_argument("--patch")
+    p_em.add_argument("--mode", choices=["min-env", "docker-linux", "output-form"], required=True)
+    p_em.add_argument("--tests", nargs="+", required=True)
+    p_em.add_argument("--docker-image")
+    p_em.add_argument("--deps-volume")
+    p_em.add_argument("--prepare-deps-volume", action="store_true")
+    p_em.add_argument("--allow-not-run-platform", action="store_true")
+    p_em.add_argument("--require-linux", action="store_true")
+    p_em.add_argument("--temp-dir")
+    p_em.add_argument("--pytest-timeout", type=float, default=DEFAULT_PYTEST_TIMEOUT)
+    p_em.add_argument("--docker-timeout", type=float, default=DEFAULT_DOCKER_TIMEOUT)
+    p_em.add_argument("--json-out")
+
+    p_dp = sub.add_parser("dso-pack", help="Verify gates & package reproducible DSO-PACK (+ dual Step D)")
+    p_dp.add_argument("--repo", default=".")
+    p_dp.add_argument("--base", default="HEAD")
+    p_dp.add_argument("--task-id", required=True)
+    p_dp.add_argument("--stage-dir", required=True)
+    p_dp.add_argument("--out-zip", required=True)
+    p_dp.add_argument("--patch")
+    p_dp.add_argument("--changed-files", nargs="*")
+    p_dp.add_argument("--spec-review-ref")
+    p_dp.add_argument("--spec-file-sha256")
+    p_dp.add_argument("--closed-loop-exempt")
+    p_dp.add_argument("--test-files", nargs="*")
+    p_dp.add_argument("--fast-tests", nargs="*")
+    p_dp.add_argument("--base-matrix-json")
+    p_dp.add_argument("--cand-matrix-json")
+    p_dp.add_argument("--allow-not-run-platform", action="store_true")
+    p_dp.add_argument("--max-mutants", type=int, default=400)
+    p_dp.add_argument("--qualname", dest="qualnames", action="append", default=[])
+    p_dp.add_argument("--zip-entry-time", choices=["fixed", "taiwan"], default="fixed")
+    p_dp.add_argument("--run-dual-dso-verify", action="store_true")
+    p_dp.add_argument("--parallel-dual", action="store_true")
+    p_dp.add_argument("--docker-image")
+    p_dp.add_argument("--dso-verify-timeout", type=float, default=DEFAULT_DSO_VERIFY_TIMEOUT)
+    p_dp.add_argument("--json-out")
+
+    p_ci = sub.add_parser("ci-parse", help="Parse GitHub Actions REST JSON + raw logs")
+    p_ci.add_argument("--repo", default=".")
+    p_ci.add_argument("--ref", default="HEAD")
+    p_ci.add_argument("--run-json", required=True)
+    p_ci.add_argument("--jobs-json", required=True)
+    p_ci.add_argument("--verify-log", required=True)
+    p_ci.add_argument("--gateway-log", required=True)
+    p_ci.add_argument("--out-ci-input")
+    p_ci.add_argument("--out-extract")
+    p_ci.add_argument("--json-out")
+
+    p_ti = sub.add_parser("template-init", help="Scaffold test-fix or state-only batch files outside --repo")
+    p_ti.add_argument("--repo", default=".")
+    p_ti.add_argument("--base", default="HEAD")
+    p_ti.add_argument("--task-id", required=True)
+    p_ti.add_argument("--template", choices=["test-fix", "state-only"], required=True)
+    p_ti.add_argument("--summary", default="Batch summary")
+    p_ti.add_argument("--out-dir", required=True)
+    p_ti.add_argument("--json-out")
+
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    t0 = time.monotonic()
+    ap = build_parser()
+    try:
+        ns = ap.parse_args(argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else EXIT_INVALID_ARGS
+
+    handlers = {
+        "preflight-lint": _preflight_lint_exec,
+        "env-matrix": _env_matrix_exec,
+        "dso-pack": _dso_pack_exec,
+        "ci-parse": _ci_parse_exec,
+        "template-init": _template_init_exec,
+    }
+    try:
+        report = handlers[ns.subcommand](ns)
+    except PipelineError as exc:
+        report = _build_envelope(
+            subcommand=ns.subcommand,
+            base_oid=None,
+            candidate_sha=None,
+            overall_status=exc.reason_code,
+            exit_code=exc.exit_code,
+            elapsed_sec=time.monotonic() - t0,
+            checks=[{"name": ns.subcommand, "status": "FAIL" if exc.exit_code == EXIT_CHECK_FAIL else "ERROR", "reason_code": exc.reason_code, "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"detail": exc.detail}}],
+        )
+    except Exception as exc:
+        report = _build_envelope(
+            subcommand=ns.subcommand,
+            base_oid=None,
+            candidate_sha=None,
+            overall_status="INTERNAL_ERROR",
+            exit_code=EXIT_INTERNAL,
+            elapsed_sec=time.monotonic() - t0,
+            checks=[{"name": ns.subcommand, "status": "ERROR", "reason_code": type(exc).__name__, "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"detail": str(exc)}}],
+        )
+
+    if getattr(ns, "json_out", None):
+        out_p = Path(ns.json_out)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes((json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    print(f"AUD_PIPELINE sub={report['subcommand']} status={report['overall_status']} exit={report['exit_code']} sec={report['elapsed_sec']}")
+    return int(report["exit_code"])
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

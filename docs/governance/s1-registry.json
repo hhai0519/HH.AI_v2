@@ -1,7 +1,7 @@
 {
   "schema": 2,
-  "updated": "2026-11-29",
-  "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 26 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
+  "updated": "2026-12-01",
+  "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 27 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
       "A",
@@ -959,6 +959,44 @@
           "scripts/tests/test_diff_ast_mutate.py::test_td144a_parallel_workers_windows_isolation_and_order"
         ]
       }
+    },
+    {
+      "id": "S1C-027",
+      "title": "B117-TD144B-AUD-PIPELINE-R2-261130 W2 提交前第 4 關（g4）偶發 test_gate_durations.py 子 pytest 收集退出碼 2（與 TD-135 同類第二次；裸 assert 截斷錯誤原文，且 Windows 未指定 --rootdir／--confcutdir 導致 rootdir 退至 C:\\Users）",
+      "tasks": [
+        "B117-TD144B-AUD-PIPELINE-R2-261130"
+      ],
+      "status": "planned",
+      "class": "F",
+      "plannedIn": "B117-TD144B-AUD-PIPELINE-R3-261201",
+      "watch": [
+        "precommit:PRECOMMIT_NONZERO"
+      ],
+      "evidence": "W2 production PRECOMMIT g4（gate4.raw 第 520–559 行，2026-11-30 21:54:52–22:26:15 全程 ac 最低 91%）：3891 項測試僅 scripts/tests/test_gate_durations.py::test_records_every_test_and_keeps_the_exit_status 失敗（assert cp.returncode == 1 實得 2，子 pytest 尾段 Interrupted: 1 error during collection / 1 error in 5.84s，saferepr 截斷收集例外原文，S1_FULL_CAPTURE_STATUS=INCOMPLETE_UNTRACKED_FILES，0 commit／0 push）。使用者保全證據 ZIP FBF7567854BEA215F6FC1833879D35415152B199AB7DDA3914229975E9882813（243,138 B，43/43 OK），提示詞 82799bd026dc0d92437600328c6151b71bc5dfbeb29c6bdf21b1e3f8ab60bc6f；W2 已完成 s1_recover preserve（OID 79c54c492f2cabb3ff42977bcf42ef10404957c9／plan c98740b20de38e6300b5fb28995febcd58c3a2aca159763ec94d1ee3f263204f）與 restore 至 WORKSPACE_AT_BASE_READY。b3b3-2 R3（TD-135，TODO-LEDGER 第 193 行）曾於未改動 Base 樹發生同症 rc=2（0.82 秒）後重跑全過，本次為同類第二次；審查官隔離 Windows clone 實測 Wave 0 證實未隔離 rootdir 退至 C:\\Users（7.70s vs 隔離後 0.01s），Wave 1 4 執行緒平行跑 80/80 PASS（320 次子 pytest、850.152s），兩次原始收集例外維持 UNKNOWN。",
+      "by": "審查官 AUD-GEMINI-261128（2026-12-01 核實 W2 S1 證據包、第二意見 M-261201-0919-SO-1 與本機 Windows 隔離實測）",
+      "verified": {
+        "by": "審查官 AUD-GEMINI-261128",
+        "date": "2026-12-01",
+        "basis": "W2 S1 證據包 FBF7567854BEA215F6FC1833879D35415152B199AB7DDA3914229975E9882813（43/43 OK）、gate4.raw 第 520–559 行、s1_recover preserve 79c54c492f2cabb3ff42977bcf42ef10404957c9／restore WORKSPACE_AT_BASE_READY、TODO-LEDGER TD-135 第 193 行與隔離 Windows Wave 0／Wave 1 實測"
+      },
+      "confirmed": true,
+      "distinctFrom": [
+        "S1C-001",
+        "S1C-002",
+        "S1C-006",
+        "S1C-007",
+        "S1C-008",
+        "S1C-019",
+        "S1C-021"
+      ],
+      "distinctBy": "審查官 AUD-GEMINI-261128 2026-12-01（並參考第二意見 M-261201-0919-SO-1）：雖同帶 precommit:PRECOMMIT_NONZERO，但 S1C-001／S1C-008 為 Windows 進程樹 taskkill 逾時競態（class A）；S1C-002 為 write_text 產生 CRLF（class C）；S1C-006 為誤用無 pytest 之 Python 3.15（class C）；S1C-007 為第 4 關 1800s 總時限逾時（class B）；S1C-019 為 2026-10-26 舊 N1 R2 凍結工作區未明第 4 關失敗（已 accepted）；S1C-021 為 Node 測試 mtime 與 Date.now() 牆鐘競態（class A）；本次 S1C-027 為與 TD-135 同類之第二次 test_gate_durations.py 子 pytest 收集退出碼 2（原始例外因裸 assert 截斷為 UNKNOWN，並已實測 Windows 未隔離 rootdir 退至 C:\\Users），屬未明／非確定性收集失敗（class F）。",
+      "followUp": {
+        "plannedIn": "B117-TD144B-AUD-PIPELINE-R3-261201 與類別待辦 TD-135",
+        "note": "R3（USER 裁決 5A）維持 gate4_groups.py 等產品閘門零變更，落地共用子 pytest 隔離 helper（Path.resolve 展開 Windows 8.3 短路徑、cwd=tmp_path、--rootdir／--confcutdir、-p no:cacheprovider、--basetemp、PYTHONDONTWRITEBYTECODE=1、完整解碼 stdout／stderr 斷言訊息）、遷移 test_gate_durations.py 與 AST 遞減白名單防再發守衛；其餘既有子 pytest 測試檔遷移、gate4_groups.py 失敗組 JUnit 保留與 s1_full_capture.py 未追蹤檔納入歸入升級後之類別待辦 TD-135 後續實作"
+      },
+      "todoIds": [
+        "TD-135"
+      ]
     }
   ]
 }

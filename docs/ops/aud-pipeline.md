@@ -1,0 +1,67 @@
+# 審查官管線統一 CLI 規格與操作手冊（`scripts/aud_pipeline.py`）
+
+- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`）
+- 權威約束：對 `--repo` 嚴格唯讀；全部子行程一律透過 `scripts/bounded_process.py::run_bounded` 執行（禁止裸用 `subprocess.run`/`Popen`，亦絕不讀取或引用 `KILL_TREE_SIGNALLED`）。
+
+---
+
+## 一、五個子命令與核心契約
+
+### 1. `preflight-lint`
+- **最小成本優先（R2）**：依序先跑秒級唯讀與 AST 檢查，再進隔離複本狀態閘門：
+  1. `validate_temp_dir_max_path`：確認 `--temp-dir` 為純 ASCII，且三層巢狀路徑長度（依 pytest 9.1.1 `_pytest/tmpdir.py` `MAXVAL = 30` 取 `<max_node>=30`）滿足 `max(outer_len, inner_len) <= 240`（涵蓋 R3 `TEMP=12 -> outer=204 / inner=235 <= 240` 回歸；超限回 exit `2`）。
+  2. `lint_file_hygiene`：檢查 UTF-8 無 BOM、純 LF、無新增或 ESC C0 控制字元（以「含非 ESC C0 行內容多重集合」比對 Base 基準以容許受保護歷史既有非 ESC 原樣保留，對任何 ESC `\x1b` 及任何新增或搬移 C0 fail-closed 並回報新位置）、`TASKBOARD` 單行日期與 40/64-hex 格式，及副檔名限定 Tab 規則（`.md`/`.json`/`.yml`/`.yaml`/`.toml` 全禁 Tab；`.py` 縮排及非字串註解禁 Tab；`.tsv`/`Makefile`/`*.mk`/二進位檔與 `--tab-allowlist` 排除）。未指定 `--patch`／`--files` 時 `git status --porcelain=v1 --untracked-files=all -z` 展開未追蹤資料夾內檔案並正確略過 rename/copy 兩段原路徑。
+  3. **靜態 AST 守衛前置預檢**：透過 `bounded_process.run_bounded` 執行 `python -m pytest -q -p no:cacheprovider scripts/tests/test_gate_runner.py -k "deadline_guard or encoded"`（涵蓋 `test_gate_runner.py::_tree_signal_timeout_violations` 與 `_ENCODED_WRAPPERS` 規則，預設逾時 `30s`），攔截 `launcher_alias` / `launcher_alias_assign` 等違規，命中即 fail-closed 回 exit `1`（`AST_GUARD_VIOLATION`）。
+  4. **共用 `--fast` 狀態閘門（B-3／N-5）**：提供 `--patch`／`--plan`／`--definition`／`--prompt` 時，直接在隔離複本執行 `scripts/draft_precheck.py --fast`（`execute_fast`／`fast_validate_stage`），絕不另造重複檢查腳本。
+- 支援 `--cache-dir`（`TD-150` opt-in），快取鍵強制納入套用補丁後整棵樹 OID `tested_tree_oid`（`B-M3`）。
+
+### 2. `env-matrix`
+支援三種模式：
+- `--mode min-env`：
+  - Linux 嚴格 `env -i` 白名單：僅保留 `PATH`、`HOME`、`LANG=C.UTF-8`、`CI=true`、`GITHUB_ACTIONS=true`（絕不設定 `LC_ALL`、`PYTHONUTF8`、`PYTHONIOENCODING`、`PYTHONDONTWRITEBYTECODE`、`TEMP`、`TMP`、`TMPDIR`）。
+  - Windows 原生環境另記於獨立 `windows_analogue` 欄（移除 `TEMP`/`TMP`/`TMPDIR`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`HOMEDRIVE`/`HOMEPATH`），絕不冒充 Linux。
+  - **非靜默 `NOT_RUN_PLATFORM`（B-M2）**：非 Linux 無可用 Docker 時**預設回 exit `1`（`CHECK_FAIL`）**；僅當明確傳入 `--allow-not-run-platform` 且未傳 `--require-linux` 時回 exit `0`（`overall_status="NOT_RUN_PLATFORM"`）。D-SO 流程固定帶 `--require-linux`。
+- `--mode docker-linux`（**B-M1／N-2／Q1**）：
+  - `--docker-image` 強制經 `validate_docker_image_ref` 驗證，同時接受 registry digest 釘選（`<name>@sha256:<64-hex>`，靜態回報 `repo_digest` 且 `image_id=None`，實際執行時再以 `docker image inspect` 補齊 `image_id`）或離線本機精確 image ID（`sha256:<64-hex>`，`image_id=ref`），拒絕可變 tag（exit `2`）。報告記錄 `docker_image_digest`（`repo_digest` 與 `image_id`）。
+  - **嚴禁掛載 Windows 工作區**：主機先對乾淨/套補丁樹以 `git archive --format=tar` 串流送入 `--network=none` 容器（`--cpus=2 --cpuset-cpus=0,1 -e PYTHON_CPU_COUNT=2`），於容器內 `/tmp/work` 展開並以 `git init -q && git config core.autocrlf false && git add -A && git write-tree` 驗證容器 `tested_tree_oid` 與主機 `tested_tree_oid` **逐字一致**（證明零 CRLF 漂移）。
+  - 支援 `--prepare-deps-volume`＋`--deps-volume`＋`--uv-lock` 兩階段鎖定依賴機制並核對 `uv_lock_sha256`。
+- `--mode output-form`：
+  - 分別在 `CLEAN`、`CI=true`、`FORCE_COLOR=1`、`PY_COLORS=1` 下以獨立 `--basetemp` 執行測試。預設平行執行，若出現非逾時失敗則依序重跑並記錄雙結果（皆通過時回 exit `0`、`overall_status="PASS_WITH_PARALLEL_INTERFERENCE"` 且禁止寫入快取）。
+
+### 3. `dso-pack`
+- **`TD-153`（3）`SPEC_TABLES` 門檻（`check_spec_review_gate`）**：當變更檔案或補丁觸及 `scripts/` 且未帶 `--closed-loop-exempt <reason>` 時，強制要求 `--spec-review-ref`（`M-YYMMDD-HHMM-...`）與 `--spec-file-sha256`（64-hex），缺者回 exit `1`（`MISSING_SPEC_REVIEW_GATE`）。
+- **`TD-153`（1）突變前檢核**：執行 `check_test_order_fast_first` 確保快速單元測試位於慢速整合測試之前，並在需要時先以相同 `--max-mutants`／`--qualname` 執行 Base `diff_ast_mutate.py --list`，寫入 `mutant_list_count`。
+- **`TD-127` 雙環境矩陣核對**：檢查 `--base-matrix-json` 與 `--cand-matrix-json`；若任一為 `NOT_RUN_PLATFORM` 且允許免除時，強制於 `EVIDENCE_MANIFEST.json` 寫入 `linux_evidence="PENDING_SO"`；若未帶 `--allow-not-run-platform` 則回 exit `1`。
+- **可重現 ZIP（`build_reproducible_pack`）**：POSIX 字典序、`0o644` 權限、預設固定時間戳 `(1980, 1, 1, 0, 0, 0)`（`--zip-entry-time taiwan` 可切換為台灣時間戳以相容 `files_ready_v6.py` 之 Downloads 檢查），產出 `EVIDENCE_MANIFEST.json` 與 `SHA256SUMS.txt`；對 `..`/反斜線/冒號/symlink/Windows 保留字 fail-closed 回 exit `2`。
+- **`TD-153`（2）＋`A1` 雙環境 Step D**：當 `--run-dual-dso-verify` 啟用時，針對產出 ZIP 在本機環境與離線 Docker Linux 2-CPU 各自執行 Base `scripts/dso_verify.py`，預設循序執行（`--parallel-dual` 為 opt-in），驗證兩者皆 `VERIFIED`、`SURVIVED == 0` 且 `canonical_sha256` 與 `content_canonical_sha256` 完全一致。
+
+### 4. `ci-parse`（`B-5`）
+- 嚴格僅接收 GitHub Actions REST API 原始 JSON（`--run-json`、`--jobs-json`）與雙 job 原始日誌（`--verify-log`、`--gateway-log`），零引用 repo 外任何腳本。
+- 從 `--repo`（或 `--ref`）動態讀取 `.nvmrc` 與 `.node-lts-version`，驗證 `status=completed`、`conclusion=success`、雙 Node 版本、`ALL 5 GATES PASSED` × 2、`gateway-windows` `passed >= 1`（兩次）及零 `FAILED`/`ERROR`，輸出 `ci_input.json`（完全相容 `scripts/audit_packet.py --ci`）與 `ci_extract.json`。
+
+### 5. `template-init`（`TD-092`）
+- 支援 `--template test-fix` 與 `--template state-only` 產生 `definition.json`、`plan.json`、`author_checklist.json`。
+- `--out-dir` 經 `validate_external_dir`（`os.path.realpath(..., strict=False)`＋Windows `.casefold()`＋reparse point/junction 檢查）驗證嚴格位於 `--repo` 之外（違規回 exit `2`）。
+
+---
+
+## 二、統一 4 態退出碼與 JSON Schema v1
+
+| 退出碼 | 名稱 | 說明 |
+|---|---|---|
+| `0` | `PASS` | 全部通過（含 `PASS_WITH_PARALLEL_INTERFERENCE`，及明確 `--allow-not-run-platform` 時之 `NOT_RUN_PLATFORM`） |
+| `1` | `CHECK_FAIL` | Lint、`AST_GUARD_VIOLATION`、`MISSING_SPEC_REVIEW_GATE`、`TEST_ORDER_VIOLATION`、`NOT_RUN_PLATFORM`（預設）、測試失敗、Step D 不通過、`ci-parse` 失敗 |
+| `2` | `INVALID_ARGS_OR_UNSAFE_INPUT` | 參數錯誤、逾時 `<= 0`、`--temp-dir` 非 ASCII 或 `MAX_PATH > 240`、`--cache-dir`/`--out-dir` 落於受禁路徑、無效 Docker 參考、不安全 ZIP 項目 |
+| `3` | `INTERNAL_ERROR_OR_TIMEOUT` | 子行程啟動失敗（`launch_error`）、逾時（`timed_out`）、Docker daemon 不可用或未預期內部錯誤 |
+
+JSON 報告強制包含 15 項頂層欄位（無值填 `null`）：
+`schema_version`、`tool` (`"aud_pipeline.py"`)、`tool_version` (`"1.0.0"`)、`tool_sha256`、`subcommand`、`base_oid`、`candidate_sha`、`platform`、`python_version`、`overall_status`、`exit_code`、`elapsed_sec`、`failures_count`、`cache`、`checks`。
+
+---
+
+## 三、`TD-150` 階段快取（Unified Cache Contract v1）與 `B3` 運作守則
+
+- 複用 `scripts/draft_precheck.py` 之信封格式：`schema_version=1`、`cache_kind="aud_pipeline:<subcommand>"`、`cache_key`、`source_payload_sha256`、`created_at_utc`、`payload`（`mkstemp`＋`fsync`＋`os.replace` 原子寫入）。
+- **候選端強制綁定 `tested_tree_oid`（B-M3／B-M5）**：以 `git apply --index`（確保修改與新增檔案皆入 index）＋`git write-tree` 取得全樹 `tested_tree_oid` 並納入 `cache_key`，消除任何跨檔 import 假綠。
+- **禁快取規則**：`--cache-dir` 預設關閉且不得位於 `--repo`／`--workdir`／`W2`／`PACK` 內；`dso-pack`、`template-init`、任一 `exit_code != 0`、`NOT_RUN_PLATFORM` 或 `PASS_WITH_PARALLEL_INTERFERENCE` 一律禁寫快取。
+- **`B3` 執行紀律**：長時驗證命令（如 `pytest`、雙環境 `dso_verify.py`）一律於審查官主對話直接透過背景任務＋完成通知執行，不使用 Swarm helper 輪詢，嚴守審查官與執行端資源隔離規範。

@@ -1,6 +1,6 @@
 # TD-134／TD-144a：差異範圍確定性 AST 突變工具（`scripts/diff_ast_mutate.py`）
 
-> 本文件定義 `scripts/diff_ast_mutate.py`（`TOOL_VERSION=1.2.0`、`SCHEMA_VERSION=1`）之操作契約、14 項確定性 AST 突變運算子、無偏移突變 ID、豁免檔 `--accept`、測試映射 `--test-map`、平行執行 `--workers`、等時限單執行緒重試（M2）、內容定址快取 `--cache-dir`（M3）、開發用 `--only-survived-from` 與退出碼及 JSON Schema v1。工具僅依賴 Python 3.14 標準函式庫與同目錄 `bounded_process.py`（`run_bounded`），不引入任何外部套件，嚴格唯讀對待呼叫端倉庫。
+> 本文件定義 `scripts/diff_ast_mutate.py`（`TOOL_VERSION=1.3.0`、`SCHEMA_VERSION=1`）之操作契約、14 項確定性 AST 突變運算子、無偏移突變 ID、豁免檔 `--accept`、測試映射 `--test-map`、平行執行 `--workers`、等時限單執行緒重試（M2）、內容定址快取 `--cache-dir`（M3）、`--checkpoint-dir` 逐筆中斷續跑（A3/N-3）、`-U0` 實際變更行／純刪除錨點與 Myers 交叉驗證（A2/B-M4/N-1）、開發用 `--only-survived-from` 與退出碼及 JSON Schema v1。工具僅依賴 Python 3.14 標準函式庫與同目錄 `bounded_process.py`（`run_bounded`），不引入任何外部套件，嚴格唯讀對待呼叫端倉庫。
 
 ---
 
@@ -28,7 +28,7 @@ python scripts/diff_ast_mutate.py --repo <repo> --base <base_oid> --only-survive
 ### `--workers` 平行突變與同電腦共處規則（S2）
 
 - `--workers <1..8|auto>`（預設 `"1"`）：`"auto"` 解析為 `min(4, max(1, (os.cpu_count() or 2) // 2))`；非 `"auto"` 且超出 `1..8` 或為空即回傳退出碼 `2`（`INVALID_ARGS`）。
-- 平行池於先在乾淨 `work_w0` 通過基線後建立 `W = min(workers, len(selected_mutants))` 份各自獨立隔離複本 `work_w{0..W-1}` 與暫存目錄 `tmp_w{0..W-1}`；每個子行程強制設定 `TEMP=TMP=tmp_w{slot}`、`PYTHONDONTWRITEBYTECODE=1`，並於 pytest 命令未自帶 `--basetemp` 時自動插入 `--basetemp <tmp_w{slot}/bt>`。
+- 循序與平行雙路徑一致性（`R3 §5`）：循序路徑建置獨立隔離目錄 `hhai-mutate-*` 與獨立暫存目錄 `hhai-mutate-tmp-*`（並預建 `bt` 子目錄），與平行池 `work_w{0..W-1}`／`tmp_w{0..W-1}` 均採統一外層 `try...finally` 清理保護；每個子行程在循序與平行雙路徑皆統一設定 `TEMP=TMP=TMPDIR=<slot_tmp>`、`PYTHONDONTWRITEBYTECODE=1`，並於 pytest 命令未自帶 `--basetemp` 時一律自動插入 `--basetemp <slot_tmp/bt>`。
 - 回報結果嚴格依原決定性收集順序 `0..N-1` 組裝，`unnecessary_accepted` 嚴格排序，故 `workers=1` 與 `workers=N` 之突變清單順序與 `dso_verify` `canonical_sha256` 完全一致。
 - **防 Canonical 漂移之等時限單執行緒重試（M2）**：平行池結束、所有並行工作靜止後，對平行階段回報 `timed_out == True` 之突變於單執行緒 `work_w0` 重驗，並**嚴格維持相同的 `per_mutant_timeout`（絕不放寬倍率）**，避免高負載假超時同時保證與 `--workers 1` 逾時邊界語意完全等價；仍逾時者維持 `CAUGHT_TIMEOUT`（重測項目記 `retried_single_threaded: true`）。
 - **同電腦資源守衛（S2）**：於本機（例如同主機執行 W2）當 Executor `scripts/batch_runner.py` 正在執行中（可於 Dashboard 狀態確認），審查官**嚴禁使用 `--workers > 1`**，避免與第 4 關搶奪 CPU 導致誤逾時。
@@ -44,6 +44,20 @@ python scripts/diff_ast_mutate.py --repo <repo> --base <base_oid> --only-survive
 - `--cache-dir <dir>` 預設關閉；啟用時 `<dir>` **必須位於 `--repo` 與 `--work-parent`／W2／D-SO PACK 目錄之外**（若位於 `--repo` 內或為檔案，立即以 exit `2` `INVALID_ARGS` 中止），且快取目錄內容**嚴禁**納入任何 D-SO PACK。
 - 快取鍵 `cache_key` 為確定性 JSON 之 SHA-256，強制納入：`schema_version`、`scope_kind`、解析後 `base_oid`、範圍內全部作者檔 LF SHA-256、全部關聯測試檔／`conftest.py`／diff 其他 `.py` 檔 LF SHA-256（含 `--patch` 套用後內容）、`sorted(qualnames)`、`--test-map` 與 `--accept` LF SHA-256、正規化 `test_cmd` 模板、`max_mutants`、`per_mutant_timeout`、`include_glob`/`exclude_glob`、`diff_ast_mutate.py` 自身 LF SHA-256、選用 `--caller-tool-sha256`、`python_version`、`sys_platform`、**（M3(a)）依賴指紋（`uv.lock`/`requirements.txt`/`pyproject.toml` SHA-256 及 `importlib.metadata` 全部已安裝套件名稱與版本 SHA-256，涵蓋 `pytest` 與外掛）**，以及 **（M3(b)）編碼與環境設定（`PYTHONUTF8`、`PYTHONIOENCODING`、`PYTHONHASHSEED`、`PYTEST_ADDOPTS`、`locale.getpreferredencoding(False)`、`sys.getfilesystemencoding()`）**。
 - 僅於 `full_run=true`、`exit_code in (0, 1)` 且非 `--list` 時以暫存檔＋`os.replace` 原子寫入 `<cache_dir>/<cache_key>.json`（含 `source_report_sha256`）；命中時須通過鍵值與 `source_report_sha256` 雙重驗證，任一異常視為 miss 並覆寫。
+
+### `--checkpoint-dir` 斷點續跑契約（TD-144b A3／N-3）
+
+- `--checkpoint-dir <dir>` 預設關閉；啟用時同樣**必須位於 `--repo` 與 `--work-parent` 目錄之外**，不得為現存一般檔案，且**嚴禁**納入任何 D-SO PACK。
+- 檢查點檔案命名為 `<dir>/<checkpoint_key>.jsonl`（逐變異體執行結果 append-only JSONL）與互斥鎖檔 `<dir>/<checkpoint_key>.lock`。
+- `checkpoint_key` 由 `base_oid`、變更/測試/helper 檔案 SHA-256、`sorted(qualnames)`、`--test-map` 與 `--accept` SHA-256、正規化 `test_cmd`、`max_mutants`、`per_mutant_timeout`、依賴指紋、編碼環境及 **`diff_ast_mutate.py` 自身 LF SHA-256（`tool_sha256`）** 決定；任一項目或規範版本不符即自動作廢並重新起跑，絕不沿用陳舊檢查點。
+- **排他鎖（N-3／NB-3）**：以 `os.open(..., os.O_CREAT | os.O_EXCL | os.O_WRONLY)` 寫入 `{pid, host, started_at}`；發現既有鎖時，跨主機鎖一律 fail-closed 並回報鎖檔路徑與手動清除條件；同主機若 `pid` 確定已死且超過 stale timeout，先以 `os.rename` 改名為唯一墓碑檔名並比對讀回內容一致後再重建 `O_EXCL` 鎖，避免多回收者競態；若仍為活躍程序持有或失去競態，立即 fail-closed（exit `2` `INVALID_ARGS`）。
+- 續跑前**必重新執行基準測試（baseline test）**，確認工作目錄與測試環境仍為 PASS 後，才依 `mutant_id` 跳過已完成（`CAUGHT`/`SURVIVED`）且格式有效之紀錄（尾端殘缺 JSONL 行自動截斷忽略）；最終產出之 JSON 報告與 `canonical_sha256` 必須與未中斷單次全量執行**位元級等價**。
+
+### `-U0` 實際變更行解析與純刪除錨點（TD-144b A2／B-M4／N-1／NB-4）
+
+- `--patch` / `--base` / `--commit` 範圍解析一律以 **`git diff -U0 --no-ext-diff --no-color --no-renames`** 擷取實際異動行，不再把 `-U3` 上下文各 3 行視為突變目標，避免修改大型檔案 1 行時連帶產生相鄰函式變異體。
+- **純刪除錨點（B-M4）**與**Hunk 剩餘行防護（NB-4）**：對 `new_count == 0` 之純刪除區塊（如刪除 `if x: return` 防護），以實際刪除位置之相鄰上下文行 `[max(1, cur_new - 1), min(nlines, cur_new)]` 作為對稱錨點，確保 `-U3` 與 `-U0` 產出完全一致的 `mutant_id`；同時依 hunk 標頭之 `old_count`/`new_count` 追蹤剩餘行數，剩餘行數大於 `0` 時，`+++ `／`--- ` 開頭行一律視為 hunk 內容，防止多行字串內容誤判為新檔頭。
+- **雙演算法交叉驗證（N-1）**：對 `--base`／`--commit` 同步執行 `--diff-algorithm=myers` 交叉驗證，在報告記錄 `scope_crosscheck`（`match`／`mismatch`）；若兩者有差異，自動取保守聯集並將詳細行號寫入報告。
 
 ### `--qualname` 精準子集過濾（`TD-136a`）與大型新模組處置程序（R1 D-SO N1）
 
@@ -151,11 +165,11 @@ python scripts/diff_ast_mutate.py --repo <repo> --base <base_oid> --only-survive
 | `1` | 有未豁免之 `SURVIVED` 突變 | `MUTANTS_SURVIVED` |
 | `2` | Fail-Closed 錯誤 | `BASELINE_FAILED`、`MUTANT_CAP_EXCEEDED`、`ACCEPT_FILE_INVALID`、`ACCEPT_STALE_ENTRIES`、`TEST_MAP_INVALID`、`TEST_MAP_UNMAPPED`、`QUALNAME_UNMATCHED`、`SURVIVED_SOURCE_INVALID`、`TOTAL_TIMEOUT_EXCEEDED`、`MUTANT_SYNTAX_INVALID`、`RESTORE_FAILED`、`INVALID_ARGS`、`GIT_ERROR`、`PATCH_ERROR`、`TEST_LAUNCH_ERROR`、`TARGET_PARSE_ERROR` |
 
-### 退出碼 2（Fail-Closed）判定優先序（`diff_ast_mutate.py 1.2.0`）
+### 退出碼 2（Fail-Closed）判定優先序（`diff_ast_mutate.py 1.3.0`）
 
 當執行期間同時滿足多個錯誤條件時，`execute_mutation_run` 依下列嚴格決定性順序回報最優先之 `reason`（由 `scripts/tests/test_diff_ast_mutate.py::test_n1_exit2_precedence_order` 表格驅動測試機械鎖定）：
 
-`INVALID_ARGS`（`--qualname` 空白或非字串／`--workers`／`--caller-tool-sha256`／互斥參數／`--cache-dir` 位置）→ `ACCEPT_FILE_INVALID` → `TEST_MAP_INVALID` → `INVALID_ARGS`（缺 `--test-cmd`）→ `GIT_ERROR`／`PATCH_ERROR` → `TARGET_PARSE_ERROR` → `QUALNAME_UNMATCHED` → `ACCEPT_STALE_ENTRIES` → `TEST_MAP_UNMAPPED` → `MUTANT_CAP_EXCEEDED` → `MUTANT_SYNTAX_INVALID` → `SURVIVED_SOURCE_INVALID` → `BASELINE_FAILED` → 逐突變：`TOTAL_TIMEOUT_EXCEEDED` →（執行）→ `RESTORE_FAILED` → `TEST_LAUNCH_ERROR`。
+`INVALID_ARGS`（`--qualname` 空白或非字串／`--workers`／`--caller-tool-sha256`／互斥參數／`--cache-dir` 或 `--checkpoint-dir` 位置／鎖衝突）→ `ACCEPT_FILE_INVALID` → `TEST_MAP_INVALID` → `INVALID_ARGS`（缺 `--test-cmd`）→ `GIT_ERROR`／`PATCH_ERROR` → `TARGET_PARSE_ERROR` → `QUALNAME_UNMATCHED` → `ACCEPT_STALE_ENTRIES` → `TEST_MAP_UNMAPPED` → `MUTANT_CAP_EXCEEDED` → `MUTANT_SYNTAX_INVALID` → `SURVIVED_SOURCE_INVALID` → `BASELINE_FAILED` → 逐突變：`TOTAL_TIMEOUT_EXCEEDED` →（執行）→ `RESTORE_FAILED` → `TEST_LAUNCH_ERROR`。
 
 `--json-out` 產出之穩定 JSON Schema v1（`schema_version: 1`）：
 
@@ -163,7 +177,7 @@ python scripts/diff_ast_mutate.py --repo <repo> --base <base_oid> --only-survive
 {
   "schema_version": 1,
   "tool": "diff_ast_mutate.py",
-  "tool_version": "1.2.0",
+  "tool_version": "1.3.0",
   "tool_sha256": "<64-hex>",
   "mode": "list | run",
   "full_run": true,
