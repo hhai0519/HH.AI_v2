@@ -18,16 +18,21 @@ import json
 import os
 import re
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from types import SimpleNamespace
 
 import pytest
 
-REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
-sys.path.insert(0, os.path.join(REPO_ROOT, 'scripts'))
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+REPO_ROOT = os.path.abspath(os.path.join(TESTS_DIR, '..', '..'))
+for _p in (TESTS_DIR, os.path.join(REPO_ROOT, 'scripts')):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import gate4_groups as g  # noqa: E402
 import verify_all  # noqa: E402
+from test_child_pytest_helper import normalize_path  # noqa: E402
 
 FILES = ['scripts/tests/test_%s.py' % n for n in ('a', 'b', 'c', 'd', 'e', 'f', 'g', 'h')]
 SEQ = ('scripts/tests/test_a.py',)
@@ -391,13 +396,26 @@ def make_suite(tmp_path, bad=False):
     return suite
 
 
+def _isolated_grouped_env(iso_tmp_dir, base_env=None):
+    drop = frozenset({'PYTEST_ADDOPTS', 'FORCE_COLOR', 'PY_COLORS', 'CLICOLOR', 'CLICOLOR_FORCE', 'TEMP', 'TMP', 'TMPDIR'})
+    src = os.environ if base_env is None else base_env
+    env = {k: v for k, v in src.items() if k.upper() not in drop}
+    iso_s = str(normalize_path(iso_tmp_dir))
+    env['TEMP'] = iso_s
+    env['TMP'] = iso_s
+    env['TMPDIR'] = iso_s
+    return env
+
+
 def real_run(tmp_path, suite, **kw):
     lines = []
-    cmd = [sys.executable, '-m', 'pytest', str(suite), '-q']
-    env = dict(os.environ)
-    env.pop('PYTEST_ADDOPTS', None)
-    rc = g.run_grouped(cmd, env, str(tmp_path), cpu_count=4, out=lines.append, tmp_parent=str(tmp_path),
-                       timings_path=str(tmp_path / 'none.json'), sequential=(), heartbeat_sec=0, **kw)
+    tmp_resolved = normalize_path(tmp_path)
+    suite_resolved = normalize_path(suite)
+    cmd = [sys.executable, '-m', 'pytest', str(suite_resolved), '-q']
+    with tempfile.TemporaryDirectory() as iso_tmp:
+        env = _isolated_grouped_env(iso_tmp)
+        rc = g.run_grouped(cmd, env, str(tmp_resolved), cpu_count=4, out=lines.append, tmp_parent=str(tmp_resolved),
+                           timings_path=str(tmp_resolved / 'none.json'), sequential=(), heartbeat_sec=0, **kw)
     return rc, '\n'.join(lines)
 
 
@@ -623,13 +641,14 @@ def test_record_write_failure_prints_one_fixed_line_and_keeps_the_result(tmp_pat
 
 
 def test_record_real_processes_end_to_end(tmp_path):
-    suite = make_suite(tmp_path)
+    tmp_resolved = normalize_path(tmp_path)
+    suite = normalize_path(make_suite(tmp_resolved))
     lines = []
-    env = dict(os.environ, **raw_env(tmp_path))
-    env.pop('PYTEST_ADDOPTS', None)
-    rc = g.run_grouped([sys.executable, '-m', 'pytest', str(suite), '-q'], env, str(tmp_path), cpu_count=4, out=lines.append,
-                       tmp_parent=str(tmp_path), timings_path=str(tmp_path / 'none.json'), sequential=(), heartbeat_sec=0)
-    rec = read_record(tmp_path)
+    with tempfile.TemporaryDirectory() as iso_tmp:
+        env = _isolated_grouped_env(iso_tmp, dict(os.environ, **raw_env(tmp_resolved)))
+        rc = g.run_grouped([sys.executable, '-m', 'pytest', str(suite), '-q'], env, str(tmp_resolved), cpu_count=4, out=lines.append,
+                           tmp_parent=str(tmp_resolved), timings_path=str(tmp_resolved / 'none.json'), sequential=(), heartbeat_sec=0)
+    rec = read_record(tmp_resolved)
     assert rc == 0 and (rec['collected'], rec['counted'], rec['passed'], rec['skipped']) == (8, 8, 4, 4)
     assert len(rec['groups']) == 2 and not list(tmp_path.glob('*.tmp'))
 

@@ -1,5 +1,5 @@
 {
-  "base_head": "d97ef8b",
+  "base_head": "c479dab",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 450,
-      "sha256": "2374abcf42057a26964204dadc09489855c76600e67cc93058abc04b8f2b7744"
+      "lines": 451,
+      "sha256": "ce2f67338aed190e8adaa9f781c5e4c5f8b21a2778198fc2eb76bd4a74e306c8"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 420,
-      "sha256": "252e0b5e90726aa6b2cf56c0a53179d6c72afc2f8b0f78de76416a8250f462e9"
+      "lines": 421,
+      "sha256": "596ba7a834d0808f65ffeb2434466c186a51e149b248f90a37785ea7c0239242"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "43192c766208e334563e8de935532f9e8e6d13bc7317730e4f2f04e812aa5d71"
+      "sha256": "1813a20e0a78ae4d77775d78fefabf9467d7d13e64d256b6da596f8929948103"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 220,
-      "sha256": "ff31ba4f7083412a3cfac546d868a014f5a6af419012208928b2554cf3ddb1be"
+      "lines": 221,
+      "sha256": "7add7af7a4b520e476971f8ffc65a04feca7bfecca376145cd3d24bb2ccd4307"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6511,
-      "sha256": "38599cd2ecdc5dbc7e9a1248d63a19e80990731a1f0f4777a3451a1436268fdd"
+      "lines": 6512,
+      "sha256": "04b8931ff11b7cd9553cf35a6baa92c1bf0766582c320d96320ed72b0e1fd826"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1850,8 +1850,8 @@
         "# --- second-opinion B01 (B123A R1): winemu must check the repository the tests actually run in --------------",
         "# --- G5-b2: a prompt that offers the single run command is rehearsed with that command ---------------"
       ],
-      "lines": 1509,
-      "sha256": "c9f80fffc73c188e159d9812da36c8bdee781bb0b92fe89eea1c7a7a5d448b3f"
+      "lines": 1518,
+      "sha256": "f82d7c938d615a4b50b7705f7dd9bd2ebe8eca079dee04571f04403f397d9bac"
     },
     "scripts/tests/test_bounded_process.py": {
       "fences": 0,
@@ -2047,11 +2047,13 @@
       "fences": 0,
       "headings": [
         "# -*- coding: utf-8 -*-",
-        "# Shrinking no-regression allowlist for legacy direct `subprocess` / `run_bounded` `-m pytest` callers (TD-135).",
-        "# Shrinking no-regression allowlist of legacy bare `assert *.returncode` counts per test file (TD-135)."
+        "# Shrinking no-regression allowlist for legacy direct `subprocess` / `run_bounded` `-m pytest` callers (TD-135 R1: 0).",
+        "# Shrinking no-regression allowlist of legacy bare `assert *.returncode` counts per test file (TD-135 -> TD-161).",
+        "# ---- Fast unit tests (MUST precede integration tests per TD-153 (1)) ------------------------------------------------",
+        "# ---- Integration / negative control tests ---------------------------------------------------------------------------"
       ],
-      "lines": 358,
-      "sha256": "08c0c8ae62bd52f8d351b1eaca2fc9346315b7dde2f2cc7d07f0fea7c998d516"
+      "lines": 807,
+      "sha256": "ce50e55bfe66e7762bdcba387f8289f726908774d1771c75f20cea14ba38eb42"
     },
     "scripts/tests/test_delivery_pack.py": {
       "fences": 0,
@@ -2169,8 +2171,8 @@
         "#        failure prints one fixed line and never changes the gate result           test_record_*",
         "#   C12e verify_all hands its start time to the grouped run                         test_verify_all_passes_*"
       ],
-      "lines": 692,
-      "sha256": "e99306e412b81a59c0368fdca995f6606161a16eeaa348988f1564b416925bd1"
+      "lines": 711,
+      "sha256": "84fe4723e757c049ed670736d108a0b8b9f9c9e86f93af72b34d6433b728cc10"
     },
     "scripts/tests/test_gate_durations.py": {
       "fences": 0,
@@ -2186,8 +2188,8 @@
         "# -*- coding: utf-8 -*-",
         "# Variables that change how pytest prints; every test starts without them and adds exactly the form under test."
       ],
-      "lines": 166,
-      "sha256": "aef7cd10b0dd2e9f85b808f9fa7317aa068b848320adfa4884b7c2a6dab1cab0"
+      "lines": 176,
+      "sha256": "502113e236def6c6639b8d63fe9a5d44cd13346c04ee4f9d119eef36b58a8945"
     },
     "scripts/tests/test_gate_report.py": {
       "fences": 0,
@@ -2201,8 +2203,8 @@
         "# ---- R10 ----------------------------------------------------------------------------------------------------------",
         "# ---- R11: B1 / N1 of the alpha 1 second opinion (every FAILED/ERROR row counted, reduced names, progress kept) ----------"
       ],
-      "lines": 624,
-      "sha256": "566f249f3aeb0c0ae82f0516eef748f90022e0f3d1ee864a03e77906a66c85ce"
+      "lines": 635,
+      "sha256": "f7e16e64de403cd08fdcf20fff78274f248456d6be3c89e5004ddbbc0b99d0bd"
     },
     "scripts/tests/test_gate_report_windows_form.py": {
       "fences": 0,
@@ -2769,7 +2771,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-01T18:20:51Z",
+  "generated_at": "2026-12-02T05:05:05Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

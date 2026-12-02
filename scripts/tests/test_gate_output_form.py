@@ -12,15 +12,19 @@ environment).
 """
 import os
 import sys
+import tempfile
 from types import SimpleNamespace
 
 import pytest
 
-SCRIPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
-if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS_DIR = os.path.abspath(os.path.join(TESTS_DIR, '..'))
+for _p in (TESTS_DIR, SCRIPTS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import gate4_groups  # noqa: E402
+from test_child_pytest_helper import normalize_path  # noqa: E402
 import gate_durations  # noqa: E402
 import gate_report as gr  # noqa: E402
 import verify_all  # noqa: E402
@@ -75,16 +79,22 @@ def clean_env(extra=None):
 
 
 def run_grouped_sample(tmp_path, extra_env, extra_args):
-    tests = tmp_path / 'tests'
+    tmp_resolved = normalize_path(tmp_path)
+    tests = tmp_resolved / 'tests'
     tests.mkdir()
     (tests / 'test_e2e_fail.py').write_text(E2E_FAIL, encoding='utf-8', newline='\n')
     (tests / 'test_e2e_ok.py').write_text('def test_ok():\n    assert True\n', encoding='utf-8', newline='\n')
-    env = clean_env(extra_env)
-    env[gate4_groups.LOCAL_GATE_ENV] = str(tmp_path / 'T-local-gates.txt.precommit-run1-gate4.raw')
-    lines = []
-    rc = gate4_groups.run_grouped([sys.executable, '-m', 'pytest', str(tests), '-q'] + extra_args, env, str(tmp_path),
-                                  cpu_count=8, timings_path=str(tmp_path / 'none.json'), sequential=(), out=lines.append,
-                                  tmp_parent=str(tmp_path))
+    with tempfile.TemporaryDirectory() as iso_tmp:
+        iso_s = str(normalize_path(iso_tmp))
+        env = {k: v for k, v in clean_env(extra_env).items() if k.upper() not in ('TEMP', 'TMP', 'TMPDIR')}
+        env['TEMP'] = iso_s
+        env['TMP'] = iso_s
+        env['TMPDIR'] = iso_s
+        env[gate4_groups.LOCAL_GATE_ENV] = str(tmp_resolved / 'T-local-gates.txt.precommit-run1-gate4.raw')
+        lines = []
+        rc = gate4_groups.run_grouped([sys.executable, '-m', 'pytest', str(tests), '-q'] + extra_args, env, str(tmp_resolved),
+                                      cpu_count=8, timings_path=str(tmp_resolved / 'none.json'), sequential=(), out=lines.append,
+                                      tmp_parent=str(tmp_resolved))
     return rc, lines
 
 

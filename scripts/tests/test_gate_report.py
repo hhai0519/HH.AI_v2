@@ -29,20 +29,27 @@ Commitment -> test table (E27 (a); counterexamples in the last column of each ro
 """
 import json
 import os
-import subprocess
 import sys
 import time
 from pathlib import Path
 
 import pytest
 
-SCRIPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), '..'))
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS_DIR = os.path.abspath(os.path.join(TESTS_DIR, '..'))
 REPO_ROOT = os.path.dirname(SCRIPTS_DIR)
-if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)
+for _p in (TESTS_DIR, SCRIPTS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import gate4_groups  # noqa: E402
 import gate_durations  # noqa: E402
+from test_child_pytest_helper import (  # noqa: E402
+    assert_child_returncode,
+    normalize_path,
+    popen_child_pytest,
+    run_child_pytest,
+)
 import gate_report as gr  # noqa: E402
 import gate_runner  # noqa: E402
 
@@ -355,17 +362,17 @@ def _plugin_env(prefix):
 
 
 def test_plugin_progress_survives_a_killed_run_and_names_the_running_test(tmp_path):
-    tests = tmp_path / 'sample'
+    tmp_resolved = normalize_path(tmp_path)
+    tests = tmp_resolved / 'sample'
     tests.mkdir()
     (tests / 'test_sample.py').write_text(HANG_SAMPLE, encoding='utf-8', newline='\n')
-    prefix = str(tmp_path / 'gate.raw')
-    proc = subprocess.Popen(gate_runner.resolve_command([gate_runner.PY, '-m', 'pytest', str(tests), '-q', '-p', 'no:cacheprovider']),
-                            cwd=REPO_ROOT, env=_plugin_env(prefix), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    prefix = str(tmp_resolved / 'gate.raw')
+    proc = popen_child_pytest(tests, tmp_resolved, env=_plugin_env(prefix), extra=('-q',))
     try:
         deadline = time.monotonic() + 60
         doc = None
         while time.monotonic() < deadline:
-            files = list(tmp_path.glob('gate.raw.progress-*.json'))
+            files = list(tmp_resolved.glob('gate.raw.progress-*.json'))
             if files:
                 try:
                     doc = json.loads(files[0].read_text(encoding='utf-8'))
@@ -378,34 +385,35 @@ def test_plugin_progress_survives_a_killed_run_and_names_the_running_test(tmp_pa
     finally:
         proc.kill()
         proc.wait(timeout=30)
-    doc = json.loads(next(tmp_path.glob('gate.raw.progress-*.json')).read_text(encoding='utf-8'))
+    doc = json.loads(next(tmp_resolved.glob('gate.raw.progress-*.json')).read_text(encoding='utf-8'))
     assert doc['schema_version'] == 1 and doc['completed'] == 2 and doc['last'].endswith('::test_second')
     assert doc['running'].endswith('::test_hangs')
 
 
 def test_plugin_progress_after_a_normal_run_has_no_running_test_and_the_full_count(tmp_path):
-    tests = tmp_path / 'sample'
+    tmp_resolved = normalize_path(tmp_path)
+    tests = tmp_resolved / 'sample'
     tests.mkdir()
     (tests / 'test_sample.py').write_text('def test_a():\n    pass\n\ndef test_b():\n    pass\n', encoding='utf-8', newline='\n')
-    prefix = str(tmp_path / 'gate.raw')
-    done = subprocess.run(gate_runner.resolve_command([gate_runner.PY, '-m', 'pytest', str(tests), '-q', '-p', 'no:cacheprovider']),
-                          cwd=REPO_ROOT, env=_plugin_env(prefix), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
-    assert done.returncode == 0
-    doc = json.loads(next(tmp_path.glob('gate.raw.progress-*.json')).read_text(encoding='utf-8'))
+    prefix = str(tmp_resolved / 'gate.raw')
+    done = run_child_pytest(tests, tmp_resolved, env=_plugin_env(prefix), extra=('-q',), timeout=120)
+    assert_child_returncode(done, 0, context='plugin_progress_normal_run')
+    doc = json.loads(next(tmp_resolved.glob('gate.raw.progress-*.json')).read_text(encoding='utf-8'))
     assert (doc['completed'], doc['running']) == (2, None) and doc['last'].endswith('::test_b')
 
 
 def test_plugin_progress_counts_skipped_and_setup_error_tests_as_completed(tmp_path):
-    tests = tmp_path / 'sample'
+    tmp_resolved = normalize_path(tmp_path)
+    tests = tmp_resolved / 'sample'
     tests.mkdir()
     (tests / 'test_sample.py').write_text(
         'import pytest\n\n@pytest.fixture\ndef broken():\n    raise RuntimeError("x")\n\n'
         'def test_ok():\n    pass\n\n@pytest.mark.skip(reason="r")\ndef test_skipped():\n    pass\n\n'
         'def test_setup_error(broken):\n    pass\n', encoding='utf-8', newline='\n')
-    prefix = str(tmp_path / 'gate.raw')
-    subprocess.run(gate_runner.resolve_command([gate_runner.PY, '-m', 'pytest', str(tests), '-q', '-p', 'no:cacheprovider']),
-                   cwd=REPO_ROOT, env=_plugin_env(prefix), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
-    doc = json.loads(next(tmp_path.glob('gate.raw.progress-*.json')).read_text(encoding='utf-8'))
+    prefix = str(tmp_resolved / 'gate.raw')
+    done = run_child_pytest(tests, tmp_resolved, env=_plugin_env(prefix), extra=('-q',), timeout=120)
+    assert_child_returncode(done, 1, context='plugin_progress_skipped_and_setup_error')
+    doc = json.loads(next(tmp_resolved.glob('gate.raw.progress-*.json')).read_text(encoding='utf-8'))
     assert doc['completed'] == 3 and doc['running'] is None
 
 
@@ -423,14 +431,15 @@ def test_parse_lists_only_failed_and_error_rows_not_skipped_or_expected_failures
 
 
 def test_plugin_progress_is_not_written_without_the_runner_variable(tmp_path):
-    tests = tmp_path / 'sample'
+    tmp_resolved = normalize_path(tmp_path)
+    tests = tmp_resolved / 'sample'
     tests.mkdir()
     (tests / 'test_sample.py').write_text('def test_a():\n    pass\n', encoding='utf-8', newline='\n')
-    env = _plugin_env(str(tmp_path / 'gate.raw'))
+    env = _plugin_env(str(tmp_resolved / 'gate.raw'))
     env.pop(gate_durations.PREFIX_ENV)
-    done = subprocess.run(gate_runner.resolve_command([gate_runner.PY, '-m', 'pytest', str(tests), '-q', '-p', 'no:cacheprovider']),
-                          cwd=REPO_ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
-    assert done.returncode == 0 and not list(tmp_path.glob('*.json'))
+    done = run_child_pytest(tests, tmp_resolved, env=env, extra=('-q',), timeout=120)
+    assert_child_returncode(done, 0, context='plugin_progress_without_runner_var')
+    assert not list(tmp_resolved.glob('*.json'))
 
 
 # ---- R9: real gate runner, real pytest output -----------------------------------------------------------------------
@@ -450,17 +459,18 @@ def test_bad_param(n):
 
 
 def test_end_to_end_gate_runner_sidecar_gives_the_failed_names(tmp_path):
-    tests = tmp_path / 'sample'
+    tmp_resolved = normalize_path(tmp_path)
+    tests = tmp_resolved / 'sample'
     tests.mkdir()
     (tests / 'test_sample.py').write_text(FAIL_SAMPLE, encoding='utf-8', newline='\n')
-    (tmp_path / '.git').mkdir()
-    log = tmp_path / '.git' / (TASK + '-local-gates.txt')
+    (tmp_resolved / '.git').mkdir()
+    log = tmp_resolved / '.git' / (TASK + '-local-gates.txt')
     # the gate command carries the output-form flags exactly as the local gate producers add them (S1C-025): without them
     # PY_COLORS or FORCE_COLOR in the caller's environment would put ANSI sequences into the raw sidecar
     gates = [[gate_runner.PY, '-m', 'pytest', str(tests), '-q', '-p', 'no:cacheprovider'] + list(gate4_groups.OUTPUT_FORM)]
     code = gate_runner.run_stage(REPO_ROOT, 'PRECOMMIT', gates, str(log), timeout=120, durations_prefix=str(log))
     assert code != 0
-    lines = gr.failed_list_lines(str(tmp_path), TASK, 'precommit', 'PRECOMMIT_NONZERO')
+    lines = gr.failed_list_lines(str(tmp_resolved), TASK, 'precommit', 'PRECOMMIT_NONZERO')
     assert lines[0] == 'S1_FAILED_LIST kind=GATE_FAILED count=3 shown=3'
     names = sorted(l.split(' ', 1)[1] for l in lines[1:])
     assert [n.rsplit('::', 1)[1] for n in names] == ['test_bad_one', 'test_bad_param[1]', 'test_bad_param[2]']
@@ -599,16 +609,17 @@ def test_simple():
 
 def test_end_to_end_grouped_run_the_listed_count_equals_failures_plus_errors(tmp_path):
     # D-SO end-to-end: real pytest under the real grouped gate; every FAILED row of the raw output is counted.
-    tests = tmp_path / 'tests'
+    tmp_resolved = normalize_path(tmp_path)
+    tests = tmp_resolved / 'tests'
     tests.mkdir()
     (tests / 'test_e2e_fail.py').write_text(E2E_FAIL, encoding='utf-8', newline='\n')
     (tests / 'test_e2e_ok.py').write_text('def test_ok():\n    assert True\n', encoding='utf-8', newline='\n')
     env = {k: v for k, v in os.environ.items() if k not in ('PYTEST_ADDOPTS', gate_durations.PREFIX_ENV)}
-    env[gate4_groups.LOCAL_GATE_ENV] = str(tmp_path / 'T-local-gates.txt.precommit-run1-gate4.raw')
+    env[gate4_groups.LOCAL_GATE_ENV] = str(tmp_resolved / 'T-local-gates.txt.precommit-run1-gate4.raw')
     lines = []
-    rc = gate4_groups.run_grouped([sys.executable, '-m', 'pytest', str(tests), '-q'], env, str(tmp_path), cpu_count=8,
-                                  timings_path=str(tmp_path / 'none.json'), sequential=(), out=lines.append,
-                                  tmp_parent=str(tmp_path))
+    rc = gate4_groups.run_grouped([sys.executable, '-m', 'pytest', str(tests), '-q'], env, str(tmp_resolved), cpu_count=8,
+                                  timings_path=str(tmp_resolved / 'none.json'), sequential=(), out=lines.append,
+                                  tmp_parent=str(tmp_resolved))
     text = '\n'.join(lines)
     assert rc == 1
     result = next(l for l in lines if l.startswith('GATE4_GROUPS_RESULT'))
@@ -617,8 +628,8 @@ def test_end_to_end_grouped_run_the_listed_count_equals_failures_plus_errors(tmp
     assert failures == 4 and rows == failures and unsafe == 0
     assert any(i.endswith('::test_param[*]') for i in items) and any(i.endswith('::test_simple') for i in items)
     assert not any('\\' in i for i in items)
-    git = tmp_path / '.git'
+    git = tmp_resolved / '.git'
     git.mkdir()
     (git / 'T-local-gates.txt.precommit-run1-gate4.raw').write_text(text + '\n', encoding='utf-8', newline='\n')
-    listed = gr.failed_list_lines(str(tmp_path), 'T', 'precommit', 'PRECOMMIT_NONZERO')
+    listed = gr.failed_list_lines(str(tmp_resolved), 'T', 'precommit', 'PRECOMMIT_NONZERO')
     assert listed[0].startswith('S1_FAILED_LIST kind=GATE_FAILED count=4 shown=3')

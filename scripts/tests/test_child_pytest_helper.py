@@ -3,12 +3,15 @@
 scripts/tests/test_child_pytest_helper.py
 
 Shared child-pytest isolation helpers and AST mechanical guards (S1C-027 / TD-135).
-Eliminates Windows 8.3 short-path / ancestor rootdir leakage and bare returncode truncation.
+Eliminates Windows 8.3 short-path / ancestor rootdir leakage, host TEMP / color env leakage,
+single-file --confcutdir crash, and bare returncode truncation.
 """
 
 from __future__ import annotations
 
 import ast
+from concurrent.futures import ThreadPoolExecutor
+import ctypes
 import os
 from pathlib import Path
 import re
@@ -22,20 +25,16 @@ if str(SCRIPTS_DIR) not in sys.path:
 
 import gate_runner  # noqa: E402
 
-# Shrinking no-regression allowlist for legacy direct `subprocess` / `run_bounded` `-m pytest` callers (TD-135).
-_LEGACY_DIRECT_CHILD_PYTEST_FILES: frozenset[str] = frozenset({
-    "test_batch_sim.py",
-    "test_gate_report.py",
-})
+# Shrinking no-regression allowlist for legacy direct `subprocess` / `run_bounded` `-m pytest` callers (TD-135 R1: 0).
+_LEGACY_DIRECT_CHILD_PYTEST_FILES: frozenset[str] = frozenset()
 
-# Shrinking no-regression allowlist of legacy bare `assert *.returncode` counts per test file (TD-135).
+# Shrinking no-regression allowlist of legacy bare `assert *.returncode` counts per test file (TD-135 -> TD-161).
 _LEGACY_BARE_RETURNCODE_COUNTS: dict[str, int] = {
     "test_anchor.py": 5,
     "test_bounded_process.py": 7,
     "test_bundle_after_push.py": 5,
     "test_check_17_18.py": 1,
     "test_draft_precheck.py": 2,
-    "test_gate_report.py": 2,
     "test_gate_runner.py": 1,
     "test_governance_preflight.py": 44,
     "test_history_guard.py": 7,
@@ -47,10 +46,26 @@ _LEGACY_BARE_RETURNCODE_COUNTS: dict[str, int] = {
     "test_verification_primitives.py": 49,
 }
 
+_COLOR_ENV_KEYS: frozenset[str] = frozenset({
+    "FORCE_COLOR",
+    "PY_COLORS",
+    "CLICOLOR",
+    "CLICOLOR_FORCE",
+})
+_NONE_ENV_DROP_KEYS: frozenset[str] = frozenset({
+    "PYTEST_ADDOPTS",
+    "HHAI_GATE_DURATIONS_PREFIX",
+})
+
 
 def normalize_path(path: str | os.PathLike[str]) -> Path:
     """Resolve path to a normalized long path (expanding Windows 8.3 short names)."""
     return Path(path).resolve()
+
+
+def _has_short_path_segment(value: str) -> bool:
+    """Return True on Windows when any path segment still contains an 8.3 '~' short component."""
+    return os.name == "nt" and any("~" in part for part in Path(value).parts)
 
 
 def _decode_stream(data: bytes | str | None) -> str:
@@ -90,17 +105,59 @@ def _prepend_pythonpath(existing: str | None, repo_root: Path) -> str:
     return os.pathsep.join(parts)
 
 
-def run_child_pytest(
+def _configure_child_temp_env(run_env: dict[str, str], tmp_resolved: Path, *, explicit_env: bool) -> Path:
+    """Ensure child TEMP/TMP/TMPDIR use normalized long paths, isolating to _child_tmp when missing or 8.3."""
+    child_tmp = normalize_path(tmp_resolved / "_child_tmp")
+    existing: dict[str, str] = {}
+    for k in list(run_env.keys()):
+        ku = k.upper()
+        if ku in ("TEMP", "TMP", "TMPDIR"):
+            existing[ku] = run_env.pop(k)
+
+    if not explicit_env:
+        child_tmp.mkdir(parents=True, exist_ok=True)
+        run_env["TEMP"] = str(child_tmp)
+        run_env["TMP"] = str(child_tmp)
+        run_env["TMPDIR"] = str(child_tmp)
+        return child_tmp
+
+    for key in ("TEMP", "TMP"):
+        val = existing.get(key, "").strip()
+        if not val or _has_short_path_segment(val):
+            child_tmp.mkdir(parents=True, exist_ok=True)
+            run_env[key] = str(child_tmp)
+        else:
+            resolved_val = normalize_path(val)
+            if _has_short_path_segment(str(resolved_val)):
+                child_tmp.mkdir(parents=True, exist_ok=True)
+                run_env[key] = str(child_tmp)
+            else:
+                run_env[key] = str(resolved_val)
+
+    tmpdir_val = existing.get("TMPDIR", "").strip()
+    if tmpdir_val and not _has_short_path_segment(tmpdir_val):
+        resolved_tmpdir = normalize_path(tmpdir_val)
+        if not _has_short_path_segment(str(resolved_tmpdir)):
+            run_env["TMPDIR"] = str(resolved_tmpdir)
+        else:
+            run_env["TMPDIR"] = run_env["TEMP"]
+    else:
+        run_env["TMPDIR"] = run_env["TEMP"]
+    return child_tmp
+
+
+def _prepare_child_pytest(
     tests_dir: str | os.PathLike[str],
     tmp_path: str | os.PathLike[str],
     env: dict[str, str] | None = None,
     extra: list[str] | tuple[str, ...] = (),
     *,
-    timeout: int | float = 120,
     python_executable: str | None = None,
-) -> subprocess.CompletedProcess:
-    """Run an isolated child pytest session confined to resolved long-path --rootdir/--confcutdir."""
-    tests_resolved = normalize_path(tests_dir)
+    keep_color_env: bool = False,
+) -> tuple[list[str], Path, dict[str, str]]:
+    """Build isolated child-pytest args, normalized cwd, and scrubbed environment."""
+    target_resolved = normalize_path(tests_dir)
+    root_dir = target_resolved.parent if target_resolved.is_file() else target_resolved
     tmp_resolved = normalize_path(tmp_path)
     basetemp = tmp_resolved / "bt"
 
@@ -108,11 +165,17 @@ def run_child_pytest(
         run_env = {
             k: v
             for k, v in os.environ.items()
-            if k not in ("PYTEST_ADDOPTS", "HHAI_GATE_DURATIONS_PREFIX")
+            if k.upper() not in _NONE_ENV_DROP_KEYS
+            and (keep_color_env or k.upper() not in _COLOR_ENV_KEYS)
         }
     else:
-        run_env = dict(env)
+        run_env = {
+            k: v
+            for k, v in env.items()
+            if keep_color_env or k.upper() not in _COLOR_ENV_KEYS
+        }
 
+    _configure_child_temp_env(run_env, tmp_resolved, explicit_env=(env is not None))
     run_env["PYTHONUTF8"] = "1"
     run_env["PYTHONIOENCODING"] = "utf-8"
     run_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -122,11 +185,11 @@ def run_child_pytest(
         python_executable or gate_runner.PY,
         "-m",
         "pytest",
-        str(tests_resolved),
+        str(target_resolved),
         "--rootdir",
-        str(tests_resolved),
+        str(root_dir),
         "--confcutdir",
-        str(tests_resolved),
+        str(root_dir),
         "-p",
         "no:cacheprovider",
         "--basetemp",
@@ -134,6 +197,28 @@ def run_child_pytest(
         *extra,
     ]
     args = gate_runner.resolve_command(raw_cmd)
+    return args, tmp_resolved, run_env
+
+
+def run_child_pytest(
+    tests_dir: str | os.PathLike[str],
+    tmp_path: str | os.PathLike[str],
+    env: dict[str, str] | None = None,
+    extra: list[str] | tuple[str, ...] = (),
+    *,
+    timeout: int | float = 120,
+    python_executable: str | None = None,
+    keep_color_env: bool = False,
+) -> subprocess.CompletedProcess:
+    """Run an isolated child pytest session confined to resolved long-path --rootdir/--confcutdir."""
+    args, tmp_resolved, run_env = _prepare_child_pytest(
+        tests_dir,
+        tmp_path,
+        env=env,
+        extra=extra,
+        python_executable=python_executable,
+        keep_color_env=keep_color_env,
+    )
     return subprocess.run(
         args,
         cwd=str(tmp_resolved),
@@ -142,6 +227,36 @@ def run_child_pytest(
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         timeout=timeout,
+    )
+
+
+def popen_child_pytest(
+    tests_dir: str | os.PathLike[str],
+    tmp_path: str | os.PathLike[str],
+    env: dict[str, str] | None = None,
+    extra: list[str] | tuple[str, ...] = (),
+    *,
+    python_executable: str | None = None,
+    keep_color_env: bool = False,
+    stdout: int | None = subprocess.DEVNULL,
+    stderr: int | None = subprocess.DEVNULL,
+) -> subprocess.Popen:
+    """Start an isolated child pytest process (e.g. for kill-on-progress tests) with scrubbed env."""
+    args, tmp_resolved, run_env = _prepare_child_pytest(
+        tests_dir,
+        tmp_path,
+        env=env,
+        extra=extra,
+        python_executable=python_executable,
+        keep_color_env=keep_color_env,
+    )
+    return subprocess.Popen(
+        args,
+        cwd=str(tmp_resolved),
+        env=run_env,
+        stdin=subprocess.DEVNULL,
+        stdout=stdout,
+        stderr=stderr,
     )
 
 
@@ -227,6 +342,18 @@ def find_bare_returncode_asserts(source: str, filename: str = "<input>") -> list
     return sorted(set(lines))
 
 
+def _win_short_path(path: Path) -> Path:
+    if os.name != "nt":
+        return path
+    buf = ctypes.create_unicode_buffer(32768)
+    rc = ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, len(buf))
+    if rc <= 0:
+        raise OSError(f"GetShortPathNameW failed for {path}")
+    return Path(buf.value)
+
+
+# ---- Fast unit tests (MUST precede integration tests per TD-153 (1)) ------------------------------------------------
+
 def test_fast_unit_assert_child_returncode_decodes_complete_streams():
     cp_ok = subprocess.CompletedProcess(args=["pytest"], returncode=2, stdout=b"ok", stderr=b"")
     assert_child_returncode(cp_ok, 2, context="positive")
@@ -280,6 +407,57 @@ def test_good(tmp_path):
     assert find_bare_returncode_asserts(good_r3_source, "synthetic_good.py") == []
 
 
+def test_fast_unit_prepare_child_pytest_single_file_uses_parent_rootdir(tmp_path):
+    target_dir = tmp_path / "pkg"
+    target_dir.mkdir()
+    single_file = target_dir / "test_one.py"
+    single_file.write_text("def test_ok():\n    assert True\n", encoding="utf-8", newline="\n")
+
+    args, cwd, _ = _prepare_child_pytest(single_file, tmp_path)
+    root_idx = args.index("--rootdir") + 1
+    conf_idx = args.index("--confcutdir") + 1
+    assert Path(args[root_idx]) == target_dir.resolve()
+    assert Path(args[conf_idx]) == target_dir.resolve()
+    assert cwd == tmp_path.resolve()
+
+
+def test_fast_unit_prepare_child_pytest_env_color_and_temp_rules(tmp_path, monkeypatch):
+    tests = tmp_path / "sample"
+    tests.mkdir()
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k nope")
+    monkeypatch.setenv("HHAI_GATE_DURATIONS_PREFIX", "bad")
+
+    _, _, env_none = _prepare_child_pytest(tests, tmp_path, env=None)
+    for k in ("FORCE_COLOR", "PYTEST_ADDOPTS", "HHAI_GATE_DURATIONS_PREFIX"):
+        assert k not in env_none
+    expected_child_tmp = str((tmp_path / "_child_tmp").resolve())
+    assert env_none["TEMP"] == expected_child_tmp
+    assert env_none["TMP"] == expected_child_tmp
+
+    custom_long = tmp_path / "custom_long_tmp"
+    custom_long.mkdir()
+    explicit = {
+        "force_color": "1",
+        "PY_COLORS": "1",
+        "CLICOLOR": "1",
+        "CLICOLOR_FORCE": "1",
+        "PYTEST_ADDOPTS": "-p scripts.gate_durations",
+        "TEMP": str(custom_long),
+        "TMP": str(custom_long),
+    }
+    _, _, env_exp = _prepare_child_pytest(tests, tmp_path, env=explicit)
+    for dropped in ("force_color", "PY_COLORS", "CLICOLOR", "CLICOLOR_FORCE"):
+        assert dropped not in env_exp
+    assert env_exp["PYTEST_ADDOPTS"] == "-p scripts.gate_durations"
+    assert env_exp["TEMP"] == str(custom_long.resolve())
+    assert env_exp["TMP"] == str(custom_long.resolve())
+
+    _, _, env_keep = _prepare_child_pytest(tests, tmp_path, env={"FORCE_COLOR": "1"}, keep_color_env=True)
+    assert env_keep["FORCE_COLOR"] == "1"
+    assert env_keep["TEMP"] == expected_child_tmp
+
+
 def test_fast_unit_ast_guard_no_new_direct_subprocess_m_pytest():
     tests_dir = Path(__file__).resolve().parent
     actual: dict[str, list[tuple[int, str]]] = {}
@@ -290,6 +468,8 @@ def test_fast_unit_ast_guard_no_new_direct_subprocess_m_pytest():
         if hits:
             actual[py.name] = hits
     assert "test_gate_durations.py" not in actual
+    assert "test_batch_sim.py" not in actual
+    assert "test_gate_report.py" not in actual
     unexpected = sorted(set(actual) - _LEGACY_DIRECT_CHILD_PYTEST_FILES)
     assert not unexpected, f"New direct subprocess `-m pytest` calls disallowed; use run_child_pytest: { {k: actual[k] for k in unexpected} }"
     stale = sorted(_LEGACY_DIRECT_CHILD_PYTEST_FILES - set(actual))
@@ -311,6 +491,7 @@ def test_fast_unit_ast_guard_no_new_bare_returncode_asserts():
         "test_aud_pipeline.py",
         "test_diff_ast_mutate.py",
         "test_s1_registry.py",
+        "test_gate_report.py",
     )
     for name in zero_required:
         assert name not in actual, f"{name} must have 0 bare `assert *.returncode` statements, found lines {actual.get(name)}"
@@ -325,6 +506,8 @@ def test_fast_unit_ast_guard_no_new_bare_returncode_asserts():
     stale = sorted(k for k in _LEGACY_BARE_RETURNCODE_COUNTS if k not in actual)
     assert not stale, f"Shrink _LEGACY_BARE_RETURNCODE_COUNTS; cleaned files: {stale}"
 
+
+# ---- Integration / negative control tests ---------------------------------------------------------------------------
 
 def test_child_pytest_helper_integration_isolates_rootdir_and_expands_short_paths(tmp_path):
     tests = tmp_path / "sample"
@@ -356,3 +539,269 @@ def test_child_pytest_helper_integration_isolates_rootdir_and_expands_short_path
         assert observed_rootdir.lower() == expected_rootdir.lower(), (
             f"Windows rootdir mismatch: {observed_rootdir!r} != {expected_rootdir!r}"
         )
+
+
+def test_child_pytest_helper_single_file_target_runs_cleanly(tmp_path):
+    tests = tmp_path / "pkg"
+    tests.mkdir()
+    target = tests / "test_single_probe.py"
+    target.write_text(
+        "def test_ok():\n    assert True\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    cp = run_child_pytest(target, tmp_path, extra=("-q",), timeout=120)
+    assert_child_returncode(cp, 0, context="single file target")
+    assert "1 passed" in _decode_stream(cp.stdout)
+
+
+def test_child_pytest_helper_windows_83_short_long_mixes(tmp_path, monkeypatch):
+    long_base = (tmp_path / "very_long_directory_name_alpha_beta").resolve()
+    tests_dir = (long_base / "sample_tests_long_dir").resolve()
+    wd_dir = (long_base / "work_dir_long_name").resolve()
+    host_short_base = (long_base / "host_temp_long_dir").resolve()
+    tests_dir.mkdir(parents=True)
+    wd_dir.mkdir(parents=True)
+    host_short_base.mkdir(parents=True)
+
+    probe_file = tests_dir / "test_long_single_file_name.py"
+    probe_file.write_text(
+        (
+            "import os, tempfile\n"
+            "from pathlib import Path\n\n"
+            "def test_probe_paths():\n"
+            "    temp_v = os.environ.get('TEMP', '')\n"
+            "    tmp_v = os.environ.get('TMP', '')\n"
+            "    gtd = tempfile.gettempdir()\n"
+            "    assert temp_v and '~' not in Path(temp_v).parts, temp_v\n"
+            "    assert tmp_v and '~' not in Path(tmp_v).parts, tmp_v\n"
+            "    assert '~' not in Path(gtd).parts, gtd\n"
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    if os.name == "nt":
+        tests_short = _win_short_path(tests_dir)
+        wd_short = _win_short_path(wd_dir)
+        file_short = _win_short_path(probe_file)
+        host_short_temp = _win_short_path(host_short_base)
+    else:
+        tests_short = tmp_path / "alias_tests"
+        wd_short = tmp_path / "alias_wd"
+        file_short = tmp_path / "alias_test_file.py"
+        host_short_temp = tmp_path / "alias_host_tmp"
+        tests_short.symlink_to(tests_dir)
+        wd_short.symlink_to(wd_dir)
+        file_short.symlink_to(probe_file)
+        host_short_temp.symlink_to(host_short_base)
+
+    monkeypatch.setenv("TEMP", str(host_short_temp))
+    monkeypatch.setenv("TMP", str(host_short_temp))
+    monkeypatch.setenv("TMPDIR", str(host_short_temp))
+
+    combos = [
+        ("short_dir_long_wd", tests_short, wd_dir, tests_dir),
+        ("long_dir_short_wd", tests_dir, wd_short, tests_dir),
+        ("short_file_long_wd", file_short, wd_dir, tests_dir),
+    ]
+    for label, tgt, cwd_dir, expected_root in combos:
+        cp = run_child_pytest(tgt, cwd_dir, env=None, extra=("-v",), timeout=120)
+        assert_child_returncode(cp, 0, context=f"mix {label} env=None")
+        stdout = _decode_stream(cp.stdout)
+        m = re.search(r"^rootdir:\s*(.+)$", stdout, flags=re.M)
+        assert m is not None, stdout
+        assert Path(m.group(1).strip()).resolve() == expected_root.resolve()
+        if os.name == "nt":
+            assert "~" not in m.group(1)
+
+    explicit_inherited = dict(os.environ)
+    explicit_inherited["TEMP"] = str(host_short_temp)
+    explicit_inherited["TMP"] = str(host_short_temp)
+    cp_exp = run_child_pytest(file_short, wd_dir, env=explicit_inherited, extra=("-v",), timeout=120)
+    assert_child_returncode(cp_exp, 0, context="mix explicit_inherited_83_temp")
+
+
+def test_child_pytest_helper_unset_temp_isolates_child_temp(tmp_path, monkeypatch):
+    tests = tmp_path / "sample"
+    tests.mkdir()
+    (tests / "test_temp_iso.py").write_text(
+        (
+            "import os, tempfile\n"
+            "from pathlib import Path\n\n"
+            "def test_temp_isolated():\n"
+            f"    expected_child_tmp = Path({str((tmp_path / '_child_tmp').resolve())!r}).resolve()\n"
+            "    assert Path(os.environ['TEMP']).resolve() == expected_child_tmp\n"
+            "    assert Path(os.environ['TMP']).resolve() == expected_child_tmp\n"
+            "    assert Path(tempfile.gettempdir()).resolve() == expected_child_tmp\n"
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    clean_explicit = {
+        k: v for k, v in os.environ.items() if k.upper() not in ("TEMP", "TMP", "TMPDIR", "PYTEST_ADDOPTS")
+    }
+    cp_exp = run_child_pytest(tests, tmp_path, env=clean_explicit, extra=("-q",), timeout=120)
+    assert_child_returncode(cp_exp, 0, context="explicit env without TEMP/TMP/TMPDIR")
+
+    monkeypatch.delenv("TEMP", raising=False)
+    monkeypatch.delenv("TMP", raising=False)
+    monkeypatch.delenv("TMPDIR", raising=False)
+    cp_none = run_child_pytest(tests, tmp_path, env=None, extra=("-q",), timeout=120)
+    assert_child_returncode(cp_none, 0, context="env=None without TEMP/TMP/TMPDIR")
+
+
+def test_child_pytest_helper_strips_color_env_for_none_and_explicit_env_with_opt_out(tmp_path, monkeypatch):
+    tests = tmp_path / "sample"
+    tests.mkdir()
+    (tests / "test_color_probe.py").write_text(
+        (
+            "import os\n\n"
+            "def test_ok_and_env():\n"
+            "    assert os.environ.get('FORCE_COLOR') is None\n"
+            "    assert os.environ.get('PY_COLORS') is None\n"
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+
+    # 1. env=None with host FORCE_COLOR=1 and PYTEST_ADDOPTS=-k nope
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setenv("PY_COLORS", "1")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k nope")
+    cp_none = run_child_pytest(tests, tmp_path, env=None, extra=("-v",), timeout=120)
+    assert_child_returncode(cp_none, 0, context="env=None color scrub")
+    assert "\x1b[" not in _decode_stream(cp_none.stdout)
+
+    # 2. Explicit env containing FORCE_COLOR=1 / PY_COLORS=1 MUST also scrub color vars by default (B-1)
+    exp_env = {
+        k: v
+        for k, v in os.environ.items()
+        if k.upper() not in ("PYTEST_ADDOPTS", "HHAI_GATE_DURATIONS_PREFIX")
+    }
+    exp_env["FORCE_COLOR"] = "1"
+    exp_env["force_color"] = "0"
+    exp_env["PY_COLORS"] = "1"
+    cp_exp = run_child_pytest(tests, tmp_path, env=exp_env, extra=("-v",), timeout=120)
+    assert_child_returncode(cp_exp, 0, context="explicit env color scrub")
+    assert "\x1b[" not in _decode_stream(cp_exp.stdout)
+
+    # 3. keep_color_env=True on explicit env preserves FORCE_COLOR=1 (B-1 opt-out proof)
+    color_tests = tmp_path / "color_opt_out"
+    color_tests.mkdir()
+    (color_tests / "test_emit_color.py").write_text("def test_emit():\n    assert True\n", encoding="utf-8", newline="\n")
+    exp_keep = {k: v for k, v in exp_env.items() if k != "force_color"}
+    exp_keep["FORCE_COLOR"] = "1"
+    cp_keep = run_child_pytest(color_tests, tmp_path, env=exp_keep, extra=("-v",), timeout=120, keep_color_env=True)
+    assert_child_returncode(cp_keep, 0, context="explicit env keep_color_env=True")
+    assert "\x1b[" in _decode_stream(cp_keep.stdout)
+
+
+def test_child_pytest_helper_popen_isolates_and_terminates_cleanly(tmp_path):
+    (tmp_path / "conftest.py").write_text(
+        "raise RuntimeError('ancestor conftest leaked past --confcutdir')\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    tests = tmp_path / "popen_pkg"
+    tests.mkdir()
+    marker = tmp_path / "started.txt"
+    (tests / "test_popen_sample.py").write_text(
+        (
+            "import os, time\n"
+            "from pathlib import Path\n\n"
+            "def test_wait_then_pass():\n"
+            f"    assert os.environ.get('FORCE_COLOR') is None\n"
+            f"    Path({str(marker)!r}).write_bytes(b'ok')\n"
+            "    time.sleep(0.2)\n"
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    env = dict(os.environ)
+    env["FORCE_COLOR"] = "1"
+    proc = popen_child_pytest(
+        tests / "test_popen_sample.py",
+        tmp_path,
+        env=env,
+        extra=("-v",),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+    )
+    try:
+        out_b, err_b = proc.communicate(timeout=120)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=30)
+        raise AssertionError("popen_child_pytest timed out")
+    assert proc.returncode == 0, f"popen failed rc={proc.returncode}\n{_decode_stream(out_b)}\n{_decode_stream(err_b)}"
+    assert marker.is_file()
+    out_s = _decode_stream(out_b)
+    assert "\x1b[" not in out_s
+    assert str(tests.resolve()).lower() in out_s.lower() if os.name == "nt" else str(tests.resolve()) in out_s
+
+
+def test_child_pytest_helper_non_ascii_paths_run_cleanly(tmp_path):
+    base = tmp_path / "測試路徑_αβ"
+    tests = base / "sample"
+    wd = base / "wd_non_ascii_測試"
+    tests.mkdir(parents=True)
+    wd.mkdir(parents=True)
+    (tests / "test_non_ascii.py").write_text(
+        "def test_unicode():\n    assert True\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    cp = run_child_pytest(tests, wd, extra=("-q",), timeout=120)
+    assert_child_returncode(cp, 0, context="non-ascii path")
+    assert "1 passed" in _decode_stream(cp.stdout)
+
+
+def test_child_pytest_helper_parallel_threads_and_stress_smoke(tmp_path):
+    # TD-156 #3/#4 fast smoke (10 concurrent runs = 2 rounds x 5 threads); full 100-run stress runs in D-SO audit.
+    def _one_run(idx: int) -> tuple[int, str]:
+        run_root = tmp_path / f"smoke_{idx}"
+        tests = run_root / "sample"
+        tests.mkdir(parents=True)
+        single = tests / "test_s.py"
+        single.write_text(
+            (
+                "import os, tempfile\n"
+                "from pathlib import Path\n\n"
+                "def test_s():\n"
+                "    t = os.environ.get('TEMP', '')\n"
+                "    assert t and '~' not in Path(t).parts\n"
+                "    assert os.environ.get('FORCE_COLOR') is None\n"
+                "    assert Path(tempfile.gettempdir()).resolve() == Path(t).resolve()\n"
+            ),
+            encoding="utf-8",
+            newline="\n",
+        )
+        mode = idx % 5
+        if mode == 0:
+            cp = run_child_pytest(tests, run_root, env=None, extra=("-q",), timeout=120)
+            return cp.returncode, _decode_stream(cp.stdout)
+        if mode == 1:
+            cp = run_child_pytest(single, run_root, env=None, extra=("-q",), timeout=120)
+            return cp.returncode, _decode_stream(cp.stdout)
+        if mode == 2:
+            exp = {k: v for k, v in os.environ.items() if k.upper() not in ("TEMP", "TMP", "TMPDIR", "PYTEST_ADDOPTS")}
+            exp["FORCE_COLOR"] = "1"
+            cp = run_child_pytest(tests, run_root, env=exp, extra=("-q",), timeout=120)
+            return cp.returncode, _decode_stream(cp.stdout)
+        if mode == 3:
+            tgt = _win_short_path(single) if os.name == "nt" else single
+            cp = run_child_pytest(tgt, run_root, env=None, extra=("-v",), timeout=120)
+            return cp.returncode, _decode_stream(cp.stdout)
+        exp_popen = {k: v for k, v in os.environ.items() if k.upper() != "PYTEST_ADDOPTS"}
+        exp_popen["FORCE_COLOR"] = "1"
+        proc = popen_child_pytest(single, run_root, env=exp_popen, extra=("-q",), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        out_b, _ = proc.communicate(timeout=120)
+        return proc.returncode, _decode_stream(out_b)
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        results = list(pool.map(_one_run, range(10)))
+    for idx, (rc, out) in enumerate(results):
+        assert rc == 0, f"smoke idx={idx} rc={rc}\n{out}"
+        assert "\x1b[" not in out, f"smoke idx={idx} ANSI leaked"

@@ -20,12 +20,15 @@ from pathlib import Path
 
 import pytest
 
-SCRIPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-if SCRIPTS_DIR not in sys.path:
-    sys.path.insert(0, SCRIPTS_DIR)
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+SCRIPTS_DIR = os.path.abspath(os.path.join(TESTS_DIR, ".."))
+for _p in (TESTS_DIR, SCRIPTS_DIR):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
 
 import batch_runner as br  # noqa: E402
 import batch_sim as bs  # noqa: E402
+from test_child_pytest_helper import assert_child_returncode, run_child_pytest  # noqa: E402
 
 BASE = "a" * 40
 HEAD = "b" * 40
@@ -483,9 +486,15 @@ def test_windows_emulation_translates_newlines_and_denies_symlinks(tmp_path):
     ))
     env = dict(os.environ)
     env["PYTHONPATH"] = SCRIPTS_DIR
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "sim_windows_emulation", "-p", "no:cacheprovider",
-                        str(probe)], cwd=str(tmp_path), env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=300)
-    assert r.returncode == 0, r.stdout.decode("utf-8", "replace")[-400:]
+    r = run_child_pytest(
+        probe,
+        tmp_path,
+        env=env,
+        extra=("-q", "-p", "sim_windows_emulation"),
+        timeout=300,
+        python_executable=sys.executable,
+    )
+    assert_child_returncode(r, 0, context="windows_emulation_probe")
 
 
 def test_fixtures_never_rely_on_default_newline_translation():
