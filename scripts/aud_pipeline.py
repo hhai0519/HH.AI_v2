@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Unified auditor pipeline CLI (TD-144b / TD-138 / TD-092 / TD-147 / TD-150 / TD-153 / TD-127).
+"""Unified auditor pipeline CLI (TD-144b / TD-138 / TD-092 / TD-147 / TD-150 / TD-153 / TD-127 / TD-157).
 
 Five subcommands:
   - preflight-lint : cheapest-first MAX_PATH, hygiene/Tab lint, static AST guard, --fast gate
   - env-matrix     : min-env (Linux env -i / Windows analogue), docker-linux (git archive), output-form
-  - dso-pack       : SPEC_TABLES gate, --list & fast-first check, reproducible pack, dual Step D
+  - dso-pack       : SPEC_TABLES gate, --list & fast-first & --test-map guard, reproducible pack, dual Step D
   - ci-parse       : pure GitHub Actions REST JSON + raw logs parser -> ci_input.json + ci_extract.json
   - template-init  : scaffold definition.json, plan.json, author_checklist.json outside --repo
 
@@ -19,6 +19,7 @@ Four-state exit codes:
 from __future__ import annotations
 
 import argparse
+import ast
 from collections import Counter
 import concurrent.futures
 from datetime import datetime, timedelta, timezone
@@ -30,6 +31,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shlex
 import shutil
 import stat
 import sys
@@ -43,6 +45,7 @@ SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 try:
     import bounded_process  # noqa: E402
+    import diff_ast_mutate  # noqa: E402
 finally:
     sys.path.pop(0)
 
@@ -89,6 +92,10 @@ WIN_STRIP_KEYS = frozenset({"TEMP", "TMP", "TMPDIR", "USERPROFILE", "APPDATA", "
 NO_CACHE_STATUSES = frozenset({"NOT_RUN_PLATFORM", "PASS_WITH_PARALLEL_INTERFERENCE"})
 FAST_NAME_HINTS = ("fast", "unit")
 SLOW_NAME_HINTS = ("slow", "e2e", "integration", "full")
+DEFAULT_BASELINE_MAX_SEC = 120.0
+DEFAULT_BASELINE_PROBE_TIMEOUT = 180.0
+PYTEST_DURATION_LINE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s+(?:call|setup|teardown)\s+(\S+)")
+_DEFAULT_MONOTONIC = time.monotonic
 
 
 class PipelineError(Exception):
@@ -460,9 +467,7 @@ def store_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, payload:
 
 
 def check_test_order_fast_first(py_path: Path, fast_names: list[str] | tuple[str, ...] | None = None) -> list[str]:
-    """TD-153 (1): Ensure fast/unit tests appear before slow/integration/e2e tests inside a test file."""
-    import ast
-
+    """TD-153/TD-157: Ensure fast/unit tests appear before slow/integration/e2e tests via underscore tokens."""
     src = py_path.read_text(encoding="utf-8")
     tree = ast.parse(src, filename=str(py_path))
     test_fns = [
@@ -474,9 +479,9 @@ def check_test_order_fast_first(py_path: Path, fast_names: list[str] | tuple[str
     seen_slow: str | None = None
     violations: list[str] = []
     for name in test_fns:
-        low = name.lower()
-        is_fast = (name in explicit_fast) or any(h in low for h in FAST_NAME_HINTS)
-        is_slow = (name not in explicit_fast) and any(h in low for h in SLOW_NAME_HINTS)
+        tokens = frozenset(name.lower().split("_"))
+        is_fast = (name in explicit_fast) or any(h in tokens for h in FAST_NAME_HINTS)
+        is_slow = (name not in explicit_fast) and any(h in tokens for h in SLOW_NAME_HINTS)
         if is_slow and seen_slow is None:
             seen_slow = name
         elif is_fast and seen_slow is not None:
@@ -884,6 +889,56 @@ def _stripped_win_env(basetemp: Path) -> dict[str, str]:
     return env
 
 
+def _docker_run_isolated(
+    *,
+    docker_ref: str,
+    sh_cmd: str,
+    work_dir: Path,
+    timeout: float,
+    copy_in: list[tuple[Path, str]],
+    copy_out: list[tuple[str, Path]],
+    deps_volume: str | None = None,
+    name_prefix: str = "hhai-ctr",
+) -> dict[str, Any]:
+    """Run offline 2-CPU container; unconditionally copy_out artifacts inside finally before docker rm -f."""
+    validate_docker_image_ref(docker_ref)
+    cname = f"{name_prefix}-{os.getpid()}-{int(time.time() * 1000) % 100000}"
+    d_cmd = ["docker", "create", "--network=none", "--cpus=2", "--cpuset-cpus=0,1", "-e", "PYTHON_CPU_COUNT=2"]
+    if deps_volume:
+        d_cmd.extend(["-v", f"{deps_volume}:/opt/deps:ro"])
+    d_cmd.extend(["--name", cname, docker_ref, "sh", "-c", sh_cmd])
+    cr = bounded_process.run_bounded(d_cmd, str(work_dir), 60.0, merge_stderr=True)
+    if cr.launch_error is not None or cr.timed_out or cr.returncode != 0:
+        raise PipelineError(EXIT_INTERNAL, "DOCKER_UNAVAILABLE", cr.stdout.decode("utf-8", errors="replace"))
+    copied_meta: list[dict[str, Any]] = []
+    try:
+        for host_src, ctr_dst in copy_in:
+            cp_r = bounded_process.run_bounded(["docker", "cp", str(host_src), f"{cname}:{ctr_dst}"], str(work_dir), 60.0, merge_stderr=True)
+            if cp_r.launch_error is not None or cp_r.timed_out or cp_r.returncode != 0:
+                raise PipelineError(EXIT_INTERNAL, "DOCKER_CP_FAILED", cp_r.stdout.decode("utf-8", errors="replace"))
+        run_r = bounded_process.run_bounded(["docker", "start", "-a", cname], str(work_dir), timeout, merge_stderr=True)
+        if run_r.launch_error is not None or run_r.timed_out:
+            raise PipelineError(EXIT_INTERNAL, "DOCKER_TIMEOUT", "docker run timed out")
+        return {
+            "rc": run_r.returncode,
+            "stdout": run_r.stdout.decode("utf-8", errors="replace"),
+            "container_name": cname,
+            "artifacts_copied": copied_meta,
+        }
+    finally:
+        try:
+            for ctr_src, host_dst in copy_out:
+                try:
+                    host_dst.parent.mkdir(parents=True, exist_ok=True)
+                    out_cp = bounded_process.run_bounded(["docker", "cp", f"{cname}:{ctr_src}", str(host_dst)], str(work_dir), 30.0, merge_stderr=True)
+                    ok_cp = out_cp.launch_error is None and not out_cp.timed_out and out_cp.returncode == 0
+                    copied_meta.append({"container_path": ctr_src, "host_path": str(host_dst), "copied": ok_cp, "rc": out_cp.returncode})
+                except OSError as exc:
+                    copied_meta.append({"container_path": ctr_src, "host_path": str(host_dst), "copied": False, "error": str(exc)})
+        finally:
+            bounded_process.run_bounded(["docker", "rm", "-f", cname], str(work_dir), 30.0, merge_stderr=True)
+
+
 def _docker_archive_and_run(
     *,
     repo_p: Path,
@@ -895,6 +950,7 @@ def _docker_archive_and_run(
     host_tested_tree_oid: str,
     deps_volume: str | None = None,
     uv_lock_sha256: str | None = None,
+    docker_artifact_json_out: Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     # Build isolated worktree and stream git archive tar (never mounts host Windows tree, B-M1)
@@ -913,49 +969,51 @@ def _docker_archive_and_run(
         _run_git_bounded(src_tree, ["-c", "user.name=aud", "-c", "user.email=aud@local", "commit", "-q", "-m", "snapshot", "--allow-empty"])
         _run_git_bounded(src_tree, ["archive", "--format=tar", "-o", str(tar_path), "HEAD"])
 
-        # Copy tar into container or invoke python/tar extraction with --network=none and strict env -i
-        tests_arg = " ".join(test_targets)
+        tests_arg = " ".join(shlex.quote(t) for t in test_targets)
+        art_snippet = (
+            "set +e; "
+            "env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 CI=true GITHUB_ACTIONS=true "
+            f"python3 -m pytest -p no:cacheprovider -q --basetemp=/tmp/bt {tests_arg} >/tmp/pytest.out 2>&1; RC=$?; "
+            "cat /tmp/pytest.out; "
+            "python3 -c \"import json,sys; json.dump({'rc':int(sys.argv[1]),'tree_oid':sys.argv[2]}, open('/tmp/env_matrix_result.json','w'))\" $RC \"$OID\"; "
+            "exit $RC"
+            if docker_artifact_json_out is not None
+            else (
+                "exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 CI=true GITHUB_ACTIONS=true "
+                f"python3 -m pytest -p no:cacheprovider -q --basetemp=/tmp/bt {tests_arg}"
+            )
+        )
         inner_sh = (
             "set -e; mkdir -p /tmp/work /tmp/bt; tar -xf /tmp/in.tar -C /tmp/work; "
             "cd /tmp/work; git init -q; git config core.autocrlf false; git config core.symlinks true; "
             "git add -A; OID=$(git write-tree); echo CONTAINER_TREE_OID=$OID; "
             f"[ \"$OID\" = \"{host_tested_tree_oid}\" ] || {{ echo TREE_OID_MISMATCH; exit 9; }}; "
-            f"exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 CI=true GITHUB_ACTIONS=true "
-            f"python3 -m pytest -p no:cacheprovider -q --basetemp=/tmp/bt {tests_arg}"
+            + art_snippet
         )
-        container_name = f"hhai-envm-{os.getpid()}-{int(time.time() * 1000) % 100000}"
-        # First create container (not yet started) OR use temp cid mount for tar only?
-        # Using `--mount` ONLY on isolated tar file in temp dir (`td`, NEVER host repo/workspace) is clean & read-only,
-        # OR `docker create` + `docker cp` + `docker start -a` requires ZERO host mounts at all! Use `docker create` + `docker cp`!
-        d_cmd = [
-            "docker", "create", "--network=none", "--cpus=2", "--cpuset-cpus=0,1", "-e", "PYTHON_CPU_COUNT=2",
-        ]
-        if deps_volume:
-            d_cmd.extend(["-v", f"{deps_volume}:/opt/deps:ro"])
-        d_cmd.extend(["--name", container_name, str(docker_info["ref"]), "sh", "-c", inner_sh])
-        cr = bounded_process.run_bounded(d_cmd, td, 60.0, merge_stderr=True)
-        if cr.launch_error is not None or cr.timed_out or cr.returncode != 0:
-            raise PipelineError(EXIT_INTERNAL, "DOCKER_UNAVAILABLE", cr.stdout.decode("utf-8", errors="replace"))
-        try:
-            cp_r = bounded_process.run_bounded(["docker", "cp", str(tar_path), f"{container_name}:/tmp/in.tar"], td, 60.0, merge_stderr=True)
-            if cp_r.returncode != 0:
-                raise PipelineError(EXIT_INTERNAL, "DOCKER_CP_FAILED", cp_r.stdout.decode("utf-8", errors="replace"))
-            run_r = bounded_process.run_bounded(["docker", "start", "-a", container_name], td, docker_timeout, merge_stderr=True)
-            if run_r.launch_error is not None or run_r.timed_out:
-                raise PipelineError(EXIT_INTERNAL, "DOCKER_TIMEOUT", "docker linux run timed out")
-            out_txt = run_r.stdout.decode("utf-8", errors="replace")
-            resolved_image_id = docker_info.get("image_id") or resolve_docker_image_id(str(docker_info["ref"]), work_dir=td)
-            return {
-                "rc": run_r.returncode,
-                "elapsed_sec": round(time.monotonic() - t0, 3),
-                "tested_tree_oid": host_tested_tree_oid,
-                "docker_image_digest": docker_info.get("repo_digest") or resolved_image_id,
-                "image_id": resolved_image_id,
-                "uv_lock_sha256": uv_lock_sha256,
-                "output_tail": out_txt.splitlines()[-10:],
-            }
-        finally:
-            bounded_process.run_bounded(["docker", "rm", "-f", container_name], td, 30.0, merge_stderr=True)
+        copy_out = [("/tmp/env_matrix_result.json", docker_artifact_json_out)] if docker_artifact_json_out is not None else []
+        ctr_res = _docker_run_isolated(
+            docker_ref=str(docker_info["ref"]),
+            sh_cmd=inner_sh,
+            work_dir=Path(td),
+            timeout=docker_timeout,
+            copy_in=[(tar_path, "/tmp/in.tar")],
+            copy_out=copy_out,
+            deps_volume=deps_volume,
+            name_prefix="hhai-envm",
+        )
+        resolved_image_id = docker_info.get("image_id") or resolve_docker_image_id(str(docker_info["ref"]), work_dir=td)
+        res_dict: dict[str, Any] = {
+            "rc": ctr_res["rc"],
+            "elapsed_sec": round(time.monotonic() - t0, 3),
+            "tested_tree_oid": host_tested_tree_oid,
+            "docker_image_digest": docker_info.get("repo_digest") or resolved_image_id,
+            "image_id": resolved_image_id,
+            "uv_lock_sha256": uv_lock_sha256,
+            "output_tail": ctr_res["stdout"].splitlines()[-10:],
+        }
+        if copy_out:
+            res_dict["artifacts_copied"] = ctr_res["artifacts_copied"]
+        return res_dict
 
 
 def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
@@ -990,6 +1048,7 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
             repo_p=repo_p, base_oid=base_oid, patch_path=patch_p, docker_info=dinfo,
             test_targets=test_targets, docker_timeout=docker_to, host_tested_tree_oid=tested_tree_oid,
             deps_volume=ns.deps_volume, uv_lock_sha256=uv_sha,
+            docker_artifact_json_out=Path(ns.docker_artifact_json_out).resolve() if ns.docker_artifact_json_out else None,
         )
         ok = res["rc"] == 0
         checks = [{"name": "docker_linux", "status": "PASS" if ok else "FAIL", "reason_code": "OK" if ok else "DOCKER_TESTS_FAILED", "elapsed_sec": res["elapsed_sec"], "details": res}]
@@ -1123,6 +1182,209 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
         )
 
 
+def parse_pytest_durations_by_file(output_text: str) -> list[dict[str, Any]]:
+    """Aggregate pytest --durations=0 call/setup/teardown seconds by test file sorted slowest-first."""
+    clean = ANSI_RE.sub("", output_text)
+    totals: dict[str, dict[str, Any]] = {}
+    for line in clean.splitlines():
+        m = PYTEST_DURATION_LINE_RE.match(line)
+        if not m:
+            continue
+        sec = float(m.group(1))
+        nodeid = m.group(2).replace("\\", "/")
+        frel = nodeid.split("::", 1)[0]
+        rec = totals.setdefault(frel, {"file": frel, "total_sec": 0.0, "phases_count": 0, "top_nodeid": nodeid, "_top_sec": -1.0})
+        rec["total_sec"] += sec
+        rec["phases_count"] += 1
+        if sec > rec["_top_sec"]:
+            rec["_top_sec"] = sec
+            rec["top_nodeid"] = nodeid
+    ranked = [
+        {"file": r["file"], "total_sec": round(r["total_sec"], 3), "phases_count": r["phases_count"], "top_nodeid": r["top_nodeid"]}
+        for r in totals.values()
+    ]
+    ranked.sort(key=lambda r: (-r["total_sec"], r["file"]))
+    return ranked
+
+
+def _build_dso_baseline_env(tmp_dir: Path) -> dict[str, str]:
+    """Q5 parity: Match dso_verify + diff_ast_mutate baseline slot environment scrubbing."""
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    env["PYTHONUTF8"] = "1"
+    env["PYTHONIOENCODING"] = "utf-8"
+    env["TEMP"] = str(tmp_dir)
+    env["TMP"] = str(tmp_dir)
+    env["TMPDIR"] = str(tmp_dir)
+    return env
+
+
+def check_test_map_baseline_budget(
+    *,
+    repo_p: Path,
+    base_oid: str,
+    patch_path: Path | None,
+    changed_paths: list[str],
+    test_map_path: Path,
+    baseline_max_sec: float = DEFAULT_BASELINE_MAX_SEC,
+    probe_timeout: float = DEFAULT_BASELINE_PROBE_TIMEOUT,
+    temp_dir: str | Path | None = None,
+    monotonic_fn: Any = None,
+) -> dict[str, Any]:
+    """TD-157 (7): Probe mapped baseline runtime on isolated tree and fail if > baseline_max_sec."""
+    max_sec = _check_positive_timeout(baseline_max_sec, "--baseline-max-sec")
+    probe_to = _check_positive_timeout(probe_timeout, "--baseline-probe-timeout")
+    try:
+        mapping, default_tests = diff_ast_mutate.load_test_map(test_map_path)
+    except diff_ast_mutate.ToolError as exc:
+        raise PipelineError(EXIT_INVALID_ARGS, exc.code, exc.detail) from None
+
+    non_test_py = [
+        rel for rel in changed_paths
+        if rel.endswith(".py")
+        and "tests" not in rel.split("/")
+        and not rel.rsplit("/", 1)[-1].startswith("test_")
+        and not rel.endswith("_test.py")
+    ]
+    selected: set[str] = set()
+    if non_test_py:
+        for rel in non_test_py:
+            try:
+                selected.update(diff_ast_mutate.resolve_tests_for_file(rel, mapping, default_tests))
+            except diff_ast_mutate.ToolError as exc:
+                raise PipelineError(EXIT_CHECK_FAIL, exc.code, exc.detail) from None
+    else:
+        for tl in mapping.values():
+            selected.update(tl)
+        if default_tests:
+            selected.update(default_tests)
+    base_tests = sorted({t.replace("\\", "/") for t in selected})
+    if not base_tests:
+        raise PipelineError(EXIT_INVALID_ARGS, "TEST_MAP_INVALID", "test-map resolved to zero test targets")
+
+    td_base = str(temp_dir) if temp_dir is not None else (os.environ.get("TEMP") or tempfile.gettempdir())
+    validate_external_dir(td_base, [repo_p], "--temp-dir")
+    validate_temp_dir_max_path(td_base, 146)
+    clock = monotonic_fn or _DEFAULT_MONOTONIC
+
+    with tempfile.TemporaryDirectory(prefix="hhai-tmap-", dir=td_base) as td:
+        cand_dir = Path(td) / "cand"
+        bt_dir = Path(td) / "bt"
+        bt_dir.mkdir(parents=True, exist_ok=True)
+        _clone_isolated(repo_p, cand_dir, td, "GIT_CLONE_FAILED", "test-map baseline clone failed")
+        _run_git_bounded(cand_dir, ["checkout", "-q", base_oid])
+        if patch_path is not None and patch_path.read_bytes().strip():
+            _run_git_bounded(cand_dir, ["apply", "--index", str(patch_path.resolve())])
+        t0 = clock()
+        cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "--durations=0", f"--basetemp={bt_dir}", *base_tests]
+        res = bounded_process.run_bounded(cmd, str(cand_dir), probe_to, env=_build_dso_baseline_env(Path(td)), merge_stderr=True)
+        elapsed = round(max(0.0, clock() - t0), 3)
+
+    out_txt = res.stdout.decode("utf-8", errors="replace")
+    slowest = parse_pytest_durations_by_file(out_txt)[:10]
+    details: dict[str, Any] = {
+        "mapped_test_files": base_tests,
+        "rc": res.returncode,
+        "elapsed_sec": elapsed,
+        "baseline_max_sec": max_sec,
+        "slowest_files": slowest,
+    }
+    if res.launch_error is not None or res.timed_out:
+        details["output_tail"] = out_txt.splitlines()[-10:]
+        return {"status": "ERROR", "reason_code": "TEST_MAP_BASELINE_TIMEOUT", "exit_code": EXIT_INTERNAL, "elapsed_sec": elapsed, "details": details}
+    if res.returncode != 0:
+        details["output_tail"] = out_txt.splitlines()[-15:]
+        return {"status": "FAIL", "reason_code": "TEST_MAP_BASELINE_FAILED", "exit_code": EXIT_CHECK_FAIL, "elapsed_sec": elapsed, "details": details}
+    if elapsed > max_sec:
+        return {"status": "FAIL", "reason_code": "TEST_MAP_BASELINE_EXCEEDED", "exit_code": EXIT_CHECK_FAIL, "elapsed_sec": elapsed, "details": details}
+    return {"status": "PASS", "reason_code": "OK", "exit_code": EXIT_PASS, "elapsed_sec": elapsed, "details": details}
+
+
+def _run_docker_dso_verify(
+    *,
+    repo_p: Path,
+    base_oid: str,
+    out_zip: Path,
+    docker_info: dict[str, str | None],
+    dso_timeout: float,
+    qualnames: list[str] | tuple[str, ...] = (),
+    max_mutants: int = 400,
+    mutate_workers: str = "2",
+    test_map_path: Path | None = None,
+    mutate_test_cmd: str | None = None,
+    accept_path: Path | None = None,
+    out_json_path: Path | None = None,
+) -> dict[str, Any]:
+    """Run Base dso_verify inside offline 2-CPU Linux container using git bundle and unconditional finally docker cp."""
+    dt0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="hhai-dsod-") as dtd:
+        dtd_p = Path(dtd)
+        base_bundle = dtd_p / "base.bundle"
+        head_oid = _run_git_bounded(repo_p, ["rev-parse", "HEAD"]).decode("utf-8").strip()
+        if head_oid == base_oid:
+            _run_git_bounded(repo_p, ["bundle", "create", str(base_bundle), "HEAD"])
+        else:
+            bsrc = dtd_p / "bsrc"
+            _clone_isolated(repo_p, bsrc, dtd, "GIT_CLONE_FAILED", "bundle staging clone failed")
+            _run_git_bounded(bsrc, ["checkout", "-B", "base_ref", base_oid])
+            _run_git_bounded(bsrc, ["bundle", "create", str(base_bundle), "refs/heads/base_ref"])
+
+        copy_in: list[tuple[Path, str]] = [
+            (base_bundle, "/tmp/base.bundle"),
+            (out_zip, "/tmp/pack.zip"),
+        ]
+        extra_args = [
+            f"--mutate-workers {shlex.quote(str(mutate_workers))}",
+            f"--max-mutants {int(max_mutants)}",
+        ]
+        if test_map_path is not None:
+            copy_in.append((test_map_path, "/tmp/test_map.json"))
+            extra_args.append("--test-map /tmp/test_map.json")
+        if accept_path is not None:
+            copy_in.append((accept_path, "/tmp/accept.json"))
+            extra_args.append("--accept /tmp/accept.json")
+        if mutate_test_cmd:
+            extra_args.append(f"--mutate-test-cmd {shlex.quote(mutate_test_cmd)}")
+        for q in qualnames:
+            extra_args.append(f"--qualname {shlex.quote(q)}")
+
+        persist_j = out_json_path if out_json_path is not None else (dtd_p / "docker_dso.json")
+        sh_cmd = (
+            "set -e; mkdir -p /tmp/wp; "
+            "git clone -q -c core.autocrlf=false /tmp/base.bundle /tmp/base; "
+            f"git -C /tmp/base checkout -q {base_oid}; "
+            "git -C /tmp/base config core.autocrlf false; "
+            "python3 /tmp/base/scripts/dso_verify.py --repo /tmp/base --pack /tmp/pack.zip --work-parent /tmp/wp "
+            + " ".join(extra_args)
+            + " --json-out /tmp/dso_out.json"
+        )
+        ctr_res = _docker_run_isolated(
+            docker_ref=str(docker_info["ref"]),
+            sh_cmd=sh_cmd,
+            work_dir=dtd_p,
+            timeout=dso_timeout,
+            copy_in=copy_in,
+            copy_out=[("/tmp/dso_out.json", persist_j)],
+            name_prefix="hhai-dso",
+        )
+        doc = json.loads(persist_j.read_text(encoding="utf-8")) if persist_j.is_file() else {}
+        msum = (doc.get("mutation") or {}).get("summary") or {}
+        return {
+            "rc": ctr_res["rc"],
+            "status": doc.get("overall_status"),
+            "canonical_sha256": doc.get("canonical_sha256"),
+            "content_canonical_sha256": doc.get("content_canonical_sha256"),
+            "survived": msum.get("survived"),
+            "caught_timeout": msum.get("caught_timeout"),
+            "elapsed_sec": round(time.monotonic() - dt0, 3),
+            "json_path": str(out_json_path) if out_json_path is not None else None,
+            "artifacts_copied": ctr_res["artifacts_copied"],
+        }
+
+
 def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
     t0 = time.monotonic()
     repo_p = Path(ns.repo).resolve()
@@ -1199,6 +1461,30 @@ def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
         ml_out.unlink(missing_ok=True)
         checks.append({"name": "mutate_list_precheck", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t_ml, 3), "details": {"mutant_list_count": mutant_count}})
 
+    # 5. TD-157 (7) --test-map baseline runtime guard (> baseline_max_sec => FAIL with slowest_files)
+    test_map_p = Path(ns.test_map).resolve() if ns.test_map else None
+    accept_p = Path(ns.accept).resolve() if ns.accept else None
+    tmap_details: dict[str, Any] | None = None
+    if test_map_p is not None:
+        tmap_res = check_test_map_baseline_budget(
+            repo_p=repo_p,
+            base_oid=base_oid,
+            patch_path=Path(ns.patch).resolve() if ns.patch else None,
+            changed_paths=changed_paths,
+            test_map_path=test_map_p,
+            baseline_max_sec=ns.baseline_max_sec,
+            probe_timeout=ns.baseline_probe_timeout,
+            temp_dir=ns.temp_dir,
+        )
+        tmap_details = tmap_res["details"]
+        checks.append({"name": "test_map_baseline_guard", "status": tmap_res["status"], "reason_code": tmap_res["reason_code"], "elapsed_sec": tmap_res["elapsed_sec"], "details": tmap_details})
+        if tmap_res["exit_code"] != EXIT_PASS:
+            return _build_envelope(
+                subcommand="dso-pack", base_oid=base_oid, candidate_sha=None,
+                overall_status=tmap_res["reason_code"], exit_code=tmap_res["exit_code"],
+                elapsed_sec=time.monotonic() - t0, checks=checks,
+            )
+
     # Build EVIDENCE_MANIFEST.json + SHA256SUMS.txt inside stage_dir
     files_meta: dict[str, dict[str, Any]] = {}
     sha_lines: list[str] = []
@@ -1222,6 +1508,7 @@ def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
         "linux_evidence": linux_evidence,
         "spec_review_gate": gate_info,
         "mutant_list_count": mutant_count,
+        "test_map_baseline_guard": tmap_details,
         "files": files_meta,
         "runs": [{"step": c["name"], "elapsed_sec": c["elapsed_sec"], "status": c["status"]} for c in checks],
     }
@@ -1234,55 +1521,51 @@ def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
     pack_info = build_reproducible_pack(stage_dir, out_zip, zip_entry_time=ns.zip_entry_time)
     checks.append({"name": "reproducible_zip", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t0, 3), "details": pack_info})
 
-    # 5. Optional TD-153 (2) + A1 dual-env Base dso_verify orchestration (sequential default, --parallel-dual opt-in)
+    # 6. Optional TD-153 (2) + A1 dual-env Base dso_verify orchestration (sequential default, --parallel-dual opt-in)
     if ns.run_dual_dso_verify:
         dso_to = _check_positive_timeout(ns.dso_verify_timeout, "--dso-verify-timeout")
         dinfo = validate_docker_image_ref(ns.docker_image or "")
+        host_j_out = Path(ns.host_dso_json_out).resolve() if ns.host_dso_json_out else None
+        docker_j_out = Path(ns.docker_dso_json_out).resolve() if ns.docker_dso_json_out else None
 
         def _run_host_dso() -> dict[str, Any]:
             ht0 = time.monotonic()
             with tempfile.TemporaryDirectory(prefix="hhai-dsoh-") as htd:
-                out_j = Path(htd) / "host_dso.json"
-                cmd = [sys.executable, str(repo_p / "scripts/dso_verify.py"), "--repo", str(repo_p), "--pack", str(out_zip), "--mutate-workers", "2", "--json-out", str(out_j)]
+                out_j = host_j_out if host_j_out is not None else (Path(htd) / "host_dso.json")
+                out_j.parent.mkdir(parents=True, exist_ok=True)
+                cmd = [
+                    sys.executable, str(repo_p / "scripts/dso_verify.py"),
+                    "--repo", str(repo_p), "--pack", str(out_zip),
+                    "--mutate-workers", "2", "--max-mutants", str(ns.max_mutants), "--json-out", str(out_j),
+                ]
+                if test_map_p is not None:
+                    cmd.extend(["--test-map", str(test_map_p)])
+                if accept_p is not None:
+                    cmd.extend(["--accept", str(accept_p)])
+                if ns.mutate_test_cmd:
+                    cmd.extend(["--mutate-test-cmd", ns.mutate_test_cmd])
                 for q in ns.qualnames or []:
                     cmd.extend(["--qualname", q])
                 r = bounded_process.run_bounded(cmd, str(repo_p), dso_to, merge_stderr=True)
                 if r.launch_error is not None or r.timed_out:
                     raise PipelineError(EXIT_INTERNAL, "HOST_DSO_TIMEOUT", "host dso_verify timed out")
                 doc = json.loads(out_j.read_text(encoding="utf-8")) if out_j.is_file() else {}
-                return {"rc": r.returncode, "status": doc.get("overall_status"), "canonical_sha256": doc.get("canonical_sha256"), "elapsed_sec": round(time.monotonic() - ht0, 3)}
+                ms = (doc.get("mutation") or {}).get("summary") or {}
+                return {
+                    "rc": r.returncode, "status": doc.get("overall_status"),
+                    "canonical_sha256": doc.get("canonical_sha256"),
+                    "content_canonical_sha256": doc.get("content_canonical_sha256"),
+                    "survived": ms.get("survived"), "caught_timeout": ms.get("caught_timeout"),
+                    "elapsed_sec": round(time.monotonic() - ht0, 3),
+                }
 
         def _run_docker_dso() -> dict[str, Any]:
-            dt0 = time.monotonic()
-            # Stream read-only Base repo + pack into container, invoke Base dso_verify.py inside offline Linux 2-CPU
-            with tempfile.TemporaryDirectory(prefix="hhai-dsod-") as dtd:
-                base_tar = Path(dtd) / "base.tar"
-                _run_git_bounded(repo_p, ["archive", "--format=tar", "-o", str(base_tar), "HEAD"])
-                out_j = Path(dtd) / "docker_dso.json"
-                cname = f"hhai-dso-{os.getpid()}-{int(time.time() * 1000) % 100000}"
-                q_flags = " ".join(f"--qualname {q}" for q in (ns.qualnames or []))
-                sh_cmd = (
-                    "set -e; mkdir -p /tmp/base /tmp/wp; tar -xf /tmp/base.tar -C /tmp/base; "
-                    "cd /tmp/base; git init -q; git config user.name a; git config user.email a@b; git config core.autocrlf false; git add -A; git commit -qm b; "
-                    f"python3 /tmp/base/scripts/dso_verify.py --repo /tmp/base --pack /tmp/pack.zip --work-parent /tmp/wp --mutate-workers 2 {q_flags} --json-out /tmp/dso_out.json"
-                )
-                cr = bounded_process.run_bounded(
-                    ["docker", "create", "--network=none", "--cpus=2", "--cpuset-cpus=0,1", "-e", "PYTHON_CPU_COUNT=2", "--name", cname, str(dinfo["ref"]), "sh", "-c", sh_cmd],
-                    dtd, 60.0, merge_stderr=True,
-                )
-                if cr.launch_error is not None or cr.returncode != 0:
-                    raise PipelineError(EXIT_INTERNAL, "DOCKER_UNAVAILABLE", cr.stdout.decode("utf-8", errors="replace"))
-                try:
-                    bounded_process.run_bounded(["docker", "cp", str(base_tar), f"{cname}:/tmp/base.tar"], dtd, 60.0, merge_stderr=True)
-                    bounded_process.run_bounded(["docker", "cp", str(out_zip), f"{cname}:/tmp/pack.zip"], dtd, 60.0, merge_stderr=True)
-                    rr = bounded_process.run_bounded(["docker", "start", "-a", cname], dtd, dso_to, merge_stderr=True)
-                    if rr.launch_error is not None or rr.timed_out:
-                        raise PipelineError(EXIT_INTERNAL, "DOCKER_DSO_TIMEOUT", "docker dso_verify timed out")
-                    bounded_process.run_bounded(["docker", "cp", f"{cname}:/tmp/dso_out.json", str(out_j)], dtd, 30.0, merge_stderr=True)
-                    doc = json.loads(out_j.read_text(encoding="utf-8")) if out_j.is_file() else {}
-                    return {"rc": rr.returncode, "status": doc.get("overall_status"), "canonical_sha256": doc.get("canonical_sha256"), "elapsed_sec": round(time.monotonic() - dt0, 3)}
-                finally:
-                    bounded_process.run_bounded(["docker", "rm", "-f", cname], dtd, 30.0, merge_stderr=True)
+            return _run_docker_dso_verify(
+                repo_p=repo_p, base_oid=base_oid, out_zip=out_zip, docker_info=dinfo,
+                dso_timeout=dso_to, qualnames=ns.qualnames or (), max_mutants=ns.max_mutants,
+                test_map_path=test_map_p, mutate_test_cmd=ns.mutate_test_cmd,
+                accept_path=accept_p, out_json_path=docker_j_out,
+            )
 
         if ns.parallel_dual:
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
@@ -1298,8 +1581,13 @@ def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
             and d_res.get("rc") == 0
             and h_res.get("status") == "VERIFIED"
             and d_res.get("status") == "VERIFIED"
+            and h_res.get("survived") == 0
+            and d_res.get("survived") == 0
+            and h_res.get("caught_timeout") == 0
+            and d_res.get("caught_timeout") == 0
             and bool(h_res.get("canonical_sha256"))
             and h_res.get("canonical_sha256") == d_res.get("canonical_sha256")
+            and h_res.get("content_canonical_sha256") == d_res.get("content_canonical_sha256")
         )
         checks.append({
             "name": "dual_dso_verify",
@@ -1425,6 +1713,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_em.add_argument("--temp-dir")
     p_em.add_argument("--pytest-timeout", type=float, default=DEFAULT_PYTEST_TIMEOUT)
     p_em.add_argument("--docker-timeout", type=float, default=DEFAULT_DOCKER_TIMEOUT)
+    p_em.add_argument("--docker-artifact-json-out")
     p_em.add_argument("--json-out")
 
     p_dp = sub.add_parser("dso-pack", help="Verify gates & package reproducible DSO-PACK (+ dual Step D)")
@@ -1450,6 +1739,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_dp.add_argument("--parallel-dual", action="store_true")
     p_dp.add_argument("--docker-image")
     p_dp.add_argument("--dso-verify-timeout", type=float, default=DEFAULT_DSO_VERIFY_TIMEOUT)
+    p_dp.add_argument("--test-map")
+    p_dp.add_argument("--baseline-max-sec", type=float, default=DEFAULT_BASELINE_MAX_SEC)
+    p_dp.add_argument("--baseline-probe-timeout", type=float, default=DEFAULT_BASELINE_PROBE_TIMEOUT)
+    p_dp.add_argument("--mutate-test-cmd")
+    p_dp.add_argument("--accept")
+    p_dp.add_argument("--host-dso-json-out")
+    p_dp.add_argument("--docker-dso-json-out")
+    p_dp.add_argument("--temp-dir")
     p_dp.add_argument("--json-out")
 
     p_ci = sub.add_parser("ci-parse", help="Parse GitHub Actions REST JSON + raw logs")

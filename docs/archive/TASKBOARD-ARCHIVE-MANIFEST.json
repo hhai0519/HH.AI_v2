@@ -1355,6 +1355,22 @@
      "unit_bytes": 2270
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0030.md",
+   "batch": "B117-TD157-R1A-GUARDS-DOCKER-R1-261202",
+   "checkpoint_oid": "670a6c8fbdd91ac55d02a5f48145b4f3a52cf209",
+   "file_sha256": "a6de3a88f76c665643ca947dea3dbd6b43c323320f2dd4f81e98c69e0f53f62a",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD151-DRAFT-PRECHECK-SPEEDUP-R3-261129",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "f7b36ea7a80535a7dc9656224892a064e79a8c4973a77c94d74e737e8c92f615",
+     "unit_bytes": 3399
+    }
+   ]
   }
  ]
 }

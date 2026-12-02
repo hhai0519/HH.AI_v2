@@ -1,6 +1,6 @@
 # 審查官管線統一 CLI 規格與操作手冊（`scripts/aud_pipeline.py`）
 
-- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`）
+- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a`）
 - 權威約束：對 `--repo` 嚴格唯讀；全部子行程一律透過 `scripts/bounded_process.py::run_bounded` 執行（禁止裸用 `subprocess.run`/`Popen`，亦絕不讀取或引用 `KILL_TREE_SIGNALLED`）。
 
 ---
@@ -25,15 +25,17 @@
   - `--docker-image` 強制經 `validate_docker_image_ref` 驗證，同時接受 registry digest 釘選（`<name>@sha256:<64-hex>`，靜態回報 `repo_digest` 且 `image_id=None`，實際執行時再以 `docker image inspect` 補齊 `image_id`）或離線本機精確 image ID（`sha256:<64-hex>`，`image_id=ref`），拒絕可變 tag（exit `2`）。報告記錄 `docker_image_digest`（`repo_digest` 與 `image_id`）。
   - **嚴禁掛載 Windows 工作區**：主機先對乾淨/套補丁樹以 `git archive --format=tar` 串流送入 `--network=none` 容器（`--cpus=2 --cpuset-cpus=0,1 -e PYTHON_CPU_COUNT=2`），於容器內 `/tmp/work` 展開並以 `git init -q && git config core.autocrlf false && git add -A && git write-tree` 驗證容器 `tested_tree_oid` 與主機 `tested_tree_oid` **逐字一致**（證明零 CRLF 漂移）。
   - 支援 `--prepare-deps-volume`＋`--deps-volume`＋`--uv-lock` 兩階段鎖定依賴機制並核對 `uv_lock_sha256`。
+  - **容器 `finally:` 無條件 `docker cp`（`TD-157 (6)`）**：透過 `_docker_run_isolated` 共用容器生命週期管理，於外層 `finally:` 內先嘗試 `docker cp` 取回指定輸出（`--docker-artifact-json-out <path>`），確認 `copied`/`rc` 且不遮蔽主錯誤後，再於內層 `finally:` 執行 `docker rm -f`。
 - `--mode output-form`：
   - 分別在 `CLEAN`、`CI=true`、`FORCE_COLOR=1`、`PY_COLORS=1` 下以獨立 `--basetemp` 執行測試。預設平行執行，若出現非逾時失敗則依序重跑並記錄雙結果（皆通過時回 exit `0`、`overall_status="PASS_WITH_PARALLEL_INTERFERENCE"` 且禁止寫入快取）。
 
 ### 3. `dso-pack`
 - **`TD-153`（3）`SPEC_TABLES` 門檻（`check_spec_review_gate`）**：當變更檔案或補丁觸及 `scripts/` 且未帶 `--closed-loop-exempt <reason>` 時，強制要求 `--spec-review-ref`（`M-YYMMDD-HHMM-...`）與 `--spec-file-sha256`（64-hex），缺者回 exit `1`（`MISSING_SPEC_REVIEW_GATE`）。
-- **`TD-153`（1）突變前檢核**：執行 `check_test_order_fast_first` 確保快速單元測試位於慢速整合測試之前，並在需要時先以相同 `--max-mutants`／`--qualname` 執行 Base `diff_ast_mutate.py --list`，寫入 `mutant_list_count`。
+- **`TD-153`（1）＋`TD-157 (4)` 突變前檢核**：執行 `check_test_order_fast_first`（以 `name.lower().split("_")` 依底線區段精準比對 `FAST_NAME_HINTS`／`SLOW_NAME_HINTS`，避免 `junit`/`breakfast`/`helpful` 子字串誤判，同時保留 `fast_names` 覆寫）確保快速單元測試位於慢速整合測試之前，並在需要時先以相同 `--max-mutants`／`--qualname` 執行 Base `diff_ast_mutate.py --list`，寫入 `mutant_list_count`。
+- **`TD-157 (7)` `--test-map` 基準時間守衛（`check_test_map_baseline_budget`，預設 `120.0s`）**：傳入 `--test-map <json>` 時無任何繞過旗標，直接複用 `diff_ast_mutate.load_test_map`／`resolve_tests_for_file` 檢查變動非測試 `.py` 覆蓋（缺映射立即回 exit `1` `TEST_MAP_UNMAPPED`）；於隔離複本搭配與 `dso_verify`／`diff_ast_mutate` 一致之基準清潔環境（`_build_dso_baseline_env`，並經 `validate_external_dir` 與 `validate_temp_dir_max_path(..., 146)` 檢查 `--temp-dir`）執行 `pytest -q --durations=0`，逾 `--baseline-probe-timeout` 回 exit `3` `TEST_MAP_BASELINE_TIMEOUT`、非 0 回 exit `1` `TEST_MAP_BASELINE_FAILED`、實測超過 `--baseline-max-sec` 立即於建包前停下並回 exit `1` `TEST_MAP_BASELINE_EXCEEDED` 附上降序 `slowest_files`（由 `parse_pytest_durations_by_file` 解析）。
 - **`TD-127` 雙環境矩陣核對**：檢查 `--base-matrix-json` 與 `--cand-matrix-json`；若任一為 `NOT_RUN_PLATFORM` 且允許免除時，強制於 `EVIDENCE_MANIFEST.json` 寫入 `linux_evidence="PENDING_SO"`；若未帶 `--allow-not-run-platform` 則回 exit `1`。
 - **可重現 ZIP（`build_reproducible_pack`）**：POSIX 字典序、`0o644` 權限、預設固定時間戳 `(1980, 1, 1, 0, 0, 0)`（`--zip-entry-time taiwan` 可切換為台灣時間戳以相容 `files_ready_v6.py` 之 Downloads 檢查），產出 `EVIDENCE_MANIFEST.json` 與 `SHA256SUMS.txt`；對 `..`/反斜線/冒號/symlink/Windows 保留字 fail-closed 回 exit `2`。
-- **`TD-153`（2）＋`A1` 雙環境 Step D**：當 `--run-dual-dso-verify` 啟用時，針對產出 ZIP 在本機環境與離線 Docker Linux 2-CPU 各自執行 Base `scripts/dso_verify.py`，預設循序執行（`--parallel-dual` 為 opt-in），驗證兩者皆 `VERIFIED`、`SURVIVED == 0` 且 `canonical_sha256` 與 `content_canonical_sha256` 完全一致。
+- **`TD-153`（2）＋`A1`＋`TD-157 (6)` 雙環境 Step D**：當 `--run-dual-dso-verify` 啟用時，針對產出 ZIP 在本機環境（支援 `--max-mutants`、`--test-map`、`--accept`、`--mutate-test-cmd`、`--host-dso-json-out`）與離線 Docker Linux 2-CPU（`_run_docker_dso_verify` 透過 `git bundle` 精確保留 `base_oid`、轉傳測試參數，並於 `finally:` 無條件 `docker cp` 取回 `--docker-dso-json-out`）各自執行 Base `scripts/dso_verify.py`，預設循序執行（`--parallel-dual` 為 opt-in），驗證兩者皆 `VERIFIED`、`SURVIVED == 0`、`caught_timeout == 0` 且 `canonical_sha256` 與 `content_canonical_sha256` 完全一致。
 
 ### 4. `ci-parse`（`B-5`）
 - 嚴格僅接收 GitHub Actions REST API 原始 JSON（`--run-json`、`--jobs-json`）與雙 job 原始日誌（`--verify-log`、`--gateway-log`），零引用 repo 外任何腳本。
