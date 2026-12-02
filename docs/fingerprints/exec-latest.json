@@ -1,5 +1,5 @@
 {
-  "base_head": "c479dab",
+  "base_head": "cb015e9",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 451,
-      "sha256": "ce2f67338aed190e8adaa9f781c5e4c5f8b21a2778198fc2eb76bd4a74e306c8"
+      "lines": 452,
+      "sha256": "7f2d3f68d1d416e326cfd05246262f098ecfb53bd43e7684e6ffbd5d44535e8f"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 421,
-      "sha256": "596ba7a834d0808f65ffeb2434466c186a51e149b248f90a37785ea7c0239242"
+      "lines": 422,
+      "sha256": "fb68d8f7a45a1f0a4d4dbd86c3d66b56b46777288318c0c97c078b69548bcd3c"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "1813a20e0a78ae4d77775d78fefabf9467d7d13e64d256b6da596f8929948103"
+      "sha256": "e9d16f0b35bc62fdbdcb70e1261564b5ed0d9b0b7e9cd2a0c9d65e1d626bc353"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 221,
-      "sha256": "7add7af7a4b520e476971f8ffc65a04feca7bfecca376145cd3d24bb2ccd4307"
+      "lines": 223,
+      "sha256": "f7011e2cda2dbc3a0bb06d72861335dad7f1e498608670b3f1c59789f54dadbe"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6512,
-      "sha256": "04b8931ff11b7cd9553cf35a6baa92c1bf0766582c320d96320ed72b0e1fd826"
+      "lines": 6513,
+      "sha256": "1be13e4fcba787e42f9dd78ffd86e64cd8ddec35030fd7fb39ef26acb0851a02"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1413,8 +1413,8 @@
         "# colour variables, see test_collection_is_not_affected_by_the_ci_and_colour_forms; a PYTEST_ADDOPTS that changes it (-q, -v,",
         "# -p no:terminal) fails closed on the total count (COLLECT_COUNT_MISMATCH)."
       ],
-      "lines": 504,
-      "sha256": "c3a0e9b61762b73f8e2a54f7b9fbabb878db3229554a50c48658f41a0149aee0"
+      "lines": 678,
+      "sha256": "2aa7d129f4d737cb94e6e4b666acf52dfdb49a66914d5a2f554d21dd9be2bd2e"
     },
     "scripts/gate_durations.py": {
       "fences": 0,
@@ -1620,8 +1620,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 410,
-      "sha256": "14e708b208b61322353fe7ddf2ec5d04a9c95839d490ad4b407ac860801448aa"
+      "lines": 577,
+      "sha256": "1f9dfb8095c19469f72b59ccd22b4d2cb7eee43d884e38469e61b95e2c049ac3"
     },
     "scripts/s1_recover.py": {
       "fences": 0,
@@ -1912,8 +1912,8 @@
         "# -*- coding: utf-8 -*-",
         "# B-119 G1: a stat failure other than absence is reported distinctly and still holds."
       ],
-      "lines": 280,
-      "sha256": "cc14c3fa73c4ae955f1836302d582496a298a660ac7fd6bea323670e81599a4e"
+      "lines": 303,
+      "sha256": "d50a7249d393fdcd6075214cb6af405a8a6e363c5b5f85d2753be994922c1faf"
     },
     "scripts/tests/test_candidate_check.py": {
       "fences": 0,
@@ -2153,6 +2153,7 @@
     "scripts/tests/test_gate4_groups.py": {
       "fences": 0,
       "headings": [
+        "# ---- Fast unit tests (MUST precede any test with 'full'/'slow'/'e2e' per TD-153 (1)) ----",
         "# ---- C1 -----------------------------------------------------------------------------------------------------------",
         "# ---- C2 -----------------------------------------------------------------------------------------------------------",
         "# ---- C3 -----------------------------------------------------------------------------------------------------------",
@@ -2169,10 +2170,11 @@
         "#   C12c the deadline counts from `started` (start of verify_all), not from the grouped start   test_started_*",
         "#   C12d a typed JSON record is written beside the raw output, only when the runner variable is set; write",
         "#        failure prints one fixed line and never changes the gate result           test_record_*",
-        "#   C12e verify_all hands its start time to the grouped run                         test_verify_all_passes_*"
+        "#   C12e verify_all hands its start time to the grouped run                         test_verify_all_passes_*",
+        "# ---- Failed artifact preservation tests (TD-135 R2) ------------------------------------------------------------------"
       ],
-      "lines": 711,
-      "sha256": "84fe4723e757c049ed670736d108a0b8b9f9c9e86f93af72b34d6433b728cc10"
+      "lines": 1195,
+      "sha256": "645ecae686d89aee419a339656aeef85211adce0c25d0eca42b7fb51caa88700"
     },
     "scripts/tests/test_gate_durations.py": {
       "fences": 0,
@@ -2457,10 +2459,11 @@
     "scripts/tests/test_s1_full_capture.py": {
       "fences": 0,
       "headings": [
-        "# -*- coding: utf-8 -*-"
+        "# -*- coding: utf-8 -*-",
+        "# ---- Fast unit tests (MUST precede integration tests per TD-153 (1)) ----"
       ],
-      "lines": 385,
-      "sha256": "b64cc79383668e6b6d96d9bab39e17cd65b728d89eca69869ba5db31be63a9be"
+      "lines": 833,
+      "sha256": "d595edd838e60db6a8d325d806527b86316a4df324ff939402b3a9d6048ddbd1"
     },
     "scripts/tests/test_s1_recover.py": {
       "fences": 0,
@@ -2771,7 +2774,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-02T05:05:05Z",
+  "generated_at": "2026-12-02T13:23:27Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

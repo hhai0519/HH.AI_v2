@@ -72,10 +72,13 @@ class FakeRunner:
     def __call__(self, cmd, cwd, timeout, env=None, merge_stderr=False, capture_path=None, **kw):
         self.calls.append((list(cmd), timeout))
         if '--collect-only' in cmd:
-            if self.collect_override is not None:
-                return self.collect_override
-            return SimpleNamespace(returncode=0, timed_out=False, launch_error=None,
-                                   stdout=collect_text(self.ids).encode(), stderr=b'', kill_status='NOT_NEEDED')
+            res = self.collect_override if self.collect_override is not None else SimpleNamespace(
+                returncode=0, timed_out=False, launch_error=None,
+                stdout=collect_text(self.ids).encode(), stderr=b'', kill_status='NOT_NEEDED')
+            if capture_path:
+                with open(capture_path, 'wb') as ch:
+                    ch.write(res.stdout)
+            return res
         name = os.path.basename(cmd[cmd.index('--basetemp') + 1])[len('bt-'):]
         self.cmds[name] = list(cmd)
         files = [a for a in cmd if a.endswith('.py')]
@@ -89,6 +92,9 @@ class FakeRunner:
         if spec['junit']:
             write_junit(cmd[cmd.index('--junitxml') + 1], spec['tests'], spec['failures'], spec['errors'], spec['skipped'],
                         spec['cases'])
+        if capture_path:
+            with open(capture_path, 'wb') as ch:
+                ch.write(spec['out'].encode())
         return SimpleNamespace(returncode=spec['rc'], timed_out=spec['timed_out'], launch_error=spec['launch_error'],
                                stdout=spec['out'].encode(), stderr=b'', kill_status='NOT_NEEDED')
 
@@ -109,6 +115,291 @@ def run(runner, tmp_path, cpu=8, **kw):
     rc = g.run_grouped(CMD, {}, str(tmp_path), cpu_count=cpu, runner=runner, out=lines.append,
                        tmp_parent=str(tmp_path), **kw)
     return rc, '\n'.join(lines)
+
+
+# ---- Fast unit tests (MUST precede any test with 'full'/'slow'/'e2e' per TD-153 (1)) ----
+def test_fast_unit_is_path_inside_handles_equal_child_sibling_and_cross_drive(tmp_path, monkeypatch):
+    p = normalize_path(tmp_path / 'parent')
+    p.mkdir()
+    assert g._is_path_inside(p, p)
+    assert g._is_path_inside(p / 'sub', p)
+    assert not g._is_path_inside(normalize_path(tmp_path / 'parent2'), p)
+    assert g._is_path_inside('C:\\a', 'D:\\b') is False
+    monkeypatch.setattr(os.path, 'commonpath', lambda _paths: (_ for _ in ()).throw(ValueError('cross')))
+    assert g._is_path_inside(p, p) is False
+
+
+def test_fast_unit_resolve_preserve_dir_precedence_and_rejections(tmp_path, monkeypatch):
+    tp = normalize_path(tmp_path / 'work_tmp')
+    tp.mkdir()
+    ext = normalize_path(tmp_path / 'ext_failed')
+    ext.mkdir()
+    env = {'TEMP': str(normalize_path(tmp_path / 'host_tmp')), g.FAILED_PRESERVE_ENV: str(ext)}
+    # Explicit preserve_dir wins over env
+    p1 = normalize_path(tmp_path / 'explicit')
+    assert g._resolve_preserve_dir(env, str(p1), str(tp)) == (os.path.abspath(str(p1)), None)
+    # Env var wins over TEMP
+    assert g._resolve_preserve_dir(env, None, str(tp)) == (os.path.abspath(str(ext)), None)
+    # tmp_parent=None allowed
+    assert g._resolve_preserve_dir({}, str(ext), None) == (os.path.abspath(str(ext)), None)
+    # 4-tier fallback chain: TEMP > TMP > TMPDIR > tempfile.gettempdir()
+    t1 = str(normalize_path(tmp_path / 't1'))
+    t2 = str(normalize_path(tmp_path / 't2'))
+    t3 = str(normalize_path(tmp_path / 't3'))
+    t4 = str(normalize_path(tmp_path / 't4'))
+    assert g._resolve_preserve_dir({'TEMP': t1, 'TMP': t2, 'TMPDIR': t3}, None, str(tp)) == (os.path.abspath(os.path.join(t1, g.FAILED_PRESERVE_SUBDIR)), None)
+    assert g._resolve_preserve_dir({'TMP': t2, 'TMPDIR': t3}, None, str(tp)) == (os.path.abspath(os.path.join(t2, g.FAILED_PRESERVE_SUBDIR)), None)
+    assert g._resolve_preserve_dir({'TMPDIR': t3}, None, str(tp)) == (os.path.abspath(os.path.join(t3, g.FAILED_PRESERVE_SUBDIR)), None)
+    monkeypatch.setattr(tempfile, 'gettempdir', lambda: t4)
+    assert g._resolve_preserve_dir({}, None, str(tp)) == (os.path.abspath(os.path.join(t4, g.FAILED_PRESERVE_SUBDIR)), None)
+    monkeypatch.undo()
+    # Non-str, empty, whitespace-only rejected as UNWRITABLE
+    assert g._resolve_preserve_dir({}, 123, str(tp)) == (None, 'UNWRITABLE')
+    assert g._resolve_preserve_dir({}, '', str(tp)) == (None, 'UNWRITABLE')
+    assert g._resolve_preserve_dir({}, '   ', str(tp)) == (None, 'UNWRITABLE')
+    # Overlap with tmp_parent rejected as TMP_OVERLAP
+    assert g._resolve_preserve_dir({}, str(tp), str(tp)) == (None, 'TMP_OVERLAP')
+    assert g._resolve_preserve_dir({}, str(tp / 'sub'), str(tp)) == (None, 'TMP_OVERLAP')
+    # Existing regular file or symlinked dir rejected as UNWRITABLE
+    reg = normalize_path(tmp_path / 'reg_file')
+    reg.write_bytes(b'x')
+    assert g._resolve_preserve_dir({}, str(reg), str(tp)) == (None, 'UNWRITABLE')
+    monkeypatch.setattr(os.path, 'islink', lambda p: str(p) == str(ext))
+    assert g._resolve_preserve_dir({}, str(ext), str(tp)) == (None, 'UNWRITABLE')
+
+
+def test_fast_unit_evict_failed_preserve_dir_caps(tmp_path, monkeypatch):
+    base = normalize_path(tmp_path / 'evict_base')
+    base.mkdir()
+    # Boundary on incoming_bytes > max_total_bytes (== succeeds, +1 fails)
+    assert g._evict_failed_preserve_dir(str(base), 50, max_runs=2, max_total_bytes=50) is True
+    assert g._evict_failed_preserve_dir(str(base), 51, max_runs=2, max_total_bytes=50) is False
+    # Unrelated directory and non-dir matching prefix must be ignored and survive
+    keep_dir = base / 'keep_other_dir'
+    keep_dir.mkdir()
+    (keep_dir / 'note.txt').write_bytes(b'Z' * 100)
+    prefix_file = base / (g.FAILED_RUN_PREFIX + 'notadir')
+    prefix_file.write_bytes(b'Z' * 100)
+    # Exact boundary total + incoming == max_total_bytes triggers 0 evictions (kills size=0->1 & > -> >=)
+    d0 = base / (g.FAILED_RUN_PREFIX + '20260101T000001Z-1-0001')
+    d1 = base / (g.FAILED_RUN_PREFIX + '20260101T000002Z-1-0002')
+    for idx, d in enumerate((d0, d1)):
+        d.mkdir()
+        (d / 'sub').mkdir()
+        (d / 'sub' / 'a.out').write_bytes(b'X' * 15)
+        os.utime(d, (1000 + idx * 10, 1000 + idx * 10))
+    assert g._evict_failed_preserve_dir(str(base), 20, max_runs=5, max_total_bytes=50) is True
+    assert d0.exists() and d1.exists()
+    # Multi-dir partial eviction by mtime even when oldest name sorts LAST lexicographically
+    d_old = base / (g.FAILED_RUN_PREFIX + 'z_oldest')
+    d_old.mkdir()
+    (d_old / 'f.out').write_bytes(b'Y' * 20)
+    os.utime(d_old, (500, 500))
+    # Total is 15 + 15 + 20 = 50; incoming = 20, max_total = 60 -> evicts ONLY d_old
+    orig_scandir = os.scandir
+    orig_walk = os.walk
+    scandir_flags = []
+    class CheckedEntry:
+        def __init__(self, inner):
+            self._inner = inner
+            self.name = inner.name
+            self.path = inner.path
+        def is_dir(self, *a, **kw):
+            assert kw.get('follow_symlinks') is False
+            scandir_flags.append(('is_dir', kw.get('follow_symlinks')))
+            return self._inner.is_dir(*a, **kw)
+        def stat(self, *a, **kw):
+            assert kw.get('follow_symlinks') is False
+            scandir_flags.append(('stat', kw.get('follow_symlinks')))
+            return self._inner.stat(*a, **kw)
+    class CheckedScandir:
+        def __init__(self, ctx):
+            self._ctx = ctx
+        def __enter__(self):
+            entries = sorted(list(self._ctx.__enter__()), key=lambda e: e.stat(follow_symlinks=False).st_mtime_ns, reverse=True)
+            return [CheckedEntry(e) for e in entries]
+        def __exit__(self, *exc):
+            return self._ctx.__exit__(*exc)
+    monkeypatch.setattr(os, 'scandir', lambda p: CheckedScandir(orig_scandir(p)) if os.path.normcase(str(p)) == os.path.normcase(str(base)) else orig_scandir(p))
+    def checked_walk(top, **kw):
+        if 'onerror' not in kw:
+            assert kw.get('followlinks') is False
+            scandir_flags.append(('walk', kw.get('followlinks')))
+        return orig_walk(top, **kw)
+    monkeypatch.setattr(os, 'walk', checked_walk)
+    assert g._evict_failed_preserve_dir(str(base), 20, max_runs=10, max_total_bytes=60) is True
+    monkeypatch.undo()
+    assert not d_old.exists() and d0.exists() and d1.exists()
+    assert keep_dir.exists() and prefix_file.is_file()
+    assert ('is_dir', False) in scandir_flags and ('stat', False) in scandir_flags and ('walk', False) in scandir_flags
+
+
+def test_fast_unit_preserve_failed_artifacts_and_run_branches(tmp_path, monkeypatch):
+    import threading
+    work = normalize_path(tmp_path / 'work')
+    work.mkdir()
+    # Direct _preserve_failed_artifacts checks: return value, manifest fields, exact boundary, reparse skip, size_cap with manifest
+    src_root = normalize_path(tmp_path / 'src_root')
+    src_root.mkdir()
+    (src_root / 'g1.xml').write_bytes(b'<testsuite tests="1" failures="1"/>')
+    (src_root / 'g1.out').write_bytes(b'12345')
+    (src_root / 'g2.out').write_bytes(b'123456')  # exceeds max_file_bytes=5
+    (src_root / 'dir.out').mkdir()
+    pdir = normalize_path(tmp_path / 'direct_pdir')
+    lines = []
+    before_seq = g._PRESERVE_SEQ
+    rd1 = g._preserve_failed_artifacts(str(src_root), {}, str(pdir), str(work), ['g1'], ['g1:EXIT_1'], lines.append,
+                                       max_file_bytes=100, max_total_bytes=4096)
+    assert isinstance(rd1, str) and os.path.isdir(rd1) and g._PRESERVE_SEQ == before_seq + 1
+    assert lines == ['GATE4_FAILED_ARTIFACTS_SAVED dir=' + rd1]
+    m1 = json.loads((normalize_path(rd1) / 'manifest.json').read_text(encoding='utf-8'))
+    assert m1['schema_version'] == 1 and m1['truncated'] is False
+    assert {f['name']: (f['bytes'], f['sha256']) for f in m1['files']} == {
+        'g1.xml': (len(b'<testsuite tests="1" failures="1"/>'), g.hashlib.sha256(b'<testsuite tests="1" failures="1"/>').hexdigest()),
+        'g1.out': (5, g.hashlib.sha256(b'12345').hexdigest()),
+    }
+    # Second call into existing base_dir succeeds (exist_ok=True), increments seq strictly, and enforces > (not >=)
+    rd2 = g._preserve_failed_artifacts(str(src_root), {}, str(pdir), str(work), ['g1', 'g2'], ['g1:EXIT_1'], lines.append,
+                                       max_file_bytes=5, max_total_bytes=4096)
+    assert isinstance(rd2, str) and rd2 != rd1 and g._PRESERVE_SEQ == before_seq + 2
+    seq1 = int(os.path.basename(rd1).rsplit('-', 1)[1])
+    seq2 = int(os.path.basename(rd2).rsplit('-', 1)[1])
+    assert seq2 == seq1 + 1
+    m2 = json.loads((normalize_path(rd2) / 'manifest.json').read_text(encoding='utf-8'))
+    assert m2['truncated'] is True and any(x['name'] == 'g2.out' for x in m2['skipped_large'])
+    assert [f['name'] for f in m2['files']] == ['g1.out']
+    # Non-regular directory & reparse-attribute XML skipped, while st_file_attributes=None is still saved
+    (src_root / 'g3.xml').mkdir()
+    orig_lstat = os.lstat
+    class ReparseStat:
+        def __init__(self, st, attr):
+            self.st_mode = st.st_mode
+            self.st_size = st.st_size
+            self.st_file_attributes = attr
+    monkeypatch.setattr(os, 'lstat', lambda p: ReparseStat(orig_lstat(p), (getattr(orig_lstat(p), 'st_file_attributes', 0) or 0) | g.WIN_REPARSE_ATTR) if os.path.basename(str(p)) == 'g1.xml' else orig_lstat(p))
+    rd3 = g._preserve_failed_artifacts(str(src_root), {}, str(pdir), str(work), ['g1', 'g3'], ['g1:EXIT_1'], lambda _x: None,
+                                       max_file_bytes=65536, max_total_bytes=131072)
+    monkeypatch.undo()
+    m3 = json.loads((normalize_path(rd3) / 'manifest.json').read_text(encoding='utf-8'))
+    assert m3['truncated'] is False and m3['skipped_large'] == [] and [f['name'] for f in m3['files']] == ['g1.out']
+    for good_attr in (None, 0x20):
+        monkeypatch.setattr(os, 'lstat', lambda p, _a=good_attr: ReparseStat(orig_lstat(p), _a) if os.path.basename(str(p)) == 'g1.xml' else orig_lstat(p))
+        rd3_ok = g._preserve_failed_artifacts(str(src_root), {}, str(pdir), str(work), ['g1'], ['g1:EXIT_1'], lambda _x: None,
+                                              max_file_bytes=100, max_total_bytes=4096)
+        monkeypatch.undo()
+        m3_ok = json.loads((normalize_path(rd3_ok) / 'manifest.json').read_text(encoding='utf-8'))
+        assert {f['name'] for f in m3_ok['files']} == {'g1.xml', 'g1.out'}
+    # Manifest bytes push incoming_bytes over cap (payload=5 <= cap=50 < payload + manifest)
+    lines_cap = []
+    rd_cap = g._preserve_failed_artifacts(str(src_root), {}, str(pdir), str(work), ['g1'], ['g1:EXIT_1'], lines_cap.append,
+                                          max_file_bytes=5, max_total_bytes=50)
+    assert rd_cap is None and lines_cap == ['GATE4_FAILED_ARTIFACTS_UNAVAILABLE reason=SIZE_CAP']
+
+    # Fast FakeRunner branches in _run
+    p_pass = normalize_path(tmp_path / 'run_pass')
+    lines_pass = []
+    rc_pass = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids()), out=lines_pass.append,
+                            tmp_parent=str(work), timings_path=str(work / 'none.json'), sequential=SEQ, heartbeat_sec=0,
+                            preserve_dir=str(p_pass))
+    assert rc_pass == 0 and not p_pass.exists() and 'GATE4_FAILED_ARTIFACTS_' not in '\n'.join(lines_pass)
+
+    # Single-group isolated failure modes on g2 (seq, g1, g3, g4 pass)
+    failure_specs = [
+        ('rc_and_fail', dict(rc=1, failures=1)),
+        ('nonzero_rc_only', dict(rc=3, failures=0, errors=0, junit=True)),
+        ('failures_with_rc0', dict(rc=0, failures=1, errors=0, junit=True)),
+        ('junit_missing_only', dict(rc=0, failures=0, junit=False)),
+        ('timed_out_only', dict(rc=0, timed_out=True, launch_error=None, junit=True)),
+        ('launch_err_only', dict(rc=None, launch_error='OSError', timed_out=False, junit=True)),
+    ]
+    for label, over in failure_specs:
+        pd = normalize_path(tmp_path / ('pd_' + label))
+        ls = []
+        rc = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids(), {'g2': over}), out=ls.append,
+                           tmp_parent=str(work), timings_path=str(work / 'none.json'), sequential=SEQ, heartbeat_sec=0,
+                           preserve_dir=str(pd))
+        assert rc == 1, label
+        sd = next(pd.iterdir())
+        mf = json.loads((sd / 'manifest.json').read_text(encoding='utf-8'))
+        assert mf['failed_groups'] == ['g2'], (label, mf)
+        assert not (sd / 'collect.out').exists() and not (sd / 'g1.out').exists(), label
+
+    # COLLECT_COUNT_MISMATCH preserves collect.out with include_collect=True
+    pd_ccm = normalize_path(tmp_path / 'pd_ccm')
+    ccm_override = SimpleNamespace(returncode=0, timed_out=False, launch_error=None,
+                                   stdout=collect_text(nodeids(), declared=len(nodeids()) + 1).encode(),
+                                   stderr=b'', kill_status='NOT_NEEDED')
+    ls_ccm = []
+    rc_ccm = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids(), collect_override=ccm_override),
+                           out=ls_ccm.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                           sequential=SEQ, heartbeat_sec=0, preserve_dir=str(pd_ccm))
+    assert rc_ccm == 1 and 'COLLECT_COUNT_MISMATCH' in '\n'.join(ls_ccm)
+    assert (next(pd_ccm.iterdir()) / 'collect.out').is_file()
+
+    # COUNT_MISMATCH (no single group failed) preserves collect.out and all groups
+    pd_cm = normalize_path(tmp_path / 'pd_cm')
+    rc_cm = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids(), {'g2': dict(tests=99)}), out=lambda _x: None,
+                          tmp_parent=str(work), timings_path=str(work / 'none.json'), sequential=SEQ, heartbeat_sec=0,
+                          preserve_dir=str(pd_cm))
+    assert rc_cm == 1
+    sd_cm = next(pd_cm.iterdir())
+    assert (sd_cm / 'collect.out').is_file() and (sd_cm / 'g1.xml').is_file() and (sd_cm / 'g2.xml').is_file()
+
+    # NO_RESULT when g2 worker raises before storing result
+    base_fr = FakeRunner(nodeids())
+    def crashing_runner(cmd, cwd, timeout, env=None, merge_stderr=False, capture_path=None, **kw):
+        if '--basetemp' in cmd and os.path.basename(cmd[cmd.index('--basetemp') + 1]) == 'bt-g2':
+            raise RuntimeError('synthetic worker crash')
+        return base_fr(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr, capture_path=capture_path)
+    monkeypatch.setattr(threading, 'excepthook', lambda _args: None)
+    pd_nr = normalize_path(tmp_path / 'pd_no_result')
+    ls_nr = []
+    rc_nr = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=crashing_runner, out=ls_nr.append,
+                          tmp_parent=str(work), timings_path=str(work / 'none.json'), sequential=SEQ, heartbeat_sec=0,
+                          preserve_dir=str(pd_nr))
+    assert rc_nr == 1 and 'g2:NO_RESULT' in '\n'.join(ls_nr)
+    sd_nr = next(pd_nr.iterdir())
+    assert json.loads((sd_nr / 'manifest.json').read_text(encoding='utf-8'))['failed_groups'] == ['g2']
+    assert not (sd_nr / 'collect.out').exists()
+
+
+def test_fast_unit_gate_report_compat_with_failed_artifacts_lines(tmp_path):
+    import gate_report as gr
+    raw_base = (
+        'GATE4_GROUPS mode=GROUPED groups=2 cpu_groups=4 collected=2 files=2 sequential_files=0 timings=0(UNAVAILABLE)\n'
+        'GATE4_GROUP name=g1 rc=0 sec=0.1 files=1 tests=1\n'
+        'GATE4_GROUP name=g2 rc=1 sec=0.2 files=1 tests=1\n'
+        '=========================== short test summary info ===========================\n'
+        'FAILED scripts/tests/test_sample.py::test_boom - assert False\n'
+    )
+    tail = (
+        'GATE4_GROUPS_RESULT status=FAIL collected=2 counted=2 passed=1 skipped=0 failures=1 errors=0 '
+        'phase1_sec=0.0 groups_sec=0.3 total_sec=0.4 reasons=g2:EXIT_1,g2:FAILED_TESTS\n'
+    )
+    saved_line = 'GATE4_FAILED_ARTIFACTS_SAVED dir=C:\\Temp\\hhai-gate4-failed\\hhai-g4fail-1\n'
+    unavail_line = 'GATE4_FAILED_ARTIFACTS_UNAVAILABLE reason=UNWRITABLE\n'
+    assert gr.parse_failed_rows(raw_base + saved_line + tail) == gr.parse_failed_rows(raw_base + tail)
+    assert gr.parse_failed_rows(raw_base + unavail_line + tail) == gr.parse_failed_rows(raw_base + tail)
+    git_dir = tmp_path / '.git'
+    git_dir.mkdir()
+    raw_path = git_dir / 'T-local-gates.txt.precommit-run1-gate4.raw'
+    rec_path = str(raw_path) + g.RECORD_SUFFIX
+    doc = {
+        'schema_version': 1, 'status': 'FAIL', 'collected': 2, 'counted': 2, 'passed': 1,
+        'skipped': 0, 'failures': 1, 'errors': 0, 'phase1_sec': 0.0, 'groups_sec': 0.3,
+        'total_sec': 0.4, 'reasons': ['g2:EXIT_1'],
+        'groups': [{'name': 'g1', 'rc': 0, 'sec': 0.1, 'files': 1, 'tests': 1},
+                   {'name': 'g2', 'rc': 1, 'sec': 0.2, 'files': 1, 'tests': 1}],
+    }
+    with open(rec_path, 'wb') as rec_f:
+        rec_f.write((json.dumps(doc) + '\n').encode('utf-8'))
+    raw_path.write_bytes((raw_base + tail).encode('utf-8'))
+    lines_without = gr.failed_list_lines(str(tmp_path), 'T', 'precommit', 'PRECOMMIT_NONZERO')
+    groups_without = gr.groups_lines(str(tmp_path), 'T', 'precommit')
+    raw_path.write_bytes((raw_base + saved_line + tail).encode('utf-8'))
+    lines_with = gr.failed_list_lines(str(tmp_path), 'T', 'precommit', 'PRECOMMIT_NONZERO')
+    groups_with = gr.groups_lines(str(tmp_path), 'T', 'precommit')
+    assert lines_with == lines_without and groups_with == groups_without
 
 
 # ---- C1 -----------------------------------------------------------------------------------------------------------
@@ -709,3 +1000,196 @@ def test_run_grouped_tmp_parent_guard_catches_missing_and_none_calls():
     assert _run_grouped_missing_tmp_parent(bad_direct, 'b.py') == [('b.py', 1)]
     assert _run_grouped_missing_tmp_parent(bad_none, 'c.py') == [('c.py', 1)]
     assert _run_grouped_missing_tmp_parent(good, 'd.py') == []
+
+
+# ---- Failed artifact preservation tests (TD-135 R2) ------------------------------------------------------------------
+def test_failed_preserve_pass_leaves_no_files(tmp_path):
+    work = normalize_path(tmp_path / 'work')
+    work.mkdir()
+    preserve_root = normalize_path(tmp_path / 'preserve_pass')
+    suite = make_suite(work, bad=False)
+    before = sorted(p.name for p in work.iterdir())
+    rc, text = real_run(work, suite, preserve_dir=str(preserve_root))
+    assert rc == 0 and not preserve_root.exists()
+    assert 'GATE4_FAILED_ARTIFACTS_' not in text
+    assert sorted(p.name for p in work.iterdir()) == before
+
+    preserve_env = normalize_path(tmp_path / 'preserve_env_pass')
+    lines = []
+    rc2 = g.run_grouped(CMD, {g.FAILED_PRESERVE_ENV: str(preserve_env)}, str(work), cpu_count=8,
+                        runner=FakeRunner(nodeids()), out=lines.append, tmp_parent=str(work),
+                        timings_path=str(work / 'none.json'), sequential=SEQ, heartbeat_sec=0)
+    assert rc2 == 0 and not preserve_env.exists() and 'GATE4_FAILED_ARTIFACTS_' not in '\n'.join(lines)
+
+
+def test_failed_preserve_keeps_only_failed_groups_junit_and_out(tmp_path):
+    work = normalize_path(tmp_path / 'work')
+    work.mkdir()
+    preserve_root = normalize_path(tmp_path / 'preserve_fail')
+    suite = make_suite(work, bad=True)
+    before = sorted(p.name for p in work.iterdir())
+    rc, text = real_run(work, suite, preserve_dir=str(preserve_root))
+    assert rc == 1
+    assert sorted(p.name for p in work.iterdir()) == before
+    assert 'GATE4_FAILED_ARTIFACTS_SAVED dir=' in text
+    assert text.index('GATE4_FAILED_ARTIFACTS_SAVED dir=') < text.index('GATE4_GROUPS_RESULT')
+    assert 'ALL' not in text.split('GATE4_GROUPS_RESULT')[-1]
+
+    saved_dirs = list(preserve_root.iterdir())
+    assert len(saved_dirs) == 1
+    sdir = saved_dirs[0]
+    manifest = json.loads((sdir / 'manifest.json').read_text(encoding='utf-8'))
+    assert manifest['schema_version'] == 1 and manifest['truncated'] is False
+    assert len(manifest['failed_groups']) == 1 and len(manifest['files']) == 2
+    fg = manifest['failed_groups'][0]
+    other = 'g2' if fg == 'g1' else 'g1'
+    assert (sdir / (fg + '.xml')).is_file() and (sdir / (fg + '.out')).is_file()
+    assert not (sdir / (other + '.xml')).exists() and not (sdir / (other + '.out')).exists()
+    xml_root = ET.parse(sdir / (fg + '.xml')).getroot()
+    suites = [xml_root] if xml_root.tag == 'testsuite' else list(xml_root.iter('testsuite'))
+    assert sum(int(s.attrib['failures']) for s in suites) == 1
+    out_txt = (sdir / (fg + '.out')).read_text(encoding='utf-8')
+    assert 'test_bad' in out_txt
+
+
+def test_failed_preserve_unwritable_keeps_verdict_unchanged(tmp_path, monkeypatch):
+    work = normalize_path(tmp_path / 'work')
+    work.mkdir()
+    blocker = normalize_path(tmp_path / 'not_a_dir')
+    blocker.write_bytes(b'occupied')
+    env_block = {g.FAILED_PRESERVE_ENV: str(blocker)}
+    lines_f = []
+    rc_f = g.run_grouped(CMD, env_block, str(work), cpu_count=8, runner=FakeRunner(nodeids(), {'g2': dict(rc=1, failures=1)}),
+                         out=lines_f.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                         sequential=SEQ, heartbeat_sec=0)
+    txt_f = '\n'.join(lines_f)
+    assert rc_f == 1 and 'GATE4_GROUPS_RESULT status=FAIL' in txt_f
+    assert 'GATE4_FAILED_ARTIFACTS_UNAVAILABLE reason=UNWRITABLE' in txt_f
+
+    lines_p = []
+    rc_p = g.run_grouped(CMD, env_block, str(work), cpu_count=8, runner=FakeRunner(nodeids()),
+                         out=lines_p.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                         sequential=SEQ, heartbeat_sec=0)
+    assert rc_p == 0 and 'GATE4_GROUPS_RESULT status=PASS' in '\n'.join(lines_p)
+
+    # Simulate OSError / PermissionError inside copy/makedirs phase on FAIL
+    target_dir = normalize_path(tmp_path / 'perm_fail')
+    monkeypatch.setattr(os, 'makedirs', lambda *a, **kw: (_ for _ in ()).throw(PermissionError(13, 'denied')))
+    lines_e = []
+    rc_e = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids(), {'g1': dict(rc=1, failures=1)}),
+                         out=lines_e.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                         sequential=SEQ, heartbeat_sec=0, preserve_dir=str(target_dir))
+    assert rc_e == 1 and 'GATE4_FAILED_ARTIFACTS_UNAVAILABLE reason=UNWRITABLE' in '\n'.join(lines_e)
+
+
+def test_failed_preserve_refuses_tmp_parent(tmp_path):
+    work = normalize_path(tmp_path / 'work')
+    work.mkdir()
+    for bad_dir in (work, work / 'leak'):
+        before = sorted(p.name for p in work.iterdir())
+        lines = []
+        rc = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids(), {'g1': dict(rc=1, failures=1)}),
+                           out=lines.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                           sequential=SEQ, heartbeat_sec=0, preserve_dir=str(bad_dir))
+        txt = '\n'.join(lines)
+        assert rc == 1 and 'GATE4_FAILED_ARTIFACTS_UNAVAILABLE reason=TMP_OVERLAP' in txt
+        assert sorted(p.name for p in work.iterdir()) == before
+
+
+def test_failed_preserve_evicts_by_run_count_cap(tmp_path):
+    work = normalize_path(tmp_path / 'work')
+    work.mkdir()
+    pdir = normalize_path(tmp_path / 'cap_runs')
+    for i in range(3):
+        lines = []
+        rc = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids(), {'g2': dict(rc=1, failures=1, out=f'run_{i}\n')}),
+                           out=lines.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                           sequential=SEQ, heartbeat_sec=0, preserve_dir=str(pdir), max_failed_runs=2)
+        assert rc == 1
+        dirs = sorted(pdir.iterdir(), key=lambda x: x.name)
+        assert len(dirs) <= 2
+        if i == 0:
+            first_dir_name = dirs[0].name
+    final_names = sorted(x.name for x in pdir.iterdir())
+    assert len(final_names) == 2 and first_dir_name not in final_names
+
+
+def test_failed_preserve_evicts_by_total_size_cap_and_single_file_cap(tmp_path):
+    work = normalize_path(tmp_path / 'work')
+    work.mkdir()
+    pdir = normalize_path(tmp_path / 'cap_size')
+    big_out = 'A' * 400 + '\n'
+    for i in range(3):
+        lines = []
+        rc = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids(), {'g2': dict(rc=1, failures=1, out=big_out)}),
+                           out=lines.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                           sequential=SEQ, heartbeat_sec=0, preserve_dir=str(pdir), max_failed_runs=8,
+                           max_failed_file_bytes=2000, max_failed_total_bytes=2000)
+        assert rc == 1
+    dirs = list(pdir.iterdir())
+    assert len(dirs) == 1
+    # Single run exceeding total cap returns SIZE_CAP and cleans up without changing verdict
+    pdir2 = normalize_path(tmp_path / 'cap_too_big')
+    lines_cap = []
+    rc_cap = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids(), {'g2': dict(rc=1, failures=1, out=big_out)}),
+                           out=lines_cap.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                           sequential=SEQ, heartbeat_sec=0, preserve_dir=str(pdir2), max_failed_runs=8,
+                           max_failed_file_bytes=2000, max_failed_total_bytes=100)
+    assert rc_cap == 1 and 'GATE4_FAILED_ARTIFACTS_UNAVAILABLE reason=SIZE_CAP' in '\n'.join(lines_cap)
+    # Single file exceeding max_failed_file_bytes sets truncated=True
+    pdir3 = normalize_path(tmp_path / 'cap_file')
+    lines_trunc = []
+    rc_tr = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids(), {'g2': dict(rc=1, failures=1, out='Z' * 300)}),
+                          out=lines_trunc.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                          sequential=SEQ, heartbeat_sec=0, preserve_dir=str(pdir3), max_failed_runs=8,
+                          max_failed_file_bytes=250, max_failed_total_bytes=64 * 1024)
+    assert rc_tr == 1
+    m = json.loads((next(pdir3.iterdir()) / 'manifest.json').read_text(encoding='utf-8'))
+    assert m['truncated'] is True and any(x['name'] == 'g2.out' for x in m['skipped_large'])
+
+
+def test_failed_preserve_early_collect_fail_and_count_mismatch(tmp_path):
+    work = normalize_path(tmp_path / 'work')
+    work.mkdir()
+    p1 = normalize_path(tmp_path / 'p_collect')
+    bad_collect = SimpleNamespace(returncode=2, timed_out=False, launch_error=None, stdout=b'collect boom', stderr=b'', kill_status='NOT_NEEDED')
+    def collect_runner(cmd, cwd, timeout, env=None, merge_stderr=False, capture_path=None, **kw):
+        if capture_path:
+            with open(capture_path, 'wb') as ch:
+                ch.write(b'collect boom')
+        return bad_collect
+    lines = []
+    rc = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=collect_runner, out=lines.append, tmp_parent=str(work),
+                       timings_path=str(work / 'none.json'), sequential=SEQ, heartbeat_sec=0, preserve_dir=str(p1))
+    assert rc == 1 and 'COLLECT_FAILED' in '\n'.join(lines)
+    d1 = next(p1.iterdir())
+    assert (d1 / 'collect.out').is_file()
+
+    p2 = normalize_path(tmp_path / 'p_mismatch')
+    lines2 = []
+    rc2 = g.run_grouped(CMD, {}, str(work), cpu_count=8, runner=FakeRunner(nodeids(), {'g2': dict(tests=99)}),
+                        out=lines2.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                        sequential=SEQ, heartbeat_sec=0, preserve_dir=str(p2))
+    assert rc2 == 1 and 'COUNT_MISMATCH' in '\n'.join(lines2)
+    d2 = next(p2.iterdir())
+    assert (d2 / 'g1.xml').is_file() and (d2 / 'g2.xml').is_file()
+
+
+def test_failed_preserve_color_env_and_non_ascii_path(tmp_path):
+    work = normalize_path(tmp_path / 'work')
+    work.mkdir()
+    suite = make_suite(work, bad=True)
+    p_non_ascii = normalize_path(tmp_path / '失敗保留_測試')
+    lines = []
+    with tempfile.TemporaryDirectory() as iso_tmp:
+        env = _isolated_grouped_env(iso_tmp)
+        env['FORCE_COLOR'] = '1'
+        env['PY_COLORS'] = '1'
+        rc = g.run_grouped([sys.executable, '-m', 'pytest', str(suite), '-q'], env, str(work), cpu_count=4,
+                           out=lines.append, tmp_parent=str(work), timings_path=str(work / 'none.json'),
+                           sequential=(), heartbeat_sec=0, preserve_dir=str(p_non_ascii))
+    assert rc == 1
+    sdir = next(p_non_ascii.iterdir())
+    m = json.loads((sdir / 'manifest.json').read_text(encoding='utf-8'))
+    out_raw = (sdir / (m['failed_groups'][0] + '.out')).read_text(encoding='utf-8')
+    assert '\x1b[' not in out_raw

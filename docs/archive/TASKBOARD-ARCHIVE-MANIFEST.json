@@ -1339,6 +1339,22 @@
      "unit_bytes": 1574
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0029.md",
+   "batch": "B117-TD135-R2-CAPTURE-GATE4-R1-261202",
+   "checkpoint_oid": "cb015e948e21bd13d2ffa0675f118d35a0f42d0f",
+   "file_sha256": "1f40313863dc4ea42c91b662600c7c9b45201be84f2400a365b7ca7d7f356cbf",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-AUD-TAKEOVER-STATE-R1-261128",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "3e1c3bc38d7117c5edcfd4a9181aa13d34f97f92840b250baf2032e20632fcb4",
+     "unit_bytes": 2270
+    }
+   ]
   }
  ]
 }

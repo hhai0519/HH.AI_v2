@@ -18,6 +18,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
+import secret_scan
 from s1_evidence import EvidenceError, _guarded_bytes, _create_once, _reject_duplicate, TASK
 
 SHA = re.compile(r'^[a-f0-9]{40}$')
@@ -26,6 +27,16 @@ STAGES = ('focused', 'precommit', 'staged', 'postcommit')
 MAX_ONE = 64 * 1024 * 1024
 MAX_BUNDLE = 128 * 1024 * 1024
 MAX_TOTAL = 192 * 1024 * 1024
+MAX_UNTRACKED_FILE_BYTES = 1 * 1024 * 1024
+MAX_UNTRACKED_TOTAL_BYTES = 4 * 1024 * 1024
+MAX_UNTRACKED_FILES = 32
+GENERATED_ALLOWED_PATHS = ('docs/fingerprints/exec-latest.json', 'docs/governance/execution-record.json')
+FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
+WIN_REPARSE_ATTR = 0x400
+_NO_REPARSE_ATTR = 0
+_OPEN_RO_FLAGS = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0)
+ZIP_FILE_MODE = 0o100644 << 16
+ZIP_COMPRESS_LEVEL = 2
 
 
 class FullCaptureError(Exception):
@@ -198,15 +209,166 @@ def _validate_gate_log(task, files, stage, code):
         raise FullCaptureError('S1_CAPTURE_GATE_STAGE_MISSING')
 
 
+def _extract_allowed_paths_from_prompt(prompt_bytes, task):
+    """Extract allowlisted repo paths + generated paths from BATCH_SPEC_JSON, else empty tuple."""
+    try:
+        text = prompt_bytes.decode('utf-8', 'strict')
+    except UnicodeError:
+        return ()
+    lines = text.replace('\r\n', '\n').split('\n')
+    begins = [i for i, ln in enumerate(lines) if ln == '<<<BEGIN BATCH_SPEC_JSON>>>']
+    ends = [i for i, ln in enumerate(lines) if ln == '<<<END BATCH_SPEC_JSON>>>']
+    if len(begins) != 1 or len(ends) != 1:
+        return ()
+    raw_json = '\n'.join(lines[begins[0] + 1:ends[0]])
+    try:
+        spec = json.loads(raw_json, object_pairs_hook=_reject_duplicate)
+    except ValueError:
+        return ()
+    if not isinstance(spec, dict) or spec.get('task_id') != task:
+        return ()
+    authors = spec.get('authors')
+    if not isinstance(authors, dict):
+        return ()
+    return tuple(sorted(set(authors.keys()) | set(GENERATED_ALLOWED_PATHS)))
+
+
+def _normalize_allowlist(allowed_paths):
+    """Validate and sort allowed exact paths and trailing-slash directory prefixes."""
+    if not allowed_paths:
+        return ()
+    cleaned = set()
+    for item in allowed_paths:
+        if not isinstance(item, str) or '\x00' in item or '\\' in item or ':' in item:
+            continue
+        is_dir = item.endswith('/')
+        body = item[:-1] if is_dir else item
+        parts = body.split('/')
+        if any(seg in ('', '.', '..') or seg.lower() == '.git' for seg in parts):
+            continue
+        cleaned.add(body + '/' if is_dir else body)
+    return tuple(sorted(cleaned))
+
+
+def _is_forbidden_untracked_path(rel):
+    """Unconditional denylist (overrides allowlist) for .git and sensitive filenames."""
+    parts = rel.replace('\\', '/').lower().split('/')
+    base = parts[-1]
+    return (
+        '.git' in parts
+        or base.startswith('.env')
+        or base.endswith(('.key', '.pem'))
+        or base.startswith('credentials')
+        or 'secret' in base
+        or secret_scan.check_forbidden_filename(rel) is not None
+    )
+
+
+def _path_in_allowlist(rel, allowlist):
+    """Return True only when rel matches an allowlist file or trailing-slash directory prefix."""
+    return any(rel.startswith(entry) if entry.endswith('/') else rel == entry for entry in allowlist)
+
+
+def _read_safe_untracked_file(root, rel, limit):
+    """Read regular untracked file under root without following any symlink/junction or exceeding limit."""
+    if '\x00' in rel or '\\' in rel:
+        return None
+    parts = rel.split('/')
+    if any(p in ('', '.', '..') for p in parts):
+        return None
+    cur = root
+    last = len(parts) - 1
+    for idx, part in enumerate(parts):
+        cur = cur / part
+        try:
+            st = cur.lstat()
+        except OSError:
+            return None
+        reparse_attrs = getattr(st, 'st_file_attributes', _NO_REPARSE_ATTR)
+        if reparse_attrs and (reparse_attrs & WIN_REPARSE_ATTR):
+            return None
+        if idx < last:
+            if not stat.S_ISDIR(st.st_mode):
+                return None
+        elif not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > limit:
+            return None
+    real_root = Path(os.path.realpath(str(root)))
+    real_target = Path(os.path.realpath(str(cur)))
+    if not real_target.is_relative_to(real_root) or real_target.relative_to(real_root).as_posix() != rel:
+        return None
+    try:
+        fd = os.open(cur, _OPEN_RO_FLAGS)
+        with os.fdopen(fd, 'rb') as fh:
+            opened = os.fstat(fh.fileno())
+            if (not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1
+                    or (opened.st_dev, opened.st_ino) != (st.st_dev, st.st_ino)):
+                return None
+            data = fh.read(limit)
+            after = os.fstat(fh.fileno())
+            if len(data) != st.st_size or after.st_size != st.st_size:
+                return None
+            return data
+    except OSError:
+        return None
+
+
+def _collect_untracked_files(root, task, untracked_raw, allowlist):
+    """Validate, secret-scan (fail-closed), and package allowed untracked files deterministically."""
+    try:
+        paths = sorted(p for p in untracked_raw.decode('utf-8', 'strict').split('\x00') if p)
+    except UnicodeDecodeError:
+        return {'untracked_state': 'NOT_COLLECTED', 'untracked_reason': 'INVALID_PATH'}, None, None
+    if not paths:
+        return {}, None, None
+    if len(paths) > MAX_UNTRACKED_FILES:
+        return {'untracked_state': 'NOT_COLLECTED', 'untracked_reason': 'FILE_COUNT_EXCEEDED'}, None, None
+    collected = {}
+    total_bytes = 0
+    for rel in paths:
+        if _is_forbidden_untracked_path(rel):
+            return {'untracked_state': 'NOT_COLLECTED', 'untracked_reason': 'FORBIDDEN_PATH'}, None, None
+        if not _path_in_allowlist(rel, allowlist):
+            return {'untracked_state': 'NOT_COLLECTED', 'untracked_reason': 'OUTSIDE_ALLOWLIST'}, None, None
+        raw = _read_safe_untracked_file(root, rel, MAX_UNTRACKED_FILE_BYTES)
+        if raw is None:
+            return {'untracked_state': 'NOT_COLLECTED', 'untracked_reason': 'UNSAFE_OR_OVERSIZED'}, None, None
+        total_bytes += len(raw)
+        if total_bytes > MAX_UNTRACKED_TOTAL_BYTES:
+            return {'untracked_state': 'NOT_COLLECTED', 'untracked_reason': 'TOTAL_SIZE_EXCEEDED'}, None, None
+        if next(secret_scan.scan_content_lines(raw, rel), None) is not None:
+            raise FullCaptureError('S1_CAPTURE_UNTRACKED_SECRET_BLOCKED')
+        collected[rel] = raw
+    manifest = ''.join(hashlib.sha256(collected[p]).hexdigest() + '  ' + p + '\n' for p in sorted(collected)).encode('utf-8')
+    entries = {'SHA256SUMS.txt': manifest, **collected}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, mode='w', compression=zipfile.ZIP_DEFLATED, compresslevel=ZIP_COMPRESS_LEVEL) as zf:
+        for entry_name in sorted(entries):
+            zi = zipfile.ZipInfo(filename=entry_name, date_time=FIXED_ZIP_TIME)
+            zi.external_attr = ZIP_FILE_MODE
+            zf.writestr(zi, entries[entry_name])
+    archive_bytes = buf.getvalue()
+    archive_name = task + '-s1-untracked.zip'
+    u_meta = {
+        'untracked_state': 'COLLECTED',
+        'untracked_archive': archive_name,
+        'untracked_count': len(collected),
+        'untracked_total_bytes': total_bytes,
+        'untracked_sha256': hashlib.sha256(archive_bytes).hexdigest(),
+    }
+    return u_meta, archive_name, archive_bytes
+
+
 def _snapshot_equal(first, second):
     return first[0] == second[0] and first[1] == second[1]
 
 
-def _snapshot(root, task, base, expected_branch):
+def _snapshot(root, task, base, expected_branch, allowed_paths=()):
     """Require two stable snapshots of HEAD, index, worktree and untracked.
 
     Further comparison immediately before FULL_READY rejects mid-capture drift.
     """
+    allowlist = _normalize_allowlist(allowed_paths)
+
     def collect():
         head = _git(root, 'rev-parse', '--verify', 'HEAD')
         branch = _git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD')
@@ -219,24 +381,27 @@ def _snapshot(root, task, base, expected_branch):
         staged = _git(root, 'diff', '--cached', '--binary', '--no-ext-diff', binary=True)
         unstaged = _git(root, 'diff', '--binary', '--no-ext-diff', binary=True)
         index = _git(root, 'ls-files', '--stage', '-z', binary=True)
+        u_meta, u_name, u_bytes = _collect_untracked_files(root, task, untracked, allowlist)
         if _git(root, 'rev-parse', '--verify', 'HEAD') != head or _git(root, 'symbolic-ref', '--quiet', '--short', 'HEAD') != branch:
             raise FullCaptureError('S1_CAPTURE_GIT_DRIFT')
-        return (head, branch, parent, untracked, status, staged, unstaged, index)
+        return (head, branch, parent, untracked, status, staged, unstaged, index, u_meta, u_name, u_bytes)
     first = collect()
     second = collect()
     if first != second:
         raise FullCaptureError('S1_CAPTURE_GIT_DRIFT')
-    head, branch, parent, untracked, status, staged, unstaged, index = second
+    head, branch, parent, untracked, status, staged, unstaged, index, u_meta, u_name, u_bytes = second
     meta = {'kind': 'S1_GIT_SNAPSHOT', 'task_id': task, 'base_oid': base,
             'head_oid': head, 'head_parent': parent, 'branch': branch,
             'unpublished_commit_available': head != base,
             'tracked_status_sha256': hashlib.sha256(status).hexdigest(),
             'index_sha256': hashlib.sha256(index).hexdigest()}
-    if untracked:
-        meta['untracked_state'] = 'NOT_COLLECTED'
-    return meta, {'git-snapshot.json': (json.dumps(meta, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii'),
-                  'git-tracked-status.z': status, 'git-index.diff': staged,
-                  'git-worktree.diff': unstaged}
+    meta.update(u_meta)
+    binary = {'git-snapshot.json': (json.dumps(meta, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii'),
+              'git-tracked-status.z': status, 'git-index.diff': staged,
+              'git-worktree.diff': unstaged}
+    if u_name is not None:
+        binary[u_name] = u_bytes
+    return meta, binary
 
 
 def _produce_bundle(root, task, head, git_dir, validate_artifact):
@@ -290,7 +455,7 @@ def _produce_bundle(root, task, head, git_dir, validate_artifact):
         return name, raw
 
 
-def create_full_capture(root, task, base, branch, step, code, *, validate_artifact):
+def create_full_capture(root, task, base, branch, step, code, *, validate_artifact, allowed_paths=None):
     """Return three bounded status lines only for an exact-byte-verified FULL_READY."""
     if not TASK.fullmatch(task) or not SHA.fullmatch(base) or not re.fullmatch(r'batch/[a-z0-9._-]+', branch) or not re.fullmatch(r'[a-z][a-z0-9_-]*', step) or not re.fullmatch(r'[A-Z][A-Z0-9_]*', code):
         raise FullCaptureError('S1_CAPTURE_ARGUMENT_INVALID')
@@ -340,7 +505,9 @@ def create_full_capture(root, task, base, branch, step, code, *, validate_artifa
         if err.args and err.args[0].startswith(('S1_CAPTURE_CURRENT_BOUNDED','S1_CAPTURE_GATE_')):
             return ['S1_FULL_CAPTURE_STATUS=INCOMPLETE_GATE_EVIDENCE']
         raise
-    snap, binary = _snapshot(root, task, base, branch)
+    effective_allowed = (_extract_allowed_paths_from_prompt(files[task + '-prompt.txt'], task)
+                         if allowed_paths is None else allowed_paths)
+    snap, binary = _snapshot(root, task, base, branch, allowed_paths=effective_allowed)
     if snap.get('untracked_state') == 'NOT_COLLECTED':
         return ['S1_FULL_CAPTURE_STATUS=INCOMPLETE_UNTRACKED_FILES']
     if not snap['unpublished_commit_available']:
@@ -374,7 +541,7 @@ def create_full_capture(root, task, base, branch, step, code, *, validate_artifa
         if z.testzip() is not None or z.namelist() != sorted(content) or any(z.read(n) != content[n] for n in content):
             raise FullCaptureError('S1_CAPTURE_ARCHIVE_VERIFY_FAILED')
     # Bind post-production Git snapshot to the originally packaged observations.
-    later_snap, later_binary = _snapshot(root, task, base, branch)
+    later_snap, later_binary = _snapshot(root, task, base, branch, allowed_paths=effective_allowed)
     if not _snapshot_equal((snap, binary), (later_snap, later_binary)):
         raise FullCaptureError('S1_CAPTURE_GIT_DRIFT')
     if later_snap.get('untracked_state') == 'NOT_COLLECTED':
@@ -402,7 +569,7 @@ def create_full_capture(root, task, base, branch, step, code, *, validate_artifa
             or _guarded_large_bytes(git_dir, bundle_name, MAX_BUNDLE) != bundle_raw
             or hashlib.sha256(final_archive).hexdigest() != zip_sha):
         raise FullCaptureError('S1_CAPTURE_FINAL_BYTES_DRIFT')
-    last_snap, last_binary = _snapshot(root, task, base, branch)
+    last_snap, last_binary = _snapshot(root, task, base, branch, allowed_paths=effective_allowed)
     if not _snapshot_equal((snap, binary), (last_snap, last_binary)):
         raise FullCaptureError('S1_CAPTURE_GIT_DRIFT')
     return ['S1_FULL_CAPTURE_FILE=.git/'+name+' sha256='+zip_sha,

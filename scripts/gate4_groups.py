@@ -45,15 +45,22 @@ Contract (every item has a test in scripts/tests/test_gate4_groups.py):
    output has one row per line whatever CI, BUILD_NUMBER, verbosity, PY_COLORS or FORCE_COLOR say; scripts/gate_report.py
    counts those rows (alpha batch 1 R4, S1C-025). The collection command is not affected by them and carries neither.
 
+10. On FAIL, failed groups' JUnit XML and .out (plus collect.out on early/count failure) are preserved outside
+    tmp_parent before rmtree (default %TEMP%/hhai-gate4-failed/hhai-g4fail-<ts>-<pid>-<seq>/, on W2 under
+    C:/Users/HH.AI_260806/AppData/Local/Temp/hhai-gate4-failed/...), bounded by runs/bytes caps and I/O-isolated.
+
   python scripts/gate4_groups.py calibrate TSV [TSV ...]   print a timing table from runner duration records
 """
 
 import argparse
+from datetime import datetime, timezone
+import hashlib
 import json
 import math
 import os
 import re
 import shutil
+import stat
 import statistics
 import sys
 import tempfile
@@ -75,6 +82,16 @@ RECORD_SUFFIX = '.gate4-groups.json'
 MAX_FILE_MISMATCH_LINES = 20
 HEARTBEAT_SEC = 120
 DEFAULT_WEIGHT = 1.0
+FAILED_PRESERVE_ENV = 'HHAI_GATE4_FAILED_DIR'
+FAILED_PRESERVE_SUBDIR = 'hhai-gate4-failed'
+FAILED_RUN_PREFIX = 'hhai-g4fail-'
+MAX_FAILED_PRESERVE_RUNS = 8
+MAX_FAILED_PRESERVE_FILE_BYTES = 16 * 1024 * 1024
+MAX_FAILED_PRESERVE_TOTAL_BYTES = 64 * 1024 * 1024
+WIN_REPARSE_ATTR = 0x400
+_NO_REPARSE_ATTR = 0
+_PRESERVE_LOCK = threading.Lock()
+_PRESERVE_SEQ = 0
 # Test files whose tests depend on real time limits, process-tree kills or Node child processes: they run alone.
 SEQUENTIAL_FILES = (
     'scripts/tests/test_batch_runner.py',
@@ -272,9 +289,135 @@ def _decode(data):
     return (data or b'').decode('utf-8', 'replace').replace('\r\n', '\n').rstrip('\n')
 
 
+def _is_path_inside(child, parent):
+    """Return True when resolved child equals or resides under resolved parent."""
+    c = os.path.normcase(os.path.realpath(child))
+    p = os.path.normcase(os.path.realpath(parent))
+    try:
+        return os.path.commonpath([c, p]) == p
+    except ValueError:
+        return False
+
+
+def _resolve_preserve_dir(env, preserve_dir, tmp_parent):
+    """Resolve destination directory for failed artifacts, refusing tmp_parent overlap or non-dir paths."""
+    raw = preserve_dir if preserve_dir is not None else (env or {}).get(FAILED_PRESERVE_ENV)
+    if raw is None:
+        temp_base = (env or {}).get('TEMP') or (env or {}).get('TMP') or (env or {}).get('TMPDIR') or tempfile.gettempdir()
+        raw = os.path.join(temp_base, FAILED_PRESERVE_SUBDIR)
+    if not isinstance(raw, str) or not raw.strip():
+        return None, 'UNWRITABLE'
+    if tmp_parent is not None and _is_path_inside(raw, tmp_parent):
+        return None, 'TMP_OVERLAP'
+    if os.path.lexists(raw) and (os.path.islink(raw) or not os.path.isdir(raw)):
+        return None, 'UNWRITABLE'
+    return os.path.abspath(raw), None
+
+
+def _evict_failed_preserve_dir(base_dir, incoming_bytes, *,
+                               max_runs=MAX_FAILED_PRESERVE_RUNS,
+                               max_total_bytes=MAX_FAILED_PRESERVE_TOTAL_BYTES):
+    """Evict oldest hhai-g4fail-* directories until run count and total byte caps permit incoming_bytes."""
+    if incoming_bytes > max_total_bytes:
+        return False
+    dirs = []
+    with os.scandir(base_dir) as it:
+        for entry in it:
+            if not entry.name.startswith(FAILED_RUN_PREFIX) or not entry.is_dir(follow_symlinks=False):
+                continue
+            mtime_ns = entry.stat(follow_symlinks=False).st_mtime_ns
+            size = 0
+            for dirpath, _dnames, fnames in os.walk(entry.path, followlinks=False):
+                for fn in fnames:
+                    fp = os.path.join(dirpath, fn)
+                    st = os.lstat(fp)
+                    if stat.S_ISREG(st.st_mode):
+                        size += st.st_size
+            dirs.append((mtime_ns, entry.name, entry.path, size))
+    dirs.sort()
+    total = sum(d[3] for d in dirs)
+    while len(dirs) >= max_runs or total + incoming_bytes > max_total_bytes:
+        _m, _nm, old_path, old_sz = dirs.pop(0)
+        shutil.rmtree(old_path)
+        total -= old_sz
+    return True
+
+
+def _preserve_failed_artifacts(root, env, preserve_dir, tmp_parent, failed_groups, reasons, out, *,
+                               include_collect=False,
+                               max_runs=MAX_FAILED_PRESERVE_RUNS,
+                               max_file_bytes=MAX_FAILED_PRESERVE_FILE_BYTES,
+                               max_total_bytes=MAX_FAILED_PRESERVE_TOTAL_BYTES):
+    """Copy only failed groups' JUnit XML and .out before cleanup; never raises or alters PASS/FAIL verdict."""
+    global _PRESERVE_SEQ
+    run_dir = None
+    try:
+        base_dir, err = _resolve_preserve_dir(env, preserve_dir, tmp_parent)
+        if err is not None:
+            out('GATE4_FAILED_ARTIFACTS_UNAVAILABLE reason=' + err)
+            return None
+        names = ['collect.out'] if include_collect else []
+        for gname in failed_groups:
+            names.append(gname + '.xml')
+            names.append(gname + '.out')
+        payloads = []
+        skipped_large = []
+        manifest_files = []
+        for fname in names:
+            src = os.path.join(root, fname)
+            if not os.path.lexists(src):
+                continue
+            st = os.lstat(src)
+            reparse_attrs = getattr(st, 'st_file_attributes', _NO_REPARSE_ATTR)
+            if not stat.S_ISREG(st.st_mode) or (reparse_attrs and (reparse_attrs & WIN_REPARSE_ATTR)):
+                continue
+            if st.st_size > max_file_bytes:
+                skipped_large.append({'name': fname, 'bytes': st.st_size})
+                continue
+            with open(src, 'rb') as fh:
+                raw = fh.read()
+            payloads.append((fname, raw))
+            manifest_files.append({'name': fname, 'bytes': len(raw), 'sha256': hashlib.sha256(raw).hexdigest()})
+        manifest = {
+            'schema_version': 1,
+            'reasons': list(reasons),
+            'failed_groups': list(failed_groups),
+            'truncated': bool(skipped_large),
+            'skipped_large': skipped_large,
+            'files': manifest_files,
+        }
+        manifest_bytes = (json.dumps(manifest, sort_keys=True, ensure_ascii=False, indent=2) + '\n').encode('utf-8')
+        incoming_bytes = sum(len(raw) for _fn, raw in payloads) + len(manifest_bytes)
+        os.makedirs(base_dir, exist_ok=True)
+        if not _evict_failed_preserve_dir(base_dir, incoming_bytes, max_runs=max_runs, max_total_bytes=max_total_bytes):
+            out('GATE4_FAILED_ARTIFACTS_UNAVAILABLE reason=SIZE_CAP')
+            return None
+        with _PRESERVE_LOCK:
+            _PRESERVE_SEQ += 1
+            seq = _PRESERVE_SEQ
+        stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+        run_dir = os.path.join(base_dir, '%s%s-%d-%04d' % (FAILED_RUN_PREFIX, stamp, os.getpid(), seq))
+        os.mkdir(run_dir)
+        for fname, raw in payloads:
+            with open(os.path.join(run_dir, fname), 'wb') as out_f:
+                out_f.write(raw)
+        with open(os.path.join(run_dir, 'manifest.json'), 'wb') as mf:
+            mf.write(manifest_bytes)
+        out('GATE4_FAILED_ARTIFACTS_SAVED dir=' + run_dir)
+        return run_dir
+    except OSError:
+        if run_dir:
+            shutil.rmtree(run_dir, ignore_errors=True)
+        out('GATE4_FAILED_ARTIFACTS_UNAVAILABLE reason=UNWRITABLE')
+        return None
+
+
 def run_grouped(cmd, env, cwd, *, cpu_count=None, timings_path=TIMINGS_FILE, sequential=SEQUENTIAL_FILES,
                 runner=run_bounded, deadline_sec=DEADLINE_SEC, heartbeat_sec=HEARTBEAT_SEC, collect_timeout=COLLECT_TIMEOUT_SEC,
-                clock=time.monotonic, out=None, tmp_parent=None, started=None):
+                clock=time.monotonic, out=None, tmp_parent=None, started=None,
+                preserve_dir=None, max_failed_runs=MAX_FAILED_PRESERVE_RUNS,
+                max_failed_file_bytes=MAX_FAILED_PRESERVE_FILE_BYTES,
+                max_failed_total_bytes=MAX_FAILED_PRESERVE_TOTAL_BYTES):
     """Return None when grouping does not apply (the caller runs the sequential command), else 0 or 1.
 
     started is the clock value the deadline counts from (the start of verify_all, TD-104); None means now.
@@ -289,7 +432,10 @@ def run_grouped(cmd, env, cwd, *, cpu_count=None, timings_path=TIMINGS_FILE, seq
     root = tempfile.mkdtemp(prefix='hhai-gate4-', dir=tmp_parent)
     try:
         return _run(prefix, target, extra, env, cwd, n, started, root, timings_path, sequential, runner,
-                    deadline_sec, heartbeat_sec, collect_timeout, clock, out)
+                    deadline_sec, heartbeat_sec, collect_timeout, clock, out,
+                    tmp_parent=tmp_parent, preserve_dir=preserve_dir,
+                    max_failed_runs=max_failed_runs, max_failed_file_bytes=max_failed_file_bytes,
+                    max_failed_total_bytes=max_failed_total_bytes)
     finally:
         shutil.rmtree(root, ignore_errors=True)
 
@@ -313,7 +459,9 @@ def _early_record(status_reason):
 
 
 def _run(prefix, target, extra, env, cwd, n, started, root, timings_path, sequential, runner, deadline_sec,
-         heartbeat_sec, collect_timeout, clock, out):
+         heartbeat_sec, collect_timeout, clock, out, *, tmp_parent=None, preserve_dir=None,
+         max_failed_runs=MAX_FAILED_PRESERVE_RUNS, max_failed_file_bytes=MAX_FAILED_PRESERVE_FILE_BYTES,
+         max_failed_total_bytes=MAX_FAILED_PRESERVE_TOTAL_BYTES):
     record_path = _record_path(env)
 
     def remaining():
@@ -324,6 +472,10 @@ def _run(prefix, target, extra, env, cwd, n, started, root, timings_path, sequen
                   capture_path=os.path.join(root, 'collect.out'))
     ctext = _decode(cres.stdout)
     if cres.launch_error or cres.timed_out or cres.returncode != 0:
+        _preserve_failed_artifacts(
+            root, env, preserve_dir, tmp_parent, [], ['COLLECT_FAILED'], out,
+            include_collect=True, max_runs=max_failed_runs,
+            max_file_bytes=max_failed_file_bytes, max_total_bytes=max_failed_total_bytes)
         out('GATE4_GROUPS_RESULT status=FAIL reasons=COLLECT_FAILED rc=%s timed_out=%s launch_error=%s'
             % (cres.returncode, cres.timed_out, cres.launch_error))
         out(ctext)
@@ -331,6 +483,10 @@ def _run(prefix, target, extra, env, cwd, n, started, root, timings_path, sequen
         return 1
     nodeids, declared = parse_collect(ctext)
     if not nodeids or (declared is not None and declared != len(nodeids)):
+        _preserve_failed_artifacts(
+            root, env, preserve_dir, tmp_parent, [], ['COLLECT_COUNT_MISMATCH'], out,
+            include_collect=True, max_runs=max_failed_runs,
+            max_file_bytes=max_failed_file_bytes, max_total_bytes=max_failed_total_bytes)
         out('GATE4_GROUPS_RESULT status=FAIL reasons=COLLECT_COUNT_MISMATCH listed=%d declared=%s'
             % (len(nodeids), declared))
         _save_record(record_path, _early_record('COLLECT_COUNT_MISMATCH'), out)
@@ -403,16 +559,20 @@ def _run(prefix, target, extra, env, cwd, n, started, root, timings_path, sequen
     reasons, tests_sum, failures_sum, errors_sum, skipped_sum = [], 0, 0, 0, 0
     counted_files, unmapped_total = {}, 0
     record_groups = []
+    failed_groups = []
     for name, fl in jobs + group_jobs:
         r = results.get(name)
         if r is None:
             reasons.append(name + ':NO_RESULT')
+            failed_groups.append(name)
             continue
+        group_failed = False
         counts = None
         try:
             counts = read_junit(os.path.join(root, name + '.xml'))
         except ValueError as exc:
             reasons.append('%s:%s' % (name, exc))
+            group_failed = True
         try:
             by_file, unmapped = read_junit_files(os.path.join(root, name + '.xml'), fl)
             for fname, number in by_file.items():
@@ -422,10 +582,13 @@ def _run(prefix, target, extra, env, cwd, n, started, root, timings_path, sequen
             pass  # the unreadable record already added its reason above
         if r['launch_error']:
             reasons.append('%s:LAUNCH_ERROR' % name)
+            group_failed = True
         if r['timed_out']:
             reasons.append('%s:TIMEOUT' % name)
+            group_failed = True
         elif r['rc'] != 0 and not r['launch_error']:
             reasons.append('%s:EXIT_%s' % (name, r['rc']))
+            group_failed = True
         if counts:
             tests_sum += counts[0]
             failures_sum += counts[1]
@@ -433,6 +596,9 @@ def _run(prefix, target, extra, env, cwd, n, started, root, timings_path, sequen
             skipped_sum += counts[3]
             if counts[1] or counts[2]:
                 reasons.append('%s:FAILED_TESTS' % name)
+                group_failed = True
+        if group_failed:
+            failed_groups.append(name)
         out('GATE4_GROUP name=%s rc=%s sec=%.1f files=%d tests=%s' % (
             name, r['rc'], r['sec'], len(fl), counts[0] if counts else 'n/a'))
         record_groups.append({'name': name, 'rc': r['rc'] if type(r['rc']) is int else None, 'sec': round(r['sec'], 1),
@@ -453,6 +619,14 @@ def _run(prefix, target, extra, env, cwd, n, started, root, timings_path, sequen
             if unmapped_total:
                 out('GATE4_FILE_MISMATCH file=UNMAPPED expected=0 counted=%d' % unmapped_total)
     status = 'PASS' if not reasons else 'FAIL'
+    if status == 'FAIL':
+        preserve_groups = failed_groups if failed_groups else [name for name, _ in jobs + group_jobs]
+        _preserve_failed_artifacts(
+            root, env, preserve_dir, tmp_parent, preserve_groups, reasons, out,
+            include_collect=(not failed_groups),
+            max_runs=max_failed_runs, max_file_bytes=max_failed_file_bytes,
+            max_total_bytes=max_failed_total_bytes,
+        )
     total_sec = clock() - started
     out('GATE4_GROUPS_RESULT status=%s collected=%d counted=%d passed=%d skipped=%d failures=%d errors=%d '
         'phase1_sec=%.1f groups_sec=%.1f total_sec=%.1f reasons=%s' % (

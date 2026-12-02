@@ -278,3 +278,26 @@ def test_truly_absent_capture_is_still_missing(tmp_path):
     with pytest.raises(c9.CaptureGuardError) as exc:
         c9.validate_capture(work, TASK, base)
     assert str(exc.value) == 'CAPTURE_MISSING'
+
+
+def test_real_s1_full_capture_with_allowed_untracked_crosscompatible(tmp_path):
+    import io
+    import zipfile
+    import test_s1_full_capture as producer
+    root = tmp_path / 'producer_untracked_repo'
+    base = producer.fixture(root)
+    (root / 'docs').mkdir(parents=True)
+    (root / 'docs' / 'extra.md').write_bytes(b'# extra\n')
+    produced = producer.create_full_capture(
+        root, producer.TASK, base, 'batch/unit-s1-capture', 'postcommit', 'POSTCOMMIT_NONZERO',
+        validate_artifact=lambda rel: None, allowed_paths=['docs/extra.md'],
+    )
+    assert produced[0].startswith('S1_FULL_CAPTURE_FILE=')
+    checked = c9.validate_capture(root, producer.TASK, base)
+    assert checked['status'] == 'SNAPSHOT_VERIFIED_ONLY'
+    assert checked['restoration_authorized'] is False
+    assert checked['deletion_authorized'] is False
+    with zipfile.ZipFile(root / '.git' / (producer.TASK + '-s1-full-capture.zip')) as z:
+        nested = z.read(producer.TASK + '-s1-untracked.zip')
+        with zipfile.ZipFile(io.BytesIO(nested)) as nz:
+            assert nz.read('docs/extra.md') == b'# extra\n'
