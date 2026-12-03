@@ -1,6 +1,6 @@
 # 審查官管線統一 CLI 規格與操作手冊（`scripts/aud_pipeline.py`）
 
-- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b`）
+- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a`）
 - 權威約束：對 `--repo` 嚴格唯讀；全部子行程一律透過 `scripts/bounded_process.py::run_bounded` 執行（禁止裸用 `subprocess.run`/`Popen`，亦絕不讀取或引用 `KILL_TREE_SIGNALLED`）。
 
 ---
@@ -9,7 +9,7 @@
 
 ### 1. `preflight-lint`
 - **最小成本優先（R2）**：依序先跑秒級唯讀與 AST 檢查，再進隔離複本狀態閘門：
-  1. `validate_temp_dir_max_path`：確認 `--temp-dir` 為純 ASCII，且三層巢狀路徑長度（依 pytest 9.1.1 `_pytest/tmpdir.py` `MAXVAL = 30` 取 `<max_node>=30`）滿足 `max(outer_len, inner_len) <= 240`（涵蓋 R3 `TEMP=12 -> outer=204 / inner=235 <= 240` 回歸；超限回 exit `2`）。
+  1. `ensure_safe_temp_dir`（`TD-157 R2a`）：統一取代四個子命令／守衛中的暫存建立前檢查，嚴格依序通過 C0 控制字元檢核（`TEMP_INVALID_CHARS`）、`validate_temp_dir_max_path`（純 ASCII、絕對路徑、依 pytest 9.1.1 `MAXVAL = 30` 取 `<max_node>=30` 滿足三層巢狀 `<= 240`，涵蓋 `TEMP=12` 回歸）、`validate_external_dir`（禁一般檔案、symlink／`0x400` reparse、落於 `--repo` 內）與解析後真實路徑二次 `MAX_PATH` 檢核，全過後始 `mkdir(parents=True, exist_ok=True)`（`OSError` 轉 exit `2` `TEMP_DIR_CREATE_FAILED`），並於建夾後複檢一次 `_has_reparse_or_symlink_ancestor`（`N1`）；拒絕路徑保證不建立任何目錄。
   2. `lint_file_hygiene`：檢查 UTF-8 無 BOM、純 LF、無新增或 ESC C0 控制字元（以「含非 ESC C0 行內容多重集合」比對 Base 基準以容許受保護歷史既有非 ESC 原樣保留，對任何 ESC `\x1b` 及任何新增或搬移 C0 fail-closed 並回報新位置）、`TASKBOARD` 單行日期與 40/64-hex 格式，及副檔名限定 Tab 規則（`.md`/`.json`/`.yml`/`.yaml`/`.toml` 全禁 Tab；`.py` 縮排及非字串註解禁 Tab；`.tsv`/`Makefile`/`*.mk`/二進位檔與 `--tab-allowlist` 排除）。未指定 `--patch`／`--files` 時 `git status --porcelain=v1 --untracked-files=all -z` 展開未追蹤資料夾內檔案並正確略過 rename/copy 兩段原路徑。
   3. **靜態 AST 守衛前置預檢**：透過 `bounded_process.run_bounded` 執行 `python -m pytest -q -p no:cacheprovider scripts/tests/test_gate_runner.py -k "deadline_guard or encoded"`（涵蓋 `test_gate_runner.py::_tree_signal_timeout_violations` 與 `_ENCODED_WRAPPERS` 規則，預設逾時 `30s`），攔截 `launcher_alias` / `launcher_alias_assign` 等違規，命中即 fail-closed 回 exit `1`（`AST_GUARD_VIOLATION`）。
   4. **共用 `--fast` 狀態閘門（B-3／N-5）**：提供 `--patch`／`--plan`／`--definition`／`--prompt` 時，直接在隔離複本執行 `scripts/draft_precheck.py --fast`（`execute_fast`／`fast_validate_stage`），絕不另造重複檢查腳本。
@@ -30,6 +30,7 @@
   - 分別在 `CLEAN`、`CI=true`、`FORCE_COLOR=1`、`PY_COLORS=1` 下以獨立 `--basetemp` 執行測試。預設平行執行，若出現非逾時失敗則依序重跑並記錄雙結果（皆通過時回 exit `0`、`overall_status="PASS_WITH_PARALLEL_INTERFERENCE"` 且禁止寫入快取）。
 
 ### 3. `dso-pack`
+- **`TD-157 R2a` `dso_stage` 自動收集（`collect_dso_stage`／`--collect-from-pb-out`）**：可搭配 `--plan`、`--definition`、`--patch`、選用 `--e24-discover` 與可重複 `--evidence-file` 自動組裝乾淨暫存目錄；嚴格只接受「不存在或空的」`--stage-dir`（否則 exit `2` `STAGE_DIR_NOT_EMPTY`，杜絕前批 `evidence/` 或 `authors/` 殘留混入新包）；交叉驗證 `plan.json`、`definition.json`、`pb_out` 提示詞與 CLI `task_id`/`base_oid` 一致；將 `prompt_builder` 扁平 `authors.json` 轉為 `dso_verify` 結構化 `authors.json` 並對 `authored/` 每檔實算原始 SHA-256（不符 exit `1` `STAGE_AUTHOR_SHA_MISMATCH`）；當 `e24=true` 卻缺 `e24_discover.json` 時回 exit `2` `STAGE_E24_DISCOVER_MISSING`。
 - **`TD-153`（3）`SPEC_TABLES` 門檻（`check_spec_review_gate`）**：當變更檔案或補丁觸及 `scripts/` 且未帶 `--closed-loop-exempt <reason>` 時，強制要求 `--spec-review-ref`（`M-YYMMDD-HHMM-...`）與 `--spec-file-sha256`（64-hex），缺者回 exit `1`（`MISSING_SPEC_REVIEW_GATE`）。
 - **`TD-153`（1）＋`TD-157 (4)` 突變前檢核**：執行 `check_test_order_fast_first`（以 `name.lower().split("_")` 依底線區段精準比對 `FAST_NAME_HINTS`／`SLOW_NAME_HINTS`，避免 `junit`/`breakfast`/`helpful` 子字串誤判，同時保留 `fast_names` 覆寫）確保快速單元測試位於慢速整合測試之前，並在需要時先以相同 `--max-mutants`／`--qualname` 執行 Base `diff_ast_mutate.py --list`，寫入 `mutant_list_count`。
 - **`TD-157 (7)` `--test-map` 基準時間守衛（`check_test_map_baseline_budget`，預設 `120.0s`）**：傳入 `--test-map <json>` 時無任何繞過旗標，直接複用 `diff_ast_mutate.load_test_map`／`resolve_tests_for_file` 檢查變動非測試 `.py` 覆蓋（缺映射立即回 exit `1` `TEST_MAP_UNMAPPED`）；於隔離複本搭配與 `dso_verify`／`diff_ast_mutate` 一致之基準清潔環境（`_build_dso_baseline_env`，並經 `validate_external_dir` 與 `validate_temp_dir_max_path(..., 146)` 檢查 `--temp-dir`）執行 `pytest -q --durations=0`，逾 `--baseline-probe-timeout` 回 exit `3` `TEST_MAP_BASELINE_TIMEOUT`、非 0 回 exit `1` `TEST_MAP_BASELINE_FAILED`、實測超過 `--baseline-max-sec` 立即於建包前停下並回 exit `1` `TEST_MAP_BASELINE_EXCEEDED` 附上降序 `slowest_files`（由 `parse_pytest_durations_by_file` 解析）。

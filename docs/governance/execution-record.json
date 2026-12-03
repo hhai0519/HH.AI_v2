@@ -1,42 +1,36 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-TD157-R1B-ABLATE-ENV-R2-261203",
-  "base_oid": "813c0774760567f99b4721ddd490196a300961ad",
+  "task_id": "B117-TD157-R2A-STAGE-TEMP-R1-261203",
+  "base_oid": "1e8661d3809a8cb6a3c0730d9eebf4dcf5956c16",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
-      "docs/HANDOVER.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0031.md",
+      "docs/archive/TASKBOARD-RECORDS-0032.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/governance/s1-registry.json",
       "docs/ops/aud-pipeline.md",
       "docs/refactor-backlog.md",
       "scripts/aud_pipeline.py",
-      "scripts/tests/test_aud_pipeline.py",
-      "scripts/tests/test_s1_registry.py"
+      "scripts/tests/test_aud_pipeline.py"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
-      "docs/HANDOVER.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0031.md",
+      "docs/archive/TASKBOARD-RECORDS-0032.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/governance/s1-registry.json",
       "docs/ops/aud-pipeline.md",
       "docs/refactor-backlog.md",
       "scripts/aud_pipeline.py",
-      "scripts/tests/test_aud_pipeline.py",
-      "scripts/tests/test_s1_registry.py"
+      "scripts/tests/test_aud_pipeline.py"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -46,19 +40,16 @@
     "changed_paths": [
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
-      "docs/HANDOVER.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0031.md",
+      "docs/archive/TASKBOARD-RECORDS-0032.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/governance/s1-registry.json",
       "docs/ops/aud-pipeline.md",
       "docs/refactor-backlog.md",
       "scripts/aud_pipeline.py",
-      "scripts/tests/test_aud_pipeline.py",
-      "scripts/tests/test_s1_registry.py"
+      "scripts/tests/test_aud_pipeline.py"
     ]
   },
   "evidence": [

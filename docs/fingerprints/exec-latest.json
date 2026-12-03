@@ -1,5 +1,5 @@
 {
-  "base_head": "813c077",
+  "base_head": "1e8661d",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 454,
-      "sha256": "d91c057d4fe565e0a5b02aaf207625f77e6d66b398238041fe118f764aecff8a"
+      "lines": 455,
+      "sha256": "eb4498a63a17084b982db80562bb039035c2575957ca9c531bb6a01c84a22a5f"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 424,
-      "sha256": "75b8e066ee3c8c790e2127bf91f8342f0f6e0220e9308037c243096921600f7b"
+      "lines": 425,
+      "sha256": "cad3d9301a7c2837ee06cc541ff596db312aa406ceb9355a2110ebb6f6f8dbc8"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "918ddcebce86dd4a2043164fa00c82862e9182a322cf788f88db76b87e62978a"
+      "sha256": "1fd74f6cc21280608c35a1cc19f8ad07a3e33849279ae317797fbb3dea89db1b"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -641,7 +641,7 @@
         "## 五、清冊"
       ],
       "lines": 224,
-      "sha256": "702e4b8f607aad852e6c61b0882b9d3b90c16f83b92ba40eea570e026dbf6585"
+      "sha256": "b92b0b3f53e3c89106718df63edd20e612d260468262fa428ecaab09348ad12a"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6515,
-      "sha256": "3929e06fb0afbe9cab1f0e3a53ee14ad74c8906ecaf27d6ddccd1b0f2288ba38"
+      "lines": 6516,
+      "sha256": "11283b587340f868ee330bb77e1590ffd4b75c2ac55e5368d8102e3eb696664a"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1167,8 +1167,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 2116,
-      "sha256": "8c6b63e766381123e0735bef25bed0af8e028e85b64f0f5c4671aa0157aa07de"
+      "lines": 2363,
+      "sha256": "bfe267d4831d8820bc1b2b8369486b93e8be6012d6536dd4dcbb3f47d2ce5c36"
     },
     "scripts/audit_packet.py": {
       "fences": 0,
@@ -1734,8 +1734,8 @@
         "# --- Fast In-Memory / Local Unit Tests (placed first per TD-153 (1)) ---",
         "# --- Slower Git / CLI / Subprocess Integration Tests ---"
       ],
-      "lines": 2133,
-      "sha256": "f6c2bd687a48297be9308b79c951d41718397838f532e82a55ccd463a0925f55"
+      "lines": 2798,
+      "sha256": "698b6383834b1f6b07ea9e7b85446e92f74188583b0c1572af94b8df3d6106f7"
     },
     "scripts/tests/test_audit_packet.py": {
       "fences": 0,
@@ -2774,7 +2774,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-03T07:38:05Z",
+  "generated_at": "2026-12-03T22:17:03Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

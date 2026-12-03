@@ -204,6 +204,30 @@ def validate_temp_dir_max_path(temp_dir: str | Path, max_rel_len: int) -> dict[s
     return {"base_len": len(base_str), "outer_len": outer_len, "inner_len": inner_len, "limit": MAX_PATH_LIMIT}
 
 
+def ensure_safe_temp_dir(
+    temp_dir: str | Path | None,
+    forbidden_roots: list[str | Path] | tuple[str | Path, ...],
+    *,
+    max_rel_len: int = 146,
+    label: str = "--temp-dir",
+) -> tuple[Path, dict[str, int]]:
+    """TD-157 R2a: Validate C0/ASCII/MAX_PATH/external/reparse before mkdir, then re-check reparse (N1)."""
+    raw_str = str(temp_dir) if temp_dir is not None else (os.environ.get("TEMP") or tempfile.gettempdir())
+    if any(ord(ch) < 32 for ch in raw_str):
+        raise PipelineError(EXIT_INVALID_ARGS, "TEMP_INVALID_CHARS", f"{label} contains C0 control chars: {raw_str!r}")
+    if not os.path.isabs(raw_str):
+        validate_temp_dir_max_path(raw_str, max_rel_len)
+    resolved = validate_external_dir(raw_str, forbidden_roots, label)
+    mp_info = validate_temp_dir_max_path(resolved, max_rel_len)
+    try:
+        resolved.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise PipelineError(EXIT_INVALID_ARGS, "TEMP_DIR_CREATE_FAILED", f"cannot create {label} {resolved}: {exc}") from None
+    if _has_reparse_or_symlink_ancestor(resolved):
+        raise PipelineError(EXIT_INVALID_ARGS, "REPARSE_OR_SYMLINK_FORBIDDEN", f"{label} traverses symlink/reparse point: {resolved}")
+    return resolved, mp_info
+
+
 def validate_docker_image_ref(image_ref: str) -> dict[str, str | None]:
     """N-2/NB-5: Accept repo@sha256:<64hex> (image_id=None) or local sha256:<64hex> (image_id=ref); reject bare tags."""
     ref = (image_ref or "").strip()
@@ -739,12 +763,12 @@ def _preflight_lint_exec(ns: argparse.Namespace) -> dict[str, Any]:
     ast_timeout = _check_positive_timeout(ns.ast_guard_timeout, "--ast-guard-timeout")
     fast_timeout = _check_positive_timeout(ns.fast_timeout, "--fast-timeout")
 
-    temp_dir = ns.temp_dir or os.environ.get("TEMP") or tempfile.gettempdir()
+    tp0 = time.monotonic()
+    td_path, mp_details = ensure_safe_temp_dir(ns.temp_dir, [repo_p], max_rel_len=ns.max_rel_len)
+    temp_dir = str(td_path)
     checks: list[dict[str, Any]] = []
 
-    # 1. MAX_PATH 3-layer check (cheapest)
-    tp0 = time.monotonic()
-    mp_details = validate_temp_dir_max_path(temp_dir, ns.max_rel_len)
+    # 1. MAX_PATH 3-layer check (cheapest; computed inside ensure_safe_temp_dir)
     checks.append({"name": "temp_max_path", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - tp0, 3), "details": mp_details})
 
     # Compute tested_tree_oid cleanly (B-M3/B-M5)
@@ -1033,8 +1057,8 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
     base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ns.base}^" + "{commit}"]).decode("utf-8").strip()
     pytest_to = _check_positive_timeout(ns.pytest_timeout, "--pytest-timeout")
     docker_to = _check_positive_timeout(ns.docker_timeout, "--docker-timeout")
-    temp_dir = ns.temp_dir or os.environ.get("TEMP") or tempfile.gettempdir()
-    validate_temp_dir_max_path(temp_dir, 60)
+    td_path, _ = ensure_safe_temp_dir(ns.temp_dir, [repo_p], max_rel_len=60)
+    temp_dir = str(td_path)
 
     patch_p = Path(ns.patch).resolve() if ns.patch else None
     _, tested_tree_oid = compute_tested_tree_oid(repo_p, base_oid, patch_p)
@@ -1276,9 +1300,8 @@ def check_test_map_baseline_budget(
     if not base_tests:
         raise PipelineError(EXIT_INVALID_ARGS, "TEST_MAP_INVALID", "test-map resolved to zero test targets")
 
-    td_base = str(temp_dir) if temp_dir is not None else (os.environ.get("TEMP") or tempfile.gettempdir())
-    validate_external_dir(td_base, [repo_p], "--temp-dir")
-    validate_temp_dir_max_path(td_base, 146)
+    td_path, _ = ensure_safe_temp_dir(temp_dir, [repo_p])
+    td_base = str(td_path)
     clock = monotonic_fn or _DEFAULT_MONOTONIC
 
     with tempfile.TemporaryDirectory(prefix="hhai-tmap-", dir=td_base) as td:
@@ -1400,11 +1423,29 @@ def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
     t0 = time.monotonic()
     repo_p = Path(ns.repo).resolve()
     base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ns.base}^" + "{commit}"]).decode("utf-8").strip()
-    stage_dir = validate_external_dir(ns.stage_dir, [repo_p], "--stage-dir")
     out_zip = Path(ns.out_zip).resolve()
     validate_external_dir(out_zip.parent, [repo_p], "--out-zip parent")
 
     checks: list[dict[str, Any]] = []
+    if ns.collect_from_pb_out:
+        if not ns.plan or not ns.definition or not ns.patch:
+            raise PipelineError(EXIT_INVALID_ARGS, "STAGE_COLLECT_ARGS_MISSING", "--collect-from-pb-out requires --plan, --definition, and --patch")
+        c_info = collect_dso_stage(
+            pb_out_dir=ns.collect_from_pb_out,
+            plan_path=ns.plan,
+            definition_path=ns.definition,
+            patch_path=ns.patch,
+            stage_dir=ns.stage_dir,
+            forbidden_roots=[repo_p],
+            task_id=ns.task_id,
+            base_oid=base_oid,
+            e24_discover_path=ns.e24_discover,
+            evidence_files=ns.evidence_files,
+        )
+        stage_dir = Path(c_info["stage_dir"])
+        checks.append({"name": "dso_stage_collect", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": c_info})
+    else:
+        stage_dir = validate_external_dir(ns.stage_dir, [repo_p], "--stage-dir")
     # Changed paths list (from patch or --changed-files)
     changed_paths: list[str] = list(ns.changed_files or [])
     if ns.patch:
@@ -1753,19 +1794,221 @@ def validate_ablation_spec(spec_path: str | Path) -> list[dict[str, Any]]:
     return cases
 
 
-def _safe_regular_file_in_root(root_dir: Path, rel: str) -> Path:
+def _safe_regular_file_in_root(
+    root_dir: Path,
+    rel: str,
+    *,
+    missing_code: str = "ABLATE_FILE_NOT_FOUND",
+    unsafe_code: str = "ABLATE_UNSAFE_PATH",
+) -> Path:
     cur = root_dir
     for seg in rel.split("/"):
         cur = cur / seg
         try:
             st = os.lstat(cur)
         except FileNotFoundError:
-            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_FILE_NOT_FOUND", f"target file missing: {rel}") from None
+            raise PipelineError(EXIT_INVALID_ARGS, missing_code, f"target file missing: {rel}") from None
         if stat.S_ISLNK(st.st_mode) or (hasattr(st, "st_file_attributes") and bool(st.st_file_attributes & 0x400)):
-            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_UNSAFE_PATH", f"symlink/reparse forbidden: {rel}")
+            raise PipelineError(EXIT_INVALID_ARGS, unsafe_code, f"symlink/reparse forbidden: {rel}")
     if not stat.S_ISREG(st.st_mode):
-        raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_UNSAFE_PATH", f"target is not a regular file: {rel}")
+        raise PipelineError(EXIT_INVALID_ARGS, unsafe_code, f"target is not a regular file: {rel}")
     return cur
+
+
+def _require_safe_source_file(path: str | Path, label: str) -> Path:
+    p = Path(path)
+    if _has_reparse_or_symlink_ancestor(p):
+        raise PipelineError(EXIT_INVALID_ARGS, "REPARSE_OR_SYMLINK_FORBIDDEN", f"{label} traverses symlink/reparse point: {p}")
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_SOURCE_MISSING", f"{label} missing: {p}") from None
+    if not stat.S_ISREG(st.st_mode):
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_UNSAFE_SOURCE", f"{label} is not a regular file: {p}")
+    return Path(os.path.realpath(str(p)))
+
+
+def _load_json_object(path: Path, label: str) -> dict[str, Any]:
+    try:
+        doc = json.loads(path.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_METADATA_INVALID", f"{label} invalid JSON: {exc}") from None
+    if not isinstance(doc, dict):
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_METADATA_INVALID", f"{label} must be JSON object")
+    return doc
+
+
+def _normalize_stage_authors(authors_doc: dict[str, Any], *, task_id: str, base_oid: str) -> list[dict[str, str]]:
+    if "authors" in authors_doc:
+        if authors_doc.get("task_id") != task_id or str(authors_doc.get("base_oid") or "").lower() != base_oid:
+            raise PipelineError(EXIT_INVALID_ARGS, "STAGE_METADATA_MISMATCH", "structured authors.json task_id/base_oid mismatch")
+        raw_list = authors_doc.get("authors")
+        if not isinstance(raw_list, list) or not raw_list:
+            raise PipelineError(EXIT_INVALID_ARGS, "STAGE_AUTHORS_INVALID", "authors list must be non-empty")
+        pairs: list[tuple[Any, Any]] = []
+        for item in raw_list:
+            if not isinstance(item, dict):
+                raise PipelineError(EXIT_INVALID_ARGS, "STAGE_AUTHORS_INVALID", "authors entry must be object")
+            pairs.append((item.get("path"), item.get("sha256")))
+    else:
+        pairs = list(authors_doc.items())
+        if not pairs:
+            raise PipelineError(EXIT_INVALID_ARGS, "STAGE_AUTHORS_INVALID", "authors map must be non-empty")
+
+    normalized: list[dict[str, str]] = []
+    seen_cf: set[str] = set()
+    for raw_rel, raw_sha in pairs:
+        if not isinstance(raw_rel, str) or not isinstance(raw_sha, str) or not HEX64_RE.match(raw_sha):
+            raise PipelineError(EXIT_INVALID_ARGS, "STAGE_AUTHORS_INVALID", f"invalid author entry: {raw_rel!r}")
+        rel = raw_rel.replace("\\", "/")
+        try:
+            _validate_pack_relpath(rel)
+        except PipelineError:
+            raise PipelineError(EXIT_INVALID_ARGS, "STAGE_UNSAFE_PATH", f"unsafe author path: {rel!r}") from None
+        if ".git" in [s.lower() for s in rel.split("/")] or rel.casefold() in seen_cf:
+            raise PipelineError(EXIT_INVALID_ARGS, "STAGE_UNSAFE_PATH", f"forbidden/duplicate author path: {rel!r}")
+        seen_cf.add(rel.casefold())
+        normalized.append({"path": rel, "sha256": raw_sha.lower()})
+    normalized.sort(key=lambda e: e["path"])
+    return normalized
+
+
+def collect_dso_stage(
+    *,
+    pb_out_dir: str | Path,
+    plan_path: str | Path,
+    definition_path: str | Path,
+    patch_path: str | Path,
+    stage_dir: str | Path,
+    forbidden_roots: list[str | Path] | tuple[str | Path, ...],
+    task_id: str | None = None,
+    base_oid: str | None = None,
+    prompt_path: str | Path | None = None,
+    e24_discover_path: str | Path | None = None,
+    evidence_files: list[str | Path] | tuple[str | Path, ...] = (),
+) -> dict[str, Any]:
+    """TD-157 R2a (C1): Collect pb_out/plan/definition/patch/e24/evidence into an empty stage_dir."""
+    pb_p = Path(pb_out_dir)
+    if _has_reparse_or_symlink_ancestor(pb_p):
+        raise PipelineError(EXIT_INVALID_ARGS, "REPARSE_OR_SYMLINK_FORBIDDEN", f"--pb-out traverses symlink/reparse: {pb_p}")
+    if not pb_p.is_dir():
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_SOURCE_MISSING", f"--pb-out directory missing: {pb_p}")
+
+    stage_real = validate_external_dir(stage_dir, [*forbidden_roots, pb_p], "--stage-dir")
+    pb_real = validate_external_dir(pb_p, [stage_real], "--pb-out")
+    if stage_real.exists() and any(stage_real.iterdir()):
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_DIR_NOT_EMPTY", f"--stage-dir must not exist or be empty: {stage_real}")
+
+    plan_p = _require_safe_source_file(plan_path, "plan.json")
+    defn_p = _require_safe_source_file(definition_path, "definition.json")
+    patch_p = _require_safe_source_file(patch_path, "author.patch")
+    plan_doc = _load_json_object(plan_p, "plan.json")
+    defn_doc = _load_json_object(defn_p, "definition.json")
+
+    p_tid, p_base = plan_doc.get("task_id"), plan_doc.get("base_oid")
+    d_tid, d_base = defn_doc.get("task_id"), defn_doc.get("base_oid")
+    if not isinstance(p_tid, str) or not p_tid.strip() or not isinstance(p_base, str) or not HEX40_RE.match(p_base):
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_METADATA_INVALID", "plan.json missing valid task_id/base_oid")
+    if not isinstance(d_tid, str) or not d_tid.strip() or not isinstance(d_base, str) or not HEX40_RE.match(d_base):
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_METADATA_INVALID", "definition.json missing valid task_id/base_oid")
+    resolved_tid = p_tid.strip()
+    resolved_base = p_base.lower()
+    if d_tid.strip() != resolved_tid or d_base.lower() != resolved_base:
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_METADATA_MISMATCH", "plan.json and definition.json task_id/base_oid differ")
+    if task_id is not None and task_id.strip() != resolved_tid:
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_METADATA_MISMATCH", f"--task-id mismatch: {task_id!r} != {resolved_tid!r}")
+    if base_oid is not None and base_oid.strip().lower() != resolved_base:
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_METADATA_MISMATCH", f"--base mismatch: {base_oid!r} != {resolved_base!r}")
+
+    pb_prompt_p = _require_safe_source_file(pb_real / f"{resolved_tid}-prompt.txt", f"{resolved_tid}-prompt.txt")
+    prompt_bytes = pb_prompt_p.read_bytes()
+    if prompt_path is not None:
+        ext_prompt_p = _require_safe_source_file(prompt_path, "--prompt")
+        if _sha256_bytes(ext_prompt_p.read_bytes()) != _sha256_bytes(prompt_bytes):
+            raise PipelineError(EXIT_INVALID_ARGS, "STAGE_METADATA_MISMATCH", "--prompt differs from pb_out prompt")
+
+    pb_authors_p = _require_safe_source_file(pb_real / "authors.json", "pb_out/authors.json")
+    authors_entries = _normalize_stage_authors(
+        _load_json_object(pb_authors_p, "pb_out/authors.json"),
+        task_id=resolved_tid,
+        base_oid=resolved_base,
+    )
+    auth_root = pb_real / "authored" if (pb_real / "authored").is_dir() else (pb_real / "authors" if (pb_real / "authors").is_dir() else None)
+    if auth_root is None or _has_reparse_or_symlink_ancestor(auth_root):
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_SOURCE_MISSING", f"authored directory missing or unsafe in {pb_real}")
+
+    author_payloads: list[tuple[str, bytes]] = []
+    for entry in authors_entries:
+        rel, want_sha = entry["path"], entry["sha256"]
+        src_p = _safe_regular_file_in_root(auth_root, rel, missing_code="STAGE_SOURCE_MISSING", unsafe_code="STAGE_UNSAFE_PATH")
+        raw = src_p.read_bytes()
+        if _sha256_bytes(raw) != want_sha:
+            raise PipelineError(EXIT_CHECK_FAIL, "STAGE_AUTHOR_SHA_MISMATCH", f"SHA mismatch for authored file {rel}")
+        author_payloads.append((rel, raw))
+
+    e24_src: Path | None = None
+    if e24_discover_path is not None:
+        e24_src = _require_safe_source_file(e24_discover_path, "e24_discover.json")
+    else:
+        ev_hint = defn_doc.get("e24_evidence")
+        if isinstance(ev_hint, str) and ev_hint.strip():
+            ev_rel = ev_hint.strip().replace("\\", "/")
+            try:
+                _validate_pack_relpath(ev_rel)
+            except PipelineError:
+                raise PipelineError(EXIT_INVALID_ARGS, "STAGE_METADATA_INVALID", f"unsafe e24_evidence: {ev_rel!r}") from None
+            cand_ev = defn_p.parent / ev_rel
+            if cand_ev.exists():
+                e24_src = _require_safe_source_file(cand_ev, "e24_discover.json")
+        if e24_src is None and (pb_real / "e24_discover.json").exists():
+            e24_src = _require_safe_source_file(pb_real / "e24_discover.json", "e24_discover.json")
+
+    e24_bytes: bytes | None = None
+    if e24_src is not None:
+        _load_json_object(e24_src, "e24_discover.json")
+        e24_bytes = e24_src.read_bytes()
+    elif defn_doc.get("e24") is True or plan_doc.get("e24") is True:
+        raise PipelineError(EXIT_INVALID_ARGS, "STAGE_E24_DISCOVER_MISSING", "e24=true requires e24_discover.json")
+
+    ev_payloads: list[tuple[str, bytes]] = []
+    seen_ev: set[str] = set()
+    for ep in evidence_files:
+        safe_ep = _require_safe_source_file(ep, "evidence_file")
+        name = safe_ep.name
+        _validate_pack_relpath(name)
+        cf = name.casefold()
+        if cf in seen_ev:
+            raise PipelineError(EXIT_INVALID_ARGS, "STAGE_DUPLICATE_EVIDENCE", f"duplicate evidence filename: {name}")
+        seen_ev.add(cf)
+        ev_payloads.append((name, safe_ep.read_bytes()))
+
+    stage_real.mkdir(parents=True, exist_ok=True)
+    (stage_real / "plan.json").write_bytes(plan_p.read_bytes())
+    (stage_real / "definition.json").write_bytes(defn_p.read_bytes())
+    (stage_real / "author.patch").write_bytes(patch_p.read_bytes())
+    (stage_real / f"{resolved_tid}-prompt.txt").write_bytes(prompt_bytes)
+    structured_authors = {"task_id": resolved_tid, "base_oid": resolved_base, "authors": authors_entries}
+    (stage_real / "authors.json").write_bytes((json.dumps(structured_authors, indent=2) + "\n").encode("utf-8"))
+    if e24_bytes is not None:
+        (stage_real / "e24_discover.json").write_bytes(e24_bytes)
+    for rel, raw in author_payloads:
+        dst = stage_real / "authors" / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.write_bytes(raw)
+    if ev_payloads:
+        ev_dir = stage_real / "evidence"
+        ev_dir.mkdir()
+        for name, raw in ev_payloads:
+            (ev_dir / name).write_bytes(raw)
+
+    return {
+        "stage_dir": str(stage_real),
+        "task_id": resolved_tid,
+        "base_oid": resolved_base,
+        "author_count": len(author_payloads),
+        "has_e24_discover": e24_bytes is not None,
+        "evidence_files": [name for name, _ in ev_payloads],
+    }
 
 
 def _build_ablate_env(bt_dir: Path, case_env: dict[str, str | None]) -> dict[str, str]:
@@ -1829,9 +2072,8 @@ def run_declarative_ablations(
     base_to = _check_positive_timeout(baseline_timeout, "--baseline-timeout")
     cases = validate_ablation_spec(spec_path)
     repo_p = Path(repo).resolve()
-    td_base = str(temp_dir) if temp_dir is not None else (os.environ.get("TEMP") or tempfile.gettempdir())
-    validate_external_dir(td_base, [repo_p], "--temp-dir")
-    validate_temp_dir_max_path(td_base, 146)
+    td_path, _ = ensure_safe_temp_dir(temp_dir, [repo_p])
+    td_base = str(td_path)
 
     resolved_base = _run_git_bounded(repo_p, ["rev-parse", f"{base_oid}^{{commit}}"]).decode("utf-8").strip()
     patch_p: Path | None = None
@@ -2030,6 +2272,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_dp.add_argument("--host-dso-json-out")
     p_dp.add_argument("--docker-dso-json-out")
     p_dp.add_argument("--temp-dir")
+    p_dp.add_argument("--collect-from-pb-out")
+    p_dp.add_argument("--plan")
+    p_dp.add_argument("--definition")
+    p_dp.add_argument("--e24-discover")
+    p_dp.add_argument("--evidence-file", dest="evidence_files", action="append", default=[])
     p_dp.add_argument("--json-out")
 
     p_ab = sub.add_parser("ablate", help="Run declarative single-point ablations with per-case env")

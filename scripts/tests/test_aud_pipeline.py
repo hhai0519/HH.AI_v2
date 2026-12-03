@@ -49,7 +49,7 @@ def _short_ascii_temp_dir(tmp_path: Path, max_parent_len: int = 35):
                 s = str(anc)
                 if s.isascii() and len(s) <= max_parent_len:
                     cands.append(s)
-        for p_env in (os.environ.get("PUBLIC"), os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Temp"), str(Path.home())):
+        for p_env in (os.environ.get("PUBLIC"), os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Temp"), os.environ.get("USERPROFILE")):
             if p_env and p_env.isascii() and len(p_env) <= max_parent_len:
                 cands.append(p_env)
         drive_root = Path(tmp_path.anchor or "C:\\")
@@ -88,6 +88,671 @@ def _patch_ablate_pytest(mp: pytest.MonkeyPatch, pytest_handler: object) -> None
 
 
 # --- Fast In-Memory / Local Unit Tests (placed first per TD-153 (1)) ---
+
+
+def _build_stage_fixture(
+    root: Path,
+    *,
+    task_id: str = "B117-TEST-R1-261203",
+    base_oid: str = "a" * 40,
+    e24: bool = True,
+    e24_evidence: object = "e24_discover.json",
+    create_e24_in_pb: bool = True,
+    create_e24_near_def: bool = False,
+    structured_authors: bool = False,
+    authors_dir_name: str = "authored",
+) -> dict[str, Any]:
+    pb_out = root / "pb_out"
+    pb_out.mkdir(parents=True, exist_ok=True)
+    meta_dir = root / "meta"
+    meta_dir.mkdir(parents=True, exist_ok=True)
+
+    f1_bytes = b"def alpha():\n    return 1\n"
+    f2_bytes = b"def beta():\n    return 2\n"
+    s1 = hashlib.sha256(f1_bytes).hexdigest()
+    s2 = hashlib.sha256(f2_bytes).hexdigest()
+    a_root = pb_out / authors_dir_name
+    for rel, raw in (("scripts/z_mod.py", f1_bytes), ("scripts/sub/a_mod.py", f2_bytes)):
+        fp = a_root / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(raw)
+
+    if structured_authors:
+        authors_payload: dict[str, Any] = {
+            "task_id": task_id,
+            "base_oid": base_oid,
+            "authors": [
+                {"path": "scripts\\z_mod.py", "sha256": s1.upper()},
+                {"path": "scripts/sub/a_mod.py", "sha256": s2},
+            ],
+        }
+    else:
+        authors_payload = {"scripts\\z_mod.py": s1.upper(), "scripts/sub/a_mod.py": s2}
+    (pb_out / "authors.json").write_bytes((json.dumps(authors_payload, indent=2) + "\n").encode("utf-8"))
+
+    prompt_p = pb_out / f"{task_id}-prompt.txt"
+    prompt_p.write_bytes(b"PROMPT BODY\n")
+    plan_p = meta_dir / "plan.json"
+    plan_p.write_bytes((json.dumps({"task_id": task_id, "base_oid": base_oid, "e24": e24}, indent=2) + "\n").encode("utf-8"))
+    defn_p = meta_dir / "definition.json"
+    defn_obj: dict[str, Any] = {"schema_version": 1, "task_id": task_id, "base_oid": base_oid, "e24": e24}
+    if e24_evidence is not None:
+        defn_obj["e24_evidence"] = e24_evidence
+    defn_p.write_bytes((json.dumps(defn_obj, indent=2) + "\n").encode("utf-8"))
+    patch_p = meta_dir / "author.patch"
+    patch_p.write_bytes(b"diff --git a/x b/x\n")
+
+    e24_bytes = (json.dumps({"matches": ["scripts/sub/a_mod.py"]}, indent=2) + "\n").encode("utf-8")
+    if create_e24_in_pb:
+        (pb_out / "e24_discover.json").write_bytes(e24_bytes)
+    if create_e24_near_def and isinstance(e24_evidence, str) and e24_evidence.strip():
+        (meta_dir / e24_evidence).write_bytes(e24_bytes)
+
+    return {
+        "pb_out": pb_out,
+        "plan": plan_p,
+        "definition": defn_p,
+        "patch": patch_p,
+        "prompt": prompt_p,
+        "stage_dir": root / "dso_stage",
+        "task_id": task_id,
+        "base_oid": base_oid,
+        "hashes": {"scripts/sub/a_mod.py": s2, "scripts/z_mod.py": s1},
+    }
+
+
+def test_fast_unit_ensure_safe_temp_dir_rejects_without_creating(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _short_ascii_temp_dir(tmp_path, max_parent_len=15) as short_root:
+        root_p = Path(short_root)
+        repo = root_p / "repo"
+        repo.mkdir()
+
+        # Non-existent multi-level temp dir (with space char ord==32) auto-created & idempotent on re-run
+        nested = root_p / "r2 a" / "b"
+        assert not nested.parent.exists()
+        created, mp = ap.ensure_safe_temp_dir(nested, [repo])
+        assert created.is_dir() and created == Path(os.path.realpath(str(nested), strict=False))
+        assert mp["outer_len"] <= 240
+        again, _ = ap.ensure_safe_temp_dir(nested, [repo])
+        assert again == created
+
+        # Empty string with ASCII CWD outside repo fails TEMP_NON_ASCII without mkdir
+        cwd_safe = root_p / "cwd_ok"
+        cwd_safe.mkdir()
+        with monkeypatch.context() as mp_cwd:
+            mp_cwd.chdir(cwd_safe)
+            with pytest.raises(ap.PipelineError) as e_empty:
+                ap.ensure_safe_temp_dir("", [repo])
+            assert e_empty.value.exit_code == 2 and e_empty.value.reason_code == "TEMP_NON_ASCII"
+
+        # Exact MAX_PATH boundary for default max_rel_len=146 (kills 146 -> 147 delta): base_len=47 -> outer=240 passes, 48 -> 241 fails
+        base47 = root_p / ("x" * max(1, 47 - len(str(root_p)) - 1))
+        if len(str(base47)) < 47:
+            base47 = Path(str(base47) + ("y" * (47 - len(str(base47)))))
+        assert len(str(base47)) == 47
+        ok_b, ok_mp = ap.ensure_safe_temp_dir(base47, [repo])
+        assert ok_mp["outer_len"] == 240 and ok_b.is_dir()
+        base48 = Path(str(base47) + "z")
+        assert len(str(base48)) == 48
+        with pytest.raises(ap.PipelineError) as e_48:
+            ap.ensure_safe_temp_dir(base48, [repo])
+        assert e_48.value.exit_code == 2 and e_48.value.reason_code == "MAX_PATH_EXCEEDED"
+        assert not base48.exists()
+
+        # Inside forbidden root rejected WITHOUT creating directory (including very long absolute path -> kills `not os.path.isabs` drop)
+        in_repo = repo / "never_created" / "sub"
+        with pytest.raises(ap.PipelineError) as e_in:
+            ap.ensure_safe_temp_dir(in_repo, [repo])
+        assert e_in.value.exit_code == 2 and e_in.value.reason_code == "DIR_INSIDE_FORBIDDEN_ROOT"
+        assert not in_repo.parent.exists()
+
+        long_in_repo = repo / ("r" * 165)
+        with pytest.raises(ap.PipelineError) as e_in_long:
+            ap.ensure_safe_temp_dir(long_in_repo, [repo])
+        assert e_in_long.value.exit_code == 2 and e_in_long.value.reason_code == "DIR_INSIDE_FORBIDDEN_ROOT"
+
+        # Verify _env_matrix_exec passes exact max_rel_len=60 to ensure_safe_temp_dir
+        import argparse as _argparse
+
+        captured_em: dict[str, Any] = {}
+
+        def _spy_em_td(td: Any, roots: Any, *, max_rel_len: int = 146, label: str = "--temp-dir") -> tuple[Path, dict[str, int]]:
+            captured_em["max_rel_len"] = max_rel_len
+            raise ap.PipelineError(ap.EXIT_INVALID_ARGS, "SPY_STOP", "stop")
+
+        with monkeypatch.context() as mp_spy:
+            mp_spy.setattr(ap, "ensure_safe_temp_dir", _spy_em_td)
+            ns_em = _argparse.Namespace(repo=str(repo), base="HEAD", pytest_timeout=5.0, docker_timeout=5.0, temp_dir=str(root_p / "em_td"), patch=None, tests=["t.py"], mode="output-form")
+            mp_spy.setattr(ap, "_run_git_bounded", lambda *a, **kw: b"a" * 40 + b"\n")
+            with pytest.raises(ap.PipelineError) as e_spy:
+                ap._env_matrix_exec(ns_em)
+            assert e_spy.value.reason_code == "SPY_STOP" and captured_em.get("max_rel_len") == 60
+
+        # Non-ASCII / relative / >240 rejected WITHOUT creating directory
+        for bad, code in (
+            (str(root_p / "中文" / "sub"), "TEMP_NON_ASCII"),
+            ("rel/tmp/sub", "TEMP_NOT_ABSOLUTE"),
+            (str(root_p / "long_parent" / ("k" * 160)), "MAX_PATH_EXCEEDED"),
+        ):
+            with pytest.raises(ap.PipelineError) as e_bad:
+                ap.ensure_safe_temp_dir(bad, [repo])
+            assert e_bad.value.exit_code == 2 and e_bad.value.reason_code == code
+            if os.path.isabs(bad):
+                assert not Path(bad).parent.exists()
+
+        # Realpath expansion that exceeds MAX_PATH (step 4) or symlink/reparse ancestor (step 3) never creates dir
+        exp_target = root_p / "short_alias_nonexist"
+        orig_realpath = ap.os.path.realpath
+        monkeypatch.setattr(ap.os.path, "realpath", lambda s, strict=False: str(root_p / ("long_" * 35)) if "short_alias" in str(s) else orig_realpath(s, strict=strict))
+        with pytest.raises(ap.PipelineError) as e_exp:
+            ap.ensure_safe_temp_dir(exp_target, [repo])
+        assert e_exp.value.exit_code == 2 and e_exp.value.reason_code == "MAX_PATH_EXCEEDED"
+        assert not exp_target.exists()
+        monkeypatch.setattr(ap.os.path, "realpath", orig_realpath)
+
+        link_child = root_p / "reparse_parent" / "child"
+        with monkeypatch.context() as mp_rep:
+            mp_rep.setattr(ap, "_has_reparse_or_symlink_ancestor", lambda p: True)
+            with pytest.raises(ap.PipelineError) as e_rep:
+                ap.ensure_safe_temp_dir(link_child, [repo])
+            assert e_rep.value.exit_code == 2 and e_rep.value.reason_code == "REPARSE_OR_SYMLINK_FORBIDDEN"
+            assert not link_child.parent.exists()
+
+        # temp_dir=None uses TEMP env when set, and falls back to tempfile.gettempdir when TEMP unset
+        env_td = root_p / "env"
+        monkeypatch.setenv("TEMP", str(env_td))
+        got_env, _ = ap.ensure_safe_temp_dir(None, [repo])
+        assert got_env == Path(orig_realpath(str(env_td), strict=False)) and env_td.is_dir()
+
+        fb_td = root_p / "fb"
+        monkeypatch.delenv("TEMP", raising=False)
+        monkeypatch.setattr(ap.tempfile, "gettempdir", lambda: str(fb_td))
+        got_fb, _ = ap.ensure_safe_temp_dir(None, [repo])
+        assert got_fb == Path(orig_realpath(str(fb_td), strict=False)) and fb_td.is_dir()
+
+
+def test_fast_unit_ensure_safe_temp_dir_post_mkdir_reparse_guard(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _short_ascii_temp_dir(tmp_path, max_parent_len=15) as short_root:
+        root_p = Path(short_root)
+        repo = root_p / "repo"
+        repo.mkdir()
+        target = root_p / "n1_td"
+
+        calls = {"n": 0}
+
+        def fake_reparse(p: Path) -> bool:
+            calls["n"] += 1
+            return calls["n"] >= 2
+
+        monkeypatch.setattr(ap, "_has_reparse_or_symlink_ancestor", fake_reparse)
+        with pytest.raises(ap.PipelineError) as exc:
+            ap.ensure_safe_temp_dir(target, [repo])
+        assert exc.value.exit_code == 2 and exc.value.reason_code == "REPARSE_OR_SYMLINK_FORBIDDEN"
+        assert calls["n"] >= 2
+
+
+def test_fast_unit_ensure_safe_temp_dir_rejects_control_chars_and_mkdir_oserror(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with _short_ascii_temp_dir(tmp_path, max_parent_len=15) as short_root:
+        root_p = Path(short_root)
+        repo = root_p / "repo"
+        repo.mkdir()
+
+        for bad_c0 in (str(root_p / "a\x00b"), str(root_p / "a\x1fb")):
+            with pytest.raises(ap.PipelineError) as e_c0:
+                ap.ensure_safe_temp_dir(bad_c0, [repo])
+            assert e_c0.value.exit_code == 2 and e_c0.value.reason_code == "TEMP_INVALID_CHARS"
+
+        reg = root_p / "f.txt"
+        reg.write_text("file", encoding="utf-8", newline="\n")
+        with pytest.raises(ap.PipelineError) as e_file:
+            ap.ensure_safe_temp_dir(reg, [repo])
+        assert e_file.value.exit_code == 2 and e_file.value.reason_code == "INVALID_EXTERNAL_DIR"
+        with pytest.raises(ap.PipelineError) as e_fsub:
+            ap.ensure_safe_temp_dir(reg / "sub", [repo])
+        assert e_fsub.value.exit_code == 2 and e_fsub.value.reason_code == "TEMP_DIR_CREATE_FAILED"
+
+        deny_dir = root_p / "deny"
+
+        def fail_mkdir(self: Path, parents: bool = False, exist_ok: bool = False) -> None:
+            raise PermissionError("denied")
+
+        monkeypatch.setattr(Path, "mkdir", fail_mkdir)
+        with pytest.raises(ap.PipelineError) as e_perm:
+            ap.ensure_safe_temp_dir(deny_dir, [repo])
+        assert e_perm.value.exit_code == 2 and e_perm.value.reason_code == "TEMP_DIR_CREATE_FAILED"
+
+
+def test_fast_unit_collect_dso_stage_sha_mismatch(tmp_path: Path) -> None:
+    fx = _build_stage_fixture(tmp_path)
+    (fx["pb_out"] / "authored" / "scripts/sub/a_mod.py").write_bytes(b"TAMPERED\n")
+    with pytest.raises(ap.PipelineError) as exc:
+        ap.collect_dso_stage(
+            pb_out_dir=fx["pb_out"],
+            plan_path=fx["plan"],
+            definition_path=fx["definition"],
+            patch_path=fx["patch"],
+            stage_dir=fx["stage_dir"],
+            forbidden_roots=[tmp_path / "repo"],
+        )
+    assert exc.value.exit_code == ap.EXIT_CHECK_FAIL and exc.value.reason_code == "STAGE_AUTHOR_SHA_MISMATCH"
+    assert not fx["stage_dir"].exists()
+
+
+def test_fast_unit_collect_dso_stage_e24_required(tmp_path: Path) -> None:
+    # Missing e24_discover.json fails when e24=true (either in definition or plan)
+    fx = _build_stage_fixture(tmp_path / "c1", e24=True, create_e24_in_pb=False, create_e24_near_def=False)
+    with pytest.raises(ap.PipelineError) as exc:
+        ap.collect_dso_stage(
+            pb_out_dir=fx["pb_out"],
+            plan_path=fx["plan"],
+            definition_path=fx["definition"],
+            patch_path=fx["patch"],
+            stage_dir=fx["stage_dir"],
+            forbidden_roots=[tmp_path / "repo"],
+        )
+    assert exc.value.exit_code == 2 and exc.value.reason_code == "STAGE_E24_DISCOVER_MISSING"
+    assert not fx["stage_dir"].exists()
+
+    # e24 only true in plan.json (definition.json false) still requires e24_discover.json
+    fx_plan = _build_stage_fixture(tmp_path / "c_plan", e24=False, create_e24_in_pb=False)
+    p_doc = json.loads(fx_plan["plan"].read_text(encoding="utf-8"))
+    p_doc["e24"] = True
+    fx_plan["plan"].write_bytes((json.dumps(p_doc) + "\n").encode("utf-8"))
+    with pytest.raises(ap.PipelineError) as exc_p:
+        ap.collect_dso_stage(
+            pb_out_dir=fx_plan["pb_out"],
+            plan_path=fx_plan["plan"],
+            definition_path=fx_plan["definition"],
+            patch_path=fx_plan["patch"],
+            stage_dir=fx_plan["stage_dir"],
+            forbidden_roots=[tmp_path / "repo"],
+        )
+    assert exc_p.value.exit_code == 2 and exc_p.value.reason_code == "STAGE_E24_DISCOVER_MISSING"
+
+    # e24 only true in definition.json (plan.json false) still requires e24_discover.json (kills M-c47628d821)
+    fx_def_only = _build_stage_fixture(tmp_path / "c_def_only", e24=True, create_e24_in_pb=False, create_e24_near_def=False)
+    p_off = json.loads(fx_def_only["plan"].read_text(encoding="utf-8"))
+    p_off["e24"] = False
+    fx_def_only["plan"].write_bytes((json.dumps(p_off) + "\n").encode("utf-8"))
+    with pytest.raises(ap.PipelineError) as exc_d:
+        ap.collect_dso_stage(
+            pb_out_dir=fx_def_only["pb_out"],
+            plan_path=fx_def_only["plan"],
+            definition_path=fx_def_only["definition"],
+            patch_path=fx_def_only["patch"],
+            stage_dir=fx_def_only["stage_dir"],
+            forbidden_roots=[tmp_path / "repo"],
+        )
+    assert exc_d.value.exit_code == 2 and exc_d.value.reason_code == "STAGE_E24_DISCOVER_MISSING"
+
+    # e24=false allows omitting e24_discover.json
+    fx_off = _build_stage_fixture(tmp_path / "c2", e24=False, create_e24_in_pb=False, e24_evidence=None)
+    info = ap.collect_dso_stage(
+        pb_out_dir=fx_off["pb_out"],
+        plan_path=fx_off["plan"],
+        definition_path=fx_off["definition"],
+        patch_path=fx_off["patch"],
+        stage_dir=fx_off["stage_dir"],
+        forbidden_roots=[tmp_path / "repo"],
+    )
+    assert info["has_e24_discover"] is False and not (fx_off["stage_dir"] / "e24_discover.json").exists()
+
+    # Invalid JSON in e24_discover.json rejected fail-closed before touching stage_dir
+    fx_bad = _build_stage_fixture(tmp_path / "c3", e24=True, create_e24_in_pb=True)
+    (fx_bad["pb_out"] / "e24_discover.json").write_bytes(b"{bad json")
+    with pytest.raises(ap.PipelineError) as exc2:
+        ap.collect_dso_stage(
+            pb_out_dir=fx_bad["pb_out"],
+            plan_path=fx_bad["plan"],
+            definition_path=fx_bad["definition"],
+            patch_path=fx_bad["patch"],
+            stage_dir=fx_bad["stage_dir"],
+            forbidden_roots=[tmp_path / "repo"],
+        )
+    assert exc2.value.exit_code == 2 and exc2.value.reason_code == "STAGE_METADATA_INVALID" and not fx_bad["stage_dir"].exists()
+
+
+def test_fast_unit_collect_dso_stage_rejects_nonempty_stage_dir(tmp_path: Path) -> None:
+    fx = _build_stage_fixture(tmp_path)
+    stale = fx["stage_dir"] / "evidence" / "stale.json"
+    stale.parent.mkdir(parents=True, exist_ok=True)
+    stale.write_text('{"stale": 1}\n', encoding="utf-8", newline="\n")
+
+    with pytest.raises(ap.PipelineError) as exc:
+        ap.collect_dso_stage(
+            pb_out_dir=fx["pb_out"],
+            plan_path=fx["plan"],
+            definition_path=fx["definition"],
+            patch_path=fx["patch"],
+            stage_dir=fx["stage_dir"],
+            forbidden_roots=[tmp_path / "repo"],
+        )
+    assert exc.value.exit_code == 2 and exc.value.reason_code == "STAGE_DIR_NOT_EMPTY"
+    assert stale.is_file()
+
+    # Empty pre-existing directory IS accepted
+    empty_stage = tmp_path / "empty_stage"
+    empty_stage.mkdir()
+    res = ap.collect_dso_stage(
+        pb_out_dir=fx["pb_out"],
+        plan_path=fx["plan"],
+        definition_path=fx["definition"],
+        patch_path=fx["patch"],
+        stage_dir=empty_stage,
+        forbidden_roots=[tmp_path / "repo"],
+    )
+    assert res["stage_dir"] == str(Path(os.path.realpath(str(empty_stage), strict=False)))
+
+
+def test_fast_unit_collect_dso_stage_metadata_mismatch(tmp_path: Path) -> None:
+    fx = _build_stage_fixture(tmp_path / "m1")
+    d_doc = json.loads(fx["definition"].read_text(encoding="utf-8"))
+    d_doc["task_id"] = "OTHER-TASK"
+    fx["definition"].write_bytes((json.dumps(d_doc) + "\n").encode("utf-8"))
+    with pytest.raises(ap.PipelineError) as e_tid:
+        ap.collect_dso_stage(
+            pb_out_dir=fx["pb_out"], plan_path=fx["plan"], definition_path=fx["definition"],
+            patch_path=fx["patch"], stage_dir=fx["stage_dir"], forbidden_roots=[tmp_path / "repo"],
+        )
+    assert e_tid.value.exit_code == 2 and e_tid.value.reason_code == "STAGE_METADATA_MISMATCH"
+
+    fx2 = _build_stage_fixture(tmp_path / "m2")
+    d_doc2 = json.loads(fx2["definition"].read_text(encoding="utf-8"))
+    d_doc2["base_oid"] = "b" * 40
+    fx2["definition"].write_bytes((json.dumps(d_doc2) + "\n").encode("utf-8"))
+    with pytest.raises(ap.PipelineError) as e_base:
+        ap.collect_dso_stage(
+            pb_out_dir=fx2["pb_out"], plan_path=fx2["plan"], definition_path=fx2["definition"],
+            patch_path=fx2["patch"], stage_dir=fx2["stage_dir"], forbidden_roots=[tmp_path / "repo"],
+        )
+    assert e_base.value.exit_code == 2 and e_base.value.reason_code == "STAGE_METADATA_MISMATCH"
+
+    # CLI task_id / base_oid / --prompt / structured authors mismatch
+    fx3 = _build_stage_fixture(tmp_path / "m3", structured_authors=True)
+    for kwargs in (
+        {"task_id": "WRONG-TID"},
+        {"base_oid": "c" * 40},
+        {"prompt_path": fx3["patch"]},
+    ):
+        with pytest.raises(ap.PipelineError) as e_cli:
+            ap.collect_dso_stage(
+                pb_out_dir=fx3["pb_out"], plan_path=fx3["plan"], definition_path=fx3["definition"],
+                patch_path=fx3["patch"], stage_dir=fx3["stage_dir"], forbidden_roots=[tmp_path / "repo"], **kwargs,
+            )
+        assert e_cli.value.exit_code == 2 and e_cli.value.reason_code == "STAGE_METADATA_MISMATCH"
+
+
+def test_fast_unit_collect_dso_stage_flat_and_structured_compat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import dso_verify as dv
+
+    with _short_ascii_temp_dir(tmp_path) as short_root:
+        root_p = Path(short_root)
+        repo = root_p / "repo"
+        base_oid = _init_mini_repo(repo, {"scripts/z_mod.py": b"x = 1\n", "scripts/sub/a_mod.py": b"y = 2\n"})
+        fx = _build_stage_fixture(root_p / "ok1", base_oid=base_oid, e24_evidence="   ")
+        ev1 = root_p / "ok1" / "preflight.json"
+        ev1.write_text('{"ok": true}\n', encoding="utf-8", newline="\n")
+
+        info = ap.collect_dso_stage(
+            pb_out_dir=fx["pb_out"],
+            plan_path=fx["plan"],
+            definition_path=fx["definition"],
+            patch_path=fx["patch"],
+            stage_dir=fx["stage_dir"],
+            forbidden_roots=[repo],
+            task_id=fx["task_id"],
+            base_oid=base_oid.upper(),
+            prompt_path=fx["prompt"],
+            evidence_files=[ev1],
+        )
+        assert info["author_count"] == 2 and info["has_e24_discover"] is True and info["evidence_files"] == ["preflight.json"]
+        st_raw = (fx["stage_dir"] / "authors.json").read_text(encoding="utf-8")
+        assert '\n  "task_id":' in st_raw
+        st_authors = json.loads(st_raw)
+        assert st_authors == {
+            "task_id": fx["task_id"],
+            "base_oid": base_oid,
+            "authors": [
+                {"path": "scripts/sub/a_mod.py", "sha256": fx["hashes"]["scripts/sub/a_mod.py"]},
+                {"path": "scripts/z_mod.py", "sha256": fx["hashes"]["scripts/z_mod.py"]},
+            ],
+        }
+        assert (fx["stage_dir"] / "evidence" / "preflight.json").read_text(encoding="utf-8") == '{"ok": true}\n'
+        assert (fx["stage_dir"] / "e24_discover.json").is_file()
+        # Verify authored bytes are actually written to stage/authors/ (kills M-b8e46abdb4)
+        assert (fx["stage_dir"] / "authors" / "scripts" / "z_mod.py").read_bytes() == b"def alpha():\n    return 1\n"
+        assert (fx["stage_dir"] / "authors" / "scripts" / "sub" / "a_mod.py").read_bytes() == b"def beta():\n    return 2\n"
+
+        # Verify defn["e24_evidence"] near definition.json is used cleanly & takes precedence over pb_out/e24_discover.json (kills M-96f041f634 & M-7801783e3a)
+        fx_prec = _build_stage_fixture(root_p / "ok_prec", base_oid=base_oid, e24=True, create_e24_in_pb=True, create_e24_near_def=True)
+        (fx_prec["definition"].parent / "e24_discover.json").write_text('{"source": "near_def"}\n', encoding="utf-8", newline="\n")
+        (fx_prec["pb_out"] / "e24_discover.json").write_text('{"source": "in_pb"}\n', encoding="utf-8", newline="\n")
+        ap.collect_dso_stage(
+            pb_out_dir=fx_prec["pb_out"], plan_path=fx_prec["plan"], definition_path=fx_prec["definition"],
+            patch_path=fx_prec["patch"], stage_dir=fx_prec["stage_dir"], forbidden_roots=[repo],
+        )
+        assert json.loads((fx_prec["stage_dir"] / "e24_discover.json").read_text(encoding="utf-8")) == {"source": "near_def"}
+
+        fx_near_only = _build_stage_fixture(root_p / "ok_near_only", base_oid=base_oid, e24=True, create_e24_in_pb=False, create_e24_near_def=True)
+        info_near = ap.collect_dso_stage(
+            pb_out_dir=fx_near_only["pb_out"], plan_path=fx_near_only["plan"], definition_path=fx_near_only["definition"],
+            patch_path=fx_near_only["patch"], stage_dir=fx_near_only["stage_dir"], forbidden_roots=[repo],
+        )
+        assert info_near["has_e24_discover"] is True and (fx_near_only["stage_dir"] / "e24_discover.json").is_file()
+
+        # Verify CLI dso-pack --collect-from-pb-out end-to-end (incl. --e24-discover and nested stage_dir) + dso_verify._check_pack_integrity compatibility
+        out_zip = root_p / "out_pack.zip"
+        out_json = root_p / "pack_rep.json"
+        cli_stage = root_p / "cli_nested" / "cli_stage"
+        ev_cli_e24 = root_p / "ok_cli_e24.json"
+        ev_cli_e24.write_text('{"cli_e24": true}\n', encoding="utf-8", newline="\n")
+        fx_cli = _build_stage_fixture(
+            root_p / "ok_cli", base_oid=base_oid, e24=True, create_e24_in_pb=False,
+            create_e24_near_def=True, structured_authors=True, authors_dir_name="authors",
+        )
+        # Patch diff only on docs/ so spec gate passes cleanly, with minimal stub diff_ast_mutate.py in synthetic mini repo
+        (repo / "docs").mkdir(exist_ok=True)
+        (repo / "docs/note.md").write_text("hi\n", encoding="utf-8", newline="\n")
+        (repo / "scripts").mkdir(exist_ok=True)
+        (repo / "scripts/diff_ast_mutate.py").write_text(
+            "import json, sys, pathlib\n"
+            "args = sys.argv[1:]\n"
+            "out = pathlib.Path(args[args.index('--json-out') + 1])\n"
+            "out.write_text(json.dumps({'summary': {'total': 0}}), encoding='utf-8')\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        subprocess.run(["git", "-C", str(repo), "add", "docs/note.md", "scripts/diff_ast_mutate.py"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-qm", "doc"], check=True)
+        base_doc = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+        (repo / "docs/note.md").write_text("hi v2\n", encoding="utf-8", newline="\n")
+        doc_patch = subprocess.check_output(["git", "-C", str(repo), "diff", base_doc])
+        subprocess.run(["git", "-C", str(repo), "checkout", "--", "docs/note.md"], check=True)
+        (fx_cli["plan"]).write_bytes((json.dumps({"task_id": fx_cli["task_id"], "base_oid": base_doc, "e24": True}) + "\n").encode("utf-8"))
+        d_c = json.loads(fx_cli["definition"].read_text(encoding="utf-8"))
+        d_c["base_oid"] = base_doc
+        fx_cli["definition"].write_bytes((json.dumps(d_c) + "\n").encode("utf-8"))
+        a_c = json.loads((fx_cli["pb_out"] / "authors.json").read_text(encoding="utf-8"))
+        a_c["base_oid"] = base_doc
+        (fx_cli["pb_out"] / "authors.json").write_bytes((json.dumps(a_c) + "\n").encode("utf-8"))
+        fx_cli["patch"].write_bytes(doc_patch)
+
+        assert ap.main([
+            "dso-pack", "--repo", str(repo), "--base", base_doc, "--task-id", fx_cli["task_id"],
+            "--collect-from-pb-out", str(fx_cli["pb_out"]), "--plan", str(fx_cli["plan"]),
+            "--definition", str(fx_cli["definition"]), "--e24-discover", str(ev_cli_e24),
+            "--patch", str(fx_cli["patch"]), "--evidence-file", str(ev1),
+            "--stage-dir", str(cli_stage), "--out-zip", str(out_zip), "--json-out", str(out_json),
+        ]) == 0
+        assert (cli_stage / "e24_discover.json").read_text(encoding="utf-8") == '{"cli_e24": true}\n'
+        rep = json.loads(out_json.read_text(encoding="utf-8"))
+        col_chk = next(c for c in rep["checks"] if c["name"] == "dso_stage_collect")
+        assert col_chk["status"] == "PASS" and 0.0 <= col_chk["elapsed_sec"] < 60.0
+
+        ext_dir = root_p / "ext"
+        ext_files = dv.safe_extract_zip(out_zip, ext_dir)
+        ok_pi, pi_reason, pi_det, _ = dv._check_pack_integrity(ext_dir, ext_files)
+        assert ok_pi and pi_reason == "OK" and pi_det["task_id"] == fx_cli["task_id"]
+
+        # CLI negative: --collect-from-pb-out missing --plan/--definition/--patch; C1 non-empty stage_dir fails before ZIP
+        for missing_args in (
+            ["--definition", str(fx_cli["definition"]), "--patch", str(fx_cli["patch"])],
+            ["--plan", str(fx_cli["plan"]), "--patch", str(fx_cli["patch"])],
+            ["--plan", str(fx_cli["plan"]), "--definition", str(fx_cli["definition"])],
+        ):
+            assert ap.main([
+                "dso-pack", "--repo", str(repo), "--base", base_doc, "--task-id", fx_cli["task_id"],
+                "--collect-from-pb-out", str(fx_cli["pb_out"]), *missing_args,
+                "--stage-dir", str(root_p / "miss_stage"), "--out-zip", str(root_p / "miss.zip"),
+            ]) == 2
+
+        stale_zip = root_p / "stale_should_not_exist.zip"
+        assert ap.main([
+            "dso-pack", "--repo", str(repo), "--base", base_doc, "--task-id", fx_cli["task_id"],
+            "--collect-from-pb-out", str(fx_cli["pb_out"]), "--plan", str(fx_cli["plan"]),
+            "--definition", str(fx_cli["definition"]), "--patch", str(fx_cli["patch"]),
+            "--stage-dir", str(cli_stage), "--out-zip", str(stale_zip),
+        ]) == 2
+        assert not stale_zip.exists()
+
+        # Negative guards: bad metadata, invalid authors schema, bad path, duplicate evidence, overlap, missing files
+        fx_err = _build_stage_fixture(root_p / "err_all", base_oid=base_oid, e24=False, e24_evidence=123)
+        info_int_hint = ap.collect_dso_stage(
+            pb_out_dir=fx_err["pb_out"], plan_path=fx_err["plan"], definition_path=fx_err["definition"],
+            patch_path=fx_err["patch"], stage_dir=root_p / "s_int_hint", forbidden_roots=[repo],
+        )
+        assert info_int_hint["has_e24_discover"] is True
+
+        # Non-dict JSON, bad plan/def types, missing file, non-reg source
+        bad_json_p = root_p / "bad_list.json"
+        bad_json_p.write_text("[1, 2]\n", encoding="utf-8", newline="\n")
+        for args, code in (
+            ({"pb_out_dir": root_p / "no_pb"}, "STAGE_SOURCE_MISSING"),
+            ({"pb_out_dir": fx_err["patch"]}, "STAGE_SOURCE_MISSING"),
+            ({"plan_path": root_p / "no_plan.json"}, "STAGE_SOURCE_MISSING"),
+            ({"plan_path": fx_err["pb_out"]}, "STAGE_UNSAFE_SOURCE"),
+            ({"plan_path": bad_json_p}, "STAGE_METADATA_INVALID"),
+            ({"e24_discover_path": root_p / "no_e24.json"}, "STAGE_SOURCE_MISSING"),
+            ({"stage_dir": fx_err["pb_out"] / "sub"}, "DIR_INSIDE_FORBIDDEN_ROOT"),
+        ):
+            kw = dict(pb_out_dir=fx_err["pb_out"], plan_path=fx_err["plan"], definition_path=fx_err["definition"], patch_path=fx_err["patch"], stage_dir=root_p / "unused", forbidden_roots=[repo])
+            kw.update(args)
+            with pytest.raises(ap.PipelineError) as e_g:
+                ap.collect_dso_stage(**kw)
+            assert e_g.value.reason_code == code and e_g.value.exit_code == 2
+
+        # pb_out inside stage_dir rejected; missing/bad plan & definition fields rejected; bad authors rejected
+        outer_stage = root_p / "err_all" / "pb_out" / ".."
+        with pytest.raises(ap.PipelineError) as e_rev:
+            ap.collect_dso_stage(
+                pb_out_dir=fx_err["pb_out"], plan_path=fx_err["plan"], definition_path=fx_err["definition"],
+                patch_path=fx_err["patch"], stage_dir=root_p / "err_all", forbidden_roots=[repo],
+            )
+        assert e_rev.value.reason_code == "DIR_INSIDE_FORBIDDEN_ROOT"
+
+        for bad_plan in ({"task_id": "  ", "base_oid": base_oid}, {"task_id": 123, "base_oid": base_oid}, {"task_id": "X", "base_oid": "bad"}, {"task_id": "X", "base_oid": 99}):
+            bp = root_p / "bp.json"
+            bp.write_text(json.dumps(bad_plan), encoding="utf-8", newline="\n")
+            with pytest.raises(ap.PipelineError) as e_bp:
+                ap.collect_dso_stage(pb_out_dir=fx_err["pb_out"], plan_path=bp, definition_path=fx_err["definition"], patch_path=fx_err["patch"], stage_dir=root_p / "u2", forbidden_roots=[repo])
+            assert e_bp.value.reason_code == "STAGE_METADATA_INVALID"
+
+        for bad_def in ({"task_id": " ", "base_oid": base_oid}, {"task_id": 1, "base_oid": base_oid}, {"task_id": "X", "base_oid": "bad"}, {"task_id": "X", "base_oid": 1}):
+            bd = root_p / "bd.json"
+            bd.write_text(json.dumps(bad_def), encoding="utf-8", newline="\n")
+            with pytest.raises(ap.PipelineError) as e_bd:
+                ap.collect_dso_stage(pb_out_dir=fx_err["pb_out"], plan_path=fx_err["plan"], definition_path=bd, patch_path=fx_err["patch"], stage_dir=root_p / "u3", forbidden_roots=[repo])
+            assert e_bd.value.reason_code == "STAGE_METADATA_INVALID"
+
+        # Unsafe e24_evidence hint rejected
+        bad_ev_def = root_p / "bad_ev_def.json"
+        bad_ev_def.write_text(json.dumps({"task_id": fx_err["task_id"], "base_oid": base_oid, "e24_evidence": "../escape.json"}), encoding="utf-8", newline="\n")
+        with pytest.raises(ap.PipelineError) as e_evh:
+            ap.collect_dso_stage(pb_out_dir=fx_err["pb_out"], plan_path=fx_err["plan"], definition_path=bad_ev_def, patch_path=fx_err["patch"], stage_dir=root_p / "u4", forbidden_roots=[repo])
+        assert e_evh.value.reason_code == "STAGE_METADATA_INVALID"
+
+        # Explicit e24_discover_path works & invalid evidence duplicate rejected
+        ev_explicit = root_p / "explicit_e24.json"
+        ev_explicit.write_text('{"explicit": true}\n', encoding="utf-8", newline="\n")
+        ev_dup = root_p / "PREFLIGHT.json"
+        ev_dup.write_text('{"dup": true}\n', encoding="utf-8", newline="\n")
+        with pytest.raises(ap.PipelineError) as e_dup:
+            ap.collect_dso_stage(
+                pb_out_dir=fx_err["pb_out"], plan_path=fx_err["plan"], definition_path=fx_err["definition"],
+                patch_path=fx_err["patch"], stage_dir=root_p / "u5", forbidden_roots=[repo],
+                e24_discover_path=ev_explicit, evidence_files=[ev1, ev_dup],
+            )
+        assert e_dup.value.reason_code == "STAGE_DUPLICATE_EVIDENCE"
+
+        # Authors validation edge cases directly via _normalize_stage_authors
+        for bad_auth, code in (
+            ({}, "STAGE_AUTHORS_INVALID"),
+            ({"task_id": "T", "base_oid": "a" * 40, "authors": []}, "STAGE_AUTHORS_INVALID"),
+            ({"task_id": "T", "base_oid": "a" * 40, "authors": "bad"}, "STAGE_AUTHORS_INVALID"),
+            ({"task_id": "T", "base_oid": "a" * 40, "authors": 123}, "STAGE_AUTHORS_INVALID"),
+            ({"task_id": "WRONG", "base_oid": "a" * 40, "authors": [{"path": "a.py", "sha256": "0" * 64}]}, "STAGE_METADATA_MISMATCH"),
+            ({"task_id": "T", "base_oid": "b" * 40, "authors": [{"path": "a.py", "sha256": "0" * 64}]}, "STAGE_METADATA_MISMATCH"),
+            ({"task_id": "T", "base_oid": "a" * 40, "authors": ["not_dict"]}, "STAGE_AUTHORS_INVALID"),
+            ({"task_id": "T", "base_oid": "a" * 40, "authors": [{"path": 123, "sha256": "0" * 64}]}, "STAGE_AUTHORS_INVALID"),
+            ({"task_id": "T", "base_oid": "a" * 40, "authors": [{"path": "a.py", "sha256": 123}]}, "STAGE_AUTHORS_INVALID"),
+            ({"a.py": "not_hex64"}, "STAGE_AUTHORS_INVALID"),
+            ({"../bad.py": "0" * 64}, "STAGE_UNSAFE_PATH"),
+            ({".git/config": "0" * 64}, "STAGE_UNSAFE_PATH"),
+            ({"A.py": "0" * 64, "a.py": "0" * 64}, "STAGE_UNSAFE_PATH"),
+        ):
+            with pytest.raises(ap.PipelineError) as e_na:
+                ap._normalize_stage_authors(bad_auth, task_id="T", base_oid="a" * 40)
+            assert e_na.value.reason_code == code and e_na.value.exit_code == 2
+
+        # Missing authored root & missing single authored file + reparse on source file/pb_out
+        fx_noauth = _build_stage_fixture(root_p / "noauth", base_oid=base_oid, e24=False)
+        for p_del in sorted((fx_noauth["pb_out"] / "authored").rglob("*"), reverse=True):
+            if p_del.is_file():
+                p_del.unlink()
+            else:
+                p_del.rmdir()
+        (fx_noauth["pb_out"] / "authored").rmdir()
+        with pytest.raises(ap.PipelineError) as e_nadir:
+            ap.collect_dso_stage(pb_out_dir=fx_noauth["pb_out"], plan_path=fx_noauth["plan"], definition_path=fx_noauth["definition"], patch_path=fx_noauth["patch"], stage_dir=root_p / "u6", forbidden_roots=[repo])
+        assert e_nadir.value.reason_code == "STAGE_SOURCE_MISSING"
+
+        (fx_noauth["pb_out"] / "authors").mkdir()
+        with pytest.raises(ap.PipelineError) as e_naf:
+            ap.collect_dso_stage(pb_out_dir=fx_noauth["pb_out"], plan_path=fx_noauth["plan"], definition_path=fx_noauth["definition"], patch_path=fx_noauth["patch"], stage_dir=root_p / "u7", forbidden_roots=[repo])
+        assert e_naf.value.reason_code == "STAGE_SOURCE_MISSING"
+
+        with monkeypatch.context() as mp_pbrep:
+            # Missing pb_out behind reparse ancestor still reports REPARSE_OR_SYMLINK_FORBIDDEN rather than STAGE_SOURCE_MISSING (kills M-d00fcd4fb3)
+            mp_pbrep.setattr(ap, "_has_reparse_or_symlink_ancestor", lambda p: "missing_pb" in str(p))
+            with pytest.raises(ap.PipelineError) as e_pbrep:
+                ap.collect_dso_stage(pb_out_dir=root_p / "missing_pb", plan_path=fx_noauth["plan"], definition_path=fx_noauth["definition"], patch_path=fx_noauth["patch"], stage_dir=root_p / "u8", forbidden_roots=[repo])
+            assert e_pbrep.value.reason_code == "REPARSE_OR_SYMLINK_FORBIDDEN"
+
+        with monkeypatch.context() as mp_src_rep:
+            # _require_safe_source_file checks reparse ancestor (kills M-7fbf74f2d5)
+            mp_src_rep.setattr(ap, "_has_reparse_or_symlink_ancestor", lambda p: p.name == "plan.json")
+            with pytest.raises(ap.PipelineError) as e_srep:
+                ap.collect_dso_stage(pb_out_dir=fx["pb_out"], plan_path=fx["plan"], definition_path=fx["definition"], patch_path=fx["patch"], stage_dir=root_p / "u8b", forbidden_roots=[repo])
+            assert e_srep.value.reason_code == "REPARSE_OR_SYMLINK_FORBIDDEN"
+
+        with monkeypatch.context() as mp_auth_rep:
+            # auth_root reparse ancestor raises STAGE_SOURCE_MISSING (kills M-8337b589e9)
+            mp_auth_rep.setattr(ap, "_has_reparse_or_symlink_ancestor", lambda p: p.name == "authored")
+            with pytest.raises(ap.PipelineError) as e_arep:
+                ap.collect_dso_stage(pb_out_dir=fx["pb_out"], plan_path=fx["plan"], definition_path=fx["definition"], patch_path=fx["patch"], stage_dir=root_p / "u8c", forbidden_roots=[repo])
+            assert e_arep.value.reason_code == "STAGE_SOURCE_MISSING"
+
+        # Reserved Windows evidence filename rejected via _validate_pack_relpath on both OSes
+        orig_req = ap._require_safe_source_file
+        with monkeypatch.context() as mp_con:
+            mp_con.setattr(ap, "_require_safe_source_file", lambda p, lbl: Path("CON.json") if lbl == "evidence_file" else orig_req(p, lbl))
+            with pytest.raises(ap.PipelineError) as e_res_ev:
+                ap.collect_dso_stage(
+                    pb_out_dir=fx["pb_out"], plan_path=fx["plan"], definition_path=fx["definition"],
+                    patch_path=fx["patch"], stage_dir=root_p / "u9", forbidden_roots=[repo], evidence_files=[ev1],
+                )
+            assert e_res_ev.value.reason_code == "UNSAFE_PACK_ENTRY"
+
 
 
 def test_fast_unit_ablate_spec_validation_and_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

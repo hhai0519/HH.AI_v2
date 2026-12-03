@@ -1,1392 +1,1408 @@
 {
-  "schema_version": 1,
-  "user_keep": [],
-  "archives": [
+ "schema_version": 1,
+ "user_keep": [],
+ "archives": [
+  {
+   "file": "docs/archive/TASKBOARD-ARCHIVE-0001.md",
+   "batch": "B117-G7B1-ARCHIVE-MECHANISM-R2-261117",
+   "checkpoint_oid": "7571108385961462fcceef8fd3593b150ab85d7e",
+   "file_sha256": "c0d538caee3aba8e995b3ea1b9bf0bbdee32781a78c5dbadbb48d30089e6b5d1",
+   "entries": [
     {
-      "file": "docs/archive/TASKBOARD-ARCHIVE-0001.md",
-      "batch": "B117-G7B1-ARCHIVE-MECHANISM-R2-261117",
-      "checkpoint_oid": "7571108385961462fcceef8fd3593b150ab85d7e",
-      "file_sha256": "c0d538caee3aba8e995b3ea1b9bf0bbdee32781a78c5dbadbb48d30089e6b5d1",
-      "entries": [
-        {
-          "id": "B-06",
-          "section": "B. 重構主線",
-          "source_line": 282,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "91330cb7a8b769357896a6bcbe9c9291c322feb9877c1eabee9f1673b5a24564",
-          "row_bytes": 207
-        },
-        {
-          "id": "B-10",
-          "section": "B. 重構主線",
-          "source_line": 286,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "373ffb90b935bffd658a6236130d7735017e752819d1ebe19f7942d05fe25e5b",
-          "row_bytes": 313
-        },
-        {
-          "id": "B-12",
-          "section": "B. 重構主線",
-          "source_line": 288,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "7d96bfefbd2c573bcdcf7f7dc57d5a03d9e5076129a1edf24d5a5b516fd5bb12",
-          "row_bytes": 283
-        },
-        {
-          "id": "B-16",
-          "section": "B. 重構主線",
-          "source_line": 292,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "4d989227febc8fb61efa2f5efc665b0260e1d67a59335c110655f467e89f85a8",
-          "row_bytes": 946
-        },
-        {
-          "id": "B-17",
-          "section": "B. 重構主線",
-          "source_line": 293,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "b8d1cc60ff16920d754889a38489dad6d23f12470d19872ed896c9d968a7e680",
-          "row_bytes": 517
-        },
-        {
-          "id": "B-21",
-          "section": "B. 重構主線",
-          "source_line": 297,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "6fd6ff4839c23dee796f4187d52c21825549b866d488562cdaf32de71c444b38",
-          "row_bytes": 129
-        },
-        {
-          "id": "B-26",
-          "section": "B. 重構主線",
-          "source_line": 302,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "eb13971805ea0838a64c3424b904fc4d4a8a451349a3b160350536961051748f",
-          "row_bytes": 140
-        },
-        {
-          "id": "B-35",
-          "section": "B. 重構主線",
-          "source_line": 311,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "9bc17a5f01b2284ccf451519bce22d3c34b7563a142726a5cf6dcc44812a86cc",
-          "row_bytes": 210
-        },
-        {
-          "id": "B-38",
-          "section": "B. 重構主線",
-          "source_line": 314,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "a506efa1e91e7ea8e2745e1c896a61abab701b31a33a1512a65d3f83e93ec9c0",
-          "row_bytes": 199
-        },
-        {
-          "id": "B-39",
-          "section": "B. 重構主線",
-          "source_line": 315,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "4956cddc4b3ad7ce3264068cdd63556e74cc49621d8c12fbd54f925b1cfb411a",
-          "row_bytes": 194
-        },
-        {
-          "id": "B-48",
-          "section": "B. 重構主線",
-          "source_line": 324,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "21356073793aed1b2a4eb4402f7dd21bab9c91913ca6730a6ed37d26592ac93b",
-          "row_bytes": 200
-        },
-        {
-          "id": "B-49",
-          "section": "B. 重構主線",
-          "source_line": 325,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "bbeba6dcb61243007a4ae1bdbfd8d6cf857bde95015751765ef62329f333ffb2",
-          "row_bytes": 164
-        },
-        {
-          "id": "B-55",
-          "section": "B. 重構主線",
-          "source_line": 331,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "e2fba0ed4d587125beb87e8a251437c5da40f8b2c36aa637ffb9f39cb6175a10",
-          "row_bytes": 454
-        },
-        {
-          "id": "B-57",
-          "section": "B. 重構主線",
-          "source_line": 333,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "bdb02d1278406636fb512554955b9f5a5fd7bb885429921230f3a8e2ce420d62",
-          "row_bytes": 261
-        },
-        {
-          "id": "B-71",
-          "section": "B. 重構主線",
-          "source_line": 347,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "ae517e9543597b4ee0852d36dc09d7bebf0a4c792dedd05d33c4096d98a9394c",
-          "row_bytes": 250
-        },
-        {
-          "id": "B-76",
-          "section": "B. 重構主線",
-          "source_line": 352,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "0a1cbe3f756d3fe6b11435b4cb4ffd93ceded61d8b6825b3309d3a68df1cbfab",
-          "row_bytes": 186
-        },
-        {
-          "id": "B-80",
-          "section": "B. 重構主線",
-          "source_line": 356,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "3857f59ac45d1180bda75246432f33f8fa224ee5dd5584e8754cc9c3f74721e1",
-          "row_bytes": 278
-        },
-        {
-          "id": "B-81",
-          "section": "B. 重構主線",
-          "source_line": 357,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "12f5a110d39cec3a66f7345bb04ad20864c13d23473e79464e77fde2874f0396",
-          "row_bytes": 200
-        },
-        {
-          "id": "B-83",
-          "section": "B. 重構主線",
-          "source_line": 359,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "d20815b7e14fd6821f807178729293f34a0016a476a5cc1db8e51dc9e6e0cd86",
-          "row_bytes": 234
-        },
-        {
-          "id": "B-84",
-          "section": "B. 重構主線",
-          "source_line": 360,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "1ba0d5b63a488faa78e08421d104f67f99fc79996a8b63785a0df82194fa1b61",
-          "row_bytes": 179
-        },
-        {
-          "id": "B-87",
-          "section": "B. 重構主線",
-          "source_line": 363,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "59bb1646ff9ab2118f573b32774d37074737936768c2511f836f250018b526b3",
-          "row_bytes": 400
-        },
-        {
-          "id": "B-91",
-          "section": "B. 重構主線",
-          "source_line": 367,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "bebd91812bd7cab0b6c665efaaac2c107238c05673159b12a6404cdfa699bb3d",
-          "row_bytes": 519
-        },
-        {
-          "id": "B-105",
-          "section": "B. 重構主線",
-          "source_line": 381,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "a51af79027417e7c70ceb13d8ad2f443301dac6b8f672d803a6b808d0263019b",
-          "row_bytes": 315
-        },
-        {
-          "id": "D-03",
-          "section": "D. 驗證階段（§9.5）",
-          "source_line": 430,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "394a9fc5109c49098e850d7dcfb3908f3898be669a948ddcc53286049c0bf7f2",
-          "row_bytes": 189
-        },
-        {
-          "id": "E-02",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 441,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "355e06b42458db1f6a6f369ddbbc97452bb6a484b2a697f9173bf15630d87a35",
-          "row_bytes": 287
-        },
-        {
-          "id": "F-02",
-          "section": "F. 追蹤項（`refactor-backlog.md` 三、各點）",
-          "source_line": 557,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "f7cc9466c8e19cbae36e32db4b6582bc61182173822e417c45b7d3d911c81551",
-          "row_bytes": 193
-        },
-        {
-          "id": "F-04",
-          "section": "F. 追蹤項（`refactor-backlog.md` 三、各點）",
-          "source_line": 559,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "731e14441b74d73579e606588e29bd68a060d4c20c7d693efd4eff6f97ba3990",
-          "row_bytes": 141
-        },
-        {
-          "id": "G-01",
-          "section": "G. 舊 repo 未盤點區塊（2026-09-02 新發現）",
-          "source_line": 571,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "9edc417c40782a52e4ca5b3d0e5063205be8430fe0895001248ea256597d566e",
-          "row_bytes": 225
-        },
-        {
-          "id": "G-02",
-          "section": "G. 舊 repo 未盤點區塊（2026-09-02 新發現）",
-          "source_line": 572,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "3889caf3d99fd7c30b75f8941acd633c391fec38d14ae5c1786ec0e3639662aa",
-          "row_bytes": 227
-        },
-        {
-          "id": "G-03",
-          "section": "G. 舊 repo 未盤點區塊（2026-09-02 新發現）",
-          "source_line": 573,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "58ca3029085df869a97aae5a8805e7b215a40be431646898454675e22964ec34",
-          "row_bytes": 242
-        },
-        {
-          "id": "G-04",
-          "section": "G. 舊 repo 未盤點區塊（2026-09-02 新發現）",
-          "source_line": 574,
-          "status_at_archive": "可封存",
-          "basis": "USER_CONFIRMED_LEGACY",
-          "evidence_commit": null,
-          "user_decision": "USER-2026-11-17-G7B-D1",
-          "row_sha256": "6fec7a1b73c7eabd4e886ac43899c32deb88bf7c21e1972d8324f2ed478256bd",
-          "row_bytes": 233
-        },
-        {
-          "id": "B-30",
-          "section": "B. 重構主線",
-          "source_line": 306,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "f73a076d5ef4184735a6586a7069c66a6ba54bcc",
-          "user_decision": null,
-          "row_sha256": "0a3381e5bd2ef32034aa0da9d7f62e0aa7a45916bd71d6457ed4c07f41e8c327",
-          "row_bytes": 347
-        },
-        {
-          "id": "B-33",
-          "section": "B. 重構主線",
-          "source_line": 309,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "f73a076d5ef4184735a6586a7069c66a6ba54bcc",
-          "user_decision": null,
-          "row_sha256": "bffdaa39740f84fdeeebe63d48fb2342bd179115d65b9b2a9251f6b9a0532e7a",
-          "row_bytes": 339
-        },
-        {
-          "id": "B-113",
-          "section": "B. 重構主線",
-          "source_line": 389,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "103ef21358cb1f4d97cadaea6d1685d81a19c59c",
-          "user_decision": null,
-          "row_sha256": "13f49279808beaf151b9b705ed1db9bc001b570189f6440b7d25f5aba05fc7ee",
-          "row_bytes": 1740
-        },
-        {
-          "id": "B-122",
-          "section": "B. 重構主線",
-          "source_line": 396,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "e1e6824e87c1be1bba18f39fc37579cb8aa69faa",
-          "user_decision": null,
-          "row_sha256": "948bcae7f06cc02ad8f8fbd2ee16a1a7b3590e69b93073e7322a0771bd7f2194",
-          "row_bytes": 1615
-        },
-        {
-          "id": "B-128",
-          "section": "B. 重構主線",
-          "source_line": 404,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "77d1eb08edf9430edb726ab9a7838614da2a9fe4",
-          "user_decision": null,
-          "row_sha256": "89b903624788aba3af98f64c4a84e4ad6ec3fccbbcabef0e70b15d4535c0fa23",
-          "row_bytes": 939
-        }
-      ]
+     "id": "B-06",
+     "section": "B. 重構主線",
+     "source_line": 282,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "91330cb7a8b769357896a6bcbe9c9291c322feb9877c1eabee9f1673b5a24564",
+     "row_bytes": 207
     },
     {
-      "file": "docs/archive/TASKBOARD-ARCHIVE-0002.md",
-      "batch": "B117-G7B2-ARCHIVE-CHECK30-261118",
-      "checkpoint_oid": "012e66cfd03ec087f01cf7009c96d9d3fafb385f",
-      "file_sha256": "aff507d268d03be0e623d56b1e2ace6fdbab63a4344fa7ea45fc6b8b2e00a4c4",
-      "entries": [
-        {
-          "id": "TG-MVP-01A",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 463,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "1f98818af8ed38df2b3401685deee159e11a2080",
-          "user_decision": null,
-          "row_sha256": "f9976737c865526f9138cd2ac8aef30279eb5175a802b9105afc91301a04f0dc",
-          "row_bytes": 633
-        },
-        {
-          "id": "TG-MVP-03",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 466,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "4db5d498fa035e14c8628540ce269627aa038ea1",
-          "user_decision": null,
-          "row_sha256": "8cea91f641995aeba5586efe3800f755c5f90d39acfe379f2a9f99404dccd062",
-          "row_bytes": 577
-        },
-        {
-          "id": "TG-MVP-04",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 467,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "18867eb5af7c4b90df8946c22977350bf7ec5086",
-          "user_decision": null,
-          "row_sha256": "6e453253111faf158f6d7456b11c2c7f3e2afd6340897f454dd619e5cc66d9e3",
-          "row_bytes": 614
-        },
-        {
-          "id": "TG-MVP-06",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 469,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "e60fedb6fbaade0ec725d28fc83f1e47cfb13943",
-          "user_decision": null,
-          "row_sha256": "4e52e8917f9646abb843e768b13c4d6b5edb87c4f0738f400fcebe142696f7bb",
-          "row_bytes": 564
-        },
-        {
-          "id": "TG-MVP-07",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 471,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "f73a076d5ef4184735a6586a7069c66a6ba54bcc",
-          "user_decision": null,
-          "row_sha256": "df9e733a996253eed0936e41315313c7ed2fff9b7160d304cdd01428d8efe909",
-          "row_bytes": 579
-        },
-        {
-          "id": "TG-MVP-07A",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 472,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "6fc880947af0a65f356857f92aed606da5404505",
-          "user_decision": null,
-          "row_sha256": "9aebef483b47680e8e00434843fe5b18a6be47ca6aedd5c03ee8877096800582",
-          "row_bytes": 821
-        },
-        {
-          "id": "TG-MVP-08",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 473,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "bcc59d976dd5510108bcd15917a91249fdf35411",
-          "user_decision": null,
-          "row_sha256": "8519c58870cacfabfe2602f2cc71a53bab6865293e1f5c8e9a7ad3f1b4d7e95a",
-          "row_bytes": 775
-        },
-        {
-          "id": "TG-MVP-09",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 474,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "2e34380663fade80f3a39d4fdb6dacde8a26d9a1",
-          "user_decision": null,
-          "row_sha256": "f0bb4c5ec128ca800daa6cf1be7b6d6119e7bc1db90ba8d5abc9f9973848dcb8",
-          "row_bytes": 1384
-        },
-        {
-          "id": "TG-MVP-09A",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 475,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "c6cd9c9986f5834b9777197c7c0012c08d85a3bb",
-          "user_decision": null,
-          "row_sha256": "58b83dda67ea24ab1fb032fde1795abd4fc1610ff4266e8121f6491a90e94556",
-          "row_bytes": 1152
-        },
-        {
-          "id": "TG-MVP-10",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 476,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "fde3121c93fe1e25f6802cff2f48a51a253c383c",
-          "user_decision": null,
-          "row_sha256": "a86e1ed3cb2d01aac82ab54fe2ec8399ba02715d25062b92cb57fe3f6d272faf",
-          "row_bytes": 957
-        },
-        {
-          "id": "TG-MVP-11",
-          "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
-          "source_line": 477,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "3d94bc2ccd26870b133d1dca217bb03e1c4cf767",
-          "user_decision": null,
-          "row_sha256": "81095374d811fb11288b38fb39e9fe6b410f49e3a0fdd40dd239d1076732cf61",
-          "row_bytes": 1297
-        }
-      ]
+     "id": "B-10",
+     "section": "B. 重構主線",
+     "source_line": 286,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "373ffb90b935bffd658a6236130d7735017e752819d1ebe19f7942d05fe25e5b",
+     "row_bytes": 313
     },
     {
-      "file": "docs/archive/TASKBOARD-ARCHIVE-0003.md",
-      "batch": "B117-G7B3B3-ROWLEN-LEDGER-R3-261125",
-      "checkpoint_oid": "0a14e5569938372362817821aee5d946946fc374",
-      "file_sha256": "4236881f28919c2d4031cfb7001fe5cf1e9c64a9bca30f4260c905288a62b92a",
-      "entries": [
-        {
-          "id": "B-107",
-          "section": "B. 重構主線",
-          "source_line": 292,
-          "status_at_archive": "已完成",
-          "basis": "MACRO_PASS_ANCESTOR",
-          "evidence_commit": "1a3d8bb4ecd967cf811ab70203da742de618afd1",
-          "user_decision": null,
-          "row_sha256": "04482f3498e219aba545ce1b4d77e48eb71b6c7baafabbf5f8ad75ccdd078776",
-          "row_bytes": 73256
-        }
-      ]
+     "id": "B-12",
+     "section": "B. 重構主線",
+     "source_line": 288,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "7d96bfefbd2c573bcdcf7f7dc57d5a03d9e5076129a1edf24d5a5b516fd5bb12",
+     "row_bytes": 283
+    },
+    {
+     "id": "B-16",
+     "section": "B. 重構主線",
+     "source_line": 292,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "4d989227febc8fb61efa2f5efc665b0260e1d67a59335c110655f467e89f85a8",
+     "row_bytes": 946
+    },
+    {
+     "id": "B-17",
+     "section": "B. 重構主線",
+     "source_line": 293,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "b8d1cc60ff16920d754889a38489dad6d23f12470d19872ed896c9d968a7e680",
+     "row_bytes": 517
+    },
+    {
+     "id": "B-21",
+     "section": "B. 重構主線",
+     "source_line": 297,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "6fd6ff4839c23dee796f4187d52c21825549b866d488562cdaf32de71c444b38",
+     "row_bytes": 129
+    },
+    {
+     "id": "B-26",
+     "section": "B. 重構主線",
+     "source_line": 302,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "eb13971805ea0838a64c3424b904fc4d4a8a451349a3b160350536961051748f",
+     "row_bytes": 140
+    },
+    {
+     "id": "B-35",
+     "section": "B. 重構主線",
+     "source_line": 311,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "9bc17a5f01b2284ccf451519bce22d3c34b7563a142726a5cf6dcc44812a86cc",
+     "row_bytes": 210
+    },
+    {
+     "id": "B-38",
+     "section": "B. 重構主線",
+     "source_line": 314,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "a506efa1e91e7ea8e2745e1c896a61abab701b31a33a1512a65d3f83e93ec9c0",
+     "row_bytes": 199
+    },
+    {
+     "id": "B-39",
+     "section": "B. 重構主線",
+     "source_line": 315,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "4956cddc4b3ad7ce3264068cdd63556e74cc49621d8c12fbd54f925b1cfb411a",
+     "row_bytes": 194
+    },
+    {
+     "id": "B-48",
+     "section": "B. 重構主線",
+     "source_line": 324,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "21356073793aed1b2a4eb4402f7dd21bab9c91913ca6730a6ed37d26592ac93b",
+     "row_bytes": 200
+    },
+    {
+     "id": "B-49",
+     "section": "B. 重構主線",
+     "source_line": 325,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "bbeba6dcb61243007a4ae1bdbfd8d6cf857bde95015751765ef62329f333ffb2",
+     "row_bytes": 164
+    },
+    {
+     "id": "B-55",
+     "section": "B. 重構主線",
+     "source_line": 331,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "e2fba0ed4d587125beb87e8a251437c5da40f8b2c36aa637ffb9f39cb6175a10",
+     "row_bytes": 454
+    },
+    {
+     "id": "B-57",
+     "section": "B. 重構主線",
+     "source_line": 333,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "bdb02d1278406636fb512554955b9f5a5fd7bb885429921230f3a8e2ce420d62",
+     "row_bytes": 261
+    },
+    {
+     "id": "B-71",
+     "section": "B. 重構主線",
+     "source_line": 347,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "ae517e9543597b4ee0852d36dc09d7bebf0a4c792dedd05d33c4096d98a9394c",
+     "row_bytes": 250
+    },
+    {
+     "id": "B-76",
+     "section": "B. 重構主線",
+     "source_line": 352,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "0a1cbe3f756d3fe6b11435b4cb4ffd93ceded61d8b6825b3309d3a68df1cbfab",
+     "row_bytes": 186
+    },
+    {
+     "id": "B-80",
+     "section": "B. 重構主線",
+     "source_line": 356,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "3857f59ac45d1180bda75246432f33f8fa224ee5dd5584e8754cc9c3f74721e1",
+     "row_bytes": 278
+    },
+    {
+     "id": "B-81",
+     "section": "B. 重構主線",
+     "source_line": 357,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "12f5a110d39cec3a66f7345bb04ad20864c13d23473e79464e77fde2874f0396",
+     "row_bytes": 200
+    },
+    {
+     "id": "B-83",
+     "section": "B. 重構主線",
+     "source_line": 359,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "d20815b7e14fd6821f807178729293f34a0016a476a5cc1db8e51dc9e6e0cd86",
+     "row_bytes": 234
+    },
+    {
+     "id": "B-84",
+     "section": "B. 重構主線",
+     "source_line": 360,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "1ba0d5b63a488faa78e08421d104f67f99fc79996a8b63785a0df82194fa1b61",
+     "row_bytes": 179
+    },
+    {
+     "id": "B-87",
+     "section": "B. 重構主線",
+     "source_line": 363,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "59bb1646ff9ab2118f573b32774d37074737936768c2511f836f250018b526b3",
+     "row_bytes": 400
+    },
+    {
+     "id": "B-91",
+     "section": "B. 重構主線",
+     "source_line": 367,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "bebd91812bd7cab0b6c665efaaac2c107238c05673159b12a6404cdfa699bb3d",
+     "row_bytes": 519
+    },
+    {
+     "id": "B-105",
+     "section": "B. 重構主線",
+     "source_line": 381,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "a51af79027417e7c70ceb13d8ad2f443301dac6b8f672d803a6b808d0263019b",
+     "row_bytes": 315
+    },
+    {
+     "id": "D-03",
+     "section": "D. 驗證階段（§9.5）",
+     "source_line": 430,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "394a9fc5109c49098e850d7dcfb3908f3898be669a948ddcc53286049c0bf7f2",
+     "row_bytes": 189
+    },
+    {
+     "id": "E-02",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 441,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "355e06b42458db1f6a6f369ddbbc97452bb6a484b2a697f9173bf15630d87a35",
+     "row_bytes": 287
+    },
+    {
+     "id": "F-02",
+     "section": "F. 追蹤項（`refactor-backlog.md` 三、各點）",
+     "source_line": 557,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "f7cc9466c8e19cbae36e32db4b6582bc61182173822e417c45b7d3d911c81551",
+     "row_bytes": 193
+    },
+    {
+     "id": "F-04",
+     "section": "F. 追蹤項（`refactor-backlog.md` 三、各點）",
+     "source_line": 559,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "731e14441b74d73579e606588e29bd68a060d4c20c7d693efd4eff6f97ba3990",
+     "row_bytes": 141
+    },
+    {
+     "id": "G-01",
+     "section": "G. 舊 repo 未盤點區塊（2026-09-02 新發現）",
+     "source_line": 571,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "9edc417c40782a52e4ca5b3d0e5063205be8430fe0895001248ea256597d566e",
+     "row_bytes": 225
+    },
+    {
+     "id": "G-02",
+     "section": "G. 舊 repo 未盤點區塊（2026-09-02 新發現）",
+     "source_line": 572,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "3889caf3d99fd7c30b75f8941acd633c391fec38d14ae5c1786ec0e3639662aa",
+     "row_bytes": 227
+    },
+    {
+     "id": "G-03",
+     "section": "G. 舊 repo 未盤點區塊（2026-09-02 新發現）",
+     "source_line": 573,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "58ca3029085df869a97aae5a8805e7b215a40be431646898454675e22964ec34",
+     "row_bytes": 242
+    },
+    {
+     "id": "G-04",
+     "section": "G. 舊 repo 未盤點區塊（2026-09-02 新發現）",
+     "source_line": 574,
+     "status_at_archive": "可封存",
+     "basis": "USER_CONFIRMED_LEGACY",
+     "evidence_commit": null,
+     "user_decision": "USER-2026-11-17-G7B-D1",
+     "row_sha256": "6fec7a1b73c7eabd4e886ac43899c32deb88bf7c21e1972d8324f2ed478256bd",
+     "row_bytes": 233
+    },
+    {
+     "id": "B-30",
+     "section": "B. 重構主線",
+     "source_line": 306,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "f73a076d5ef4184735a6586a7069c66a6ba54bcc",
+     "user_decision": null,
+     "row_sha256": "0a3381e5bd2ef32034aa0da9d7f62e0aa7a45916bd71d6457ed4c07f41e8c327",
+     "row_bytes": 347
+    },
+    {
+     "id": "B-33",
+     "section": "B. 重構主線",
+     "source_line": 309,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "f73a076d5ef4184735a6586a7069c66a6ba54bcc",
+     "user_decision": null,
+     "row_sha256": "bffdaa39740f84fdeeebe63d48fb2342bd179115d65b9b2a9251f6b9a0532e7a",
+     "row_bytes": 339
+    },
+    {
+     "id": "B-113",
+     "section": "B. 重構主線",
+     "source_line": 389,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "103ef21358cb1f4d97cadaea6d1685d81a19c59c",
+     "user_decision": null,
+     "row_sha256": "13f49279808beaf151b9b705ed1db9bc001b570189f6440b7d25f5aba05fc7ee",
+     "row_bytes": 1740
+    },
+    {
+     "id": "B-122",
+     "section": "B. 重構主線",
+     "source_line": 396,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "e1e6824e87c1be1bba18f39fc37579cb8aa69faa",
+     "user_decision": null,
+     "row_sha256": "948bcae7f06cc02ad8f8fbd2ee16a1a7b3590e69b93073e7322a0771bd7f2194",
+     "row_bytes": 1615
+    },
+    {
+     "id": "B-128",
+     "section": "B. 重構主線",
+     "source_line": 404,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "77d1eb08edf9430edb726ab9a7838614da2a9fe4",
+     "user_decision": null,
+     "row_sha256": "89b903624788aba3af98f64c4a84e4ad6ec3fccbbcabef0e70b15d4535c0fa23",
+     "row_bytes": 939
     }
-  ],
-  "record_archives": [
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-ARCHIVE-0002.md",
+   "batch": "B117-G7B2-ARCHIVE-CHECK30-261118",
+   "checkpoint_oid": "012e66cfd03ec087f01cf7009c96d9d3fafb385f",
+   "file_sha256": "aff507d268d03be0e623d56b1e2ace6fdbab63a4344fa7ea45fc6b8b2e00a4c4",
+   "entries": [
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0001.md",
-      "batch": "B117-G7B3A-RECORDS-ARCHIVE-261118",
-      "checkpoint_oid": "aef60b97dd5c00d1c6070049d5ecf3dc5148908b",
-      "file_sha256": "ce78e251e2e71ddce6e5010d2292975dbd4403e0b4e9a364bb8e989aa4e9e667",
-      "keep": 23,
-      "entries": [
-        {
-          "task_id": "B115-G3-CI-PENDING-REPLY-R4-261108",
-          "source_line": 165,
-          "line_count": 1,
-          "unit_sha256": "b1996f3bc64f91ee209542cccafb0f75461600e9baf2b33429539464ea0b5d48",
-          "unit_bytes": 1611
-        },
-        {
-          "task_id": "B115-G3-S1-STEP-HALT-DUALFAIL-R2-261108",
-          "source_line": 166,
-          "line_count": 1,
-          "unit_sha256": "fc56a0e958d0e018294b82a5ce1d51eb75185788cf69c339140feefe297854fb",
-          "unit_bytes": 852
-        },
-        {
-          "task_id": "B115-G3-S1-DOUBLEFAULT-R2-261108",
-          "source_line": 167,
-          "line_count": 1,
-          "unit_sha256": "670ce3dcfbce6766eb1551d1e51593d25ee8c3e7c15c5590c414e6c43f5db8c6",
-          "unit_bytes": 1967
-        },
-        {
-          "task_id": "B115-G3-CI-QUERY-RESILIENCE-R2-261107",
-          "source_line": 168,
-          "line_count": 1,
-          "unit_sha256": "f13dfc98940112dfac12fe515a8aa54651ab6553985c726b8b9083b508b09bfc",
-          "unit_bytes": 1758
-        },
-        {
-          "task_id": "B116-AUD-GPT6-TAKEOVER-STATE-R2-261107",
-          "source_line": 169,
-          "line_count": 1,
-          "unit_sha256": "4055c1671712bd1ef3549c2e5c8d066d1ba953a3f9ae44bafbf1b5f228e31a8c",
-          "unit_bytes": 2657
-        },
-        {
-          "task_id": "B117-G5-SAVECONTROL-ATOMIC-R3-261107",
-          "source_line": 171,
-          "line_count": 1,
-          "unit_sha256": "eecd2940e11ca07a1f2f5590dd8e1716a7455db7cbf800905b4ca881dca0c111",
-          "unit_bytes": 1853
-        },
-        {
-          "task_id": "B127-J2-JULES-RETIRE-R2-261106",
-          "source_line": 172,
-          "line_count": 1,
-          "unit_sha256": "909456f65ec1e98245903d9887ca766d9766c28edf32494e6b8005b7945bf73b",
-          "unit_bytes": 1289
-        },
-        {
-          "task_id": "B127-J1-JULES-RETIRE-DOCS-R4-261106",
-          "source_line": 173,
-          "line_count": 1,
-          "unit_sha256": "d64987a1587dd259a7a668ab30ab2efae4275605837ce3cc5e135e617a700b02",
-          "unit_bytes": 2617
-        },
-        {
-          "task_id": "B116-AUD-GPT6-TAKEOVER-STATE-R2-261103",
-          "source_line": 174,
-          "line_count": 1,
-          "unit_sha256": "de38c06f70cf6b31395b9bd9f11ad0d63f650399a2a1e1bff1478bea1d7c4537",
-          "unit_bytes": 1239
-        },
-        {
-          "task_id": "B117-B100-RD-UV-PYTHON-R7-261102",
-          "source_line": 176,
-          "line_count": 1,
-          "unit_sha256": "d485942cb688589cab6997db1b9fc5fc8171606ec64e4a225fe7bbce969eebd2",
-          "unit_bytes": 1691
-        },
-        {
-          "task_id": "B126-G12-NODE-RANGE-CI-R7-261102",
-          "source_line": 177,
-          "line_count": 1,
-          "unit_sha256": "b64bc0b26755b864eb94ded8ab0c76afaff4c8b54b064580fc576115fbee6041",
-          "unit_bytes": 1576
-        },
-        {
-          "task_id": "B117-G5-AUTHOR-PATH-POLICY-R1-261101",
-          "source_line": 179,
-          "line_count": 1,
-          "unit_sha256": "10687f91215128f2ddd257157a6d1ceb08b4a627a840dad867ecfbddb7cca28d",
-          "unit_bytes": 1317
-        },
-        {
-          "task_id": "B117-G5-RUNTIME-ADMISSION-R3-261101",
-          "source_line": 180,
-          "line_count": 1,
-          "unit_sha256": "9670e38a74c79dd9ce8c2c9688dd2f8124bb0172a688ea61895638008ac66cef",
-          "unit_bytes": 1559
-        },
-        {
-          "task_id": "B116-AUD-GPT6-POSTMAIN-STATE-R3-261101",
-          "source_line": 182,
-          "line_count": 1,
-          "unit_sha256": "669084ee933e4a46728e6ae5c2c44b33a831adce452df56092e86ca25052925f",
-          "unit_bytes": 3541
-        },
-        {
-          "task_id": "B123A-SIM-GIT-PROFILE-R4-261030",
-          "source_line": 184,
-          "line_count": 1,
-          "unit_sha256": "1d2d9074e7e705bb8b01d62b8d80b856aaddec3ff2e1077c2c2fde0bbea2bb38",
-          "unit_bytes": 2548
-        },
-        {
-          "task_id": "B116-G4-C7-ENTRY-CHECK20-R2-261030",
-          "source_line": 186,
-          "line_count": 1,
-          "unit_sha256": "97e17fca33698a903e0ceca653466e654da97ab14902b1b5d287549ca85f5db0",
-          "unit_bytes": 3012
-        },
-        {
-          "task_id": "B116-AUD-TAKEOVER-STATE-R2-261030",
-          "source_line": 188,
-          "line_count": 1,
-          "unit_sha256": "4885f0c31781d7e84dfac1d5e9edede7e9739cee205215620aeabeb38665661b",
-          "unit_bytes": 4132
-        },
-        {
-          "task_id": "B116-G4-C7-STATE-LINT-R2-261026",
-          "source_line": 190,
-          "line_count": 1,
-          "unit_sha256": "7357a54720921ba1419312e220918bdb3a69a7dcca5541b2a1463c9dd64a5002",
-          "unit_bytes": 1026
-        },
-        {
-          "task_id": "B116-G4-CHECK14-U987B-R5-261026",
-          "source_line": 192,
-          "line_count": 1,
-          "unit_sha256": "3eb6960fac531ad094c5296a6f2147803daa199ee9414c0eac0a83a51385642a",
-          "unit_bytes": 1140
-        },
-        {
-          "task_id": "B116-B115-T1-CHANGE-LEDGER-R3-261025",
-          "source_line": 194,
-          "line_count": 1,
-          "unit_sha256": "07025985b9eaec05c01295841656e76f8daf8d25d5956ed9baab82ee11b747db",
-          "unit_bytes": 5383
-        },
-        {
-          "task_id": "B116-B115-T1-HISTORY-ANCHOR-GUARD-R2-261025",
-          "source_line": 196,
-          "line_count": 1,
-          "unit_sha256": "27979623fc84acedd1aa3e224ba78096f2f86384d568656ae4c77d91c233de80",
-          "unit_bytes": 5376
-        },
-        {
-          "task_id": "B119-G1-Q1-REPLY-CHECK-R2-261025",
-          "source_line": 198,
-          "line_count": 1,
-          "unit_sha256": "30b5a54977a7e528f4ae150b4d808a2a3c574981bc8f0ae7245f41b6fa380875",
-          "unit_bytes": 3525
-        },
-        {
-          "task_id": "B119-G1-Q1-DELIVERY-PACK-R2-261024",
-          "source_line": 200,
-          "line_count": 1,
-          "unit_sha256": "0fb6628dbcae350fd125772a6c59f14bad0487a6e0fdf85418fdfa30123ab019",
-          "unit_bytes": 4457
-        },
-        {
-          "task_id": "B119-G1-C9-S1-RECOVERY-TOOL-R3-261024",
-          "source_line": 202,
-          "line_count": 1,
-          "unit_sha256": "bd8d6298f842780f34627c409a954e5efb941e64575b041e3e40ff067e06c1f2",
-          "unit_bytes": 3942
-        },
-        {
-          "task_id": "B119-G1-C9-GUARD-CAPACITY-R1-261024",
-          "source_line": 204,
-          "line_count": 1,
-          "unit_sha256": "ea9a61a584b7ad223bbe574eb4e13562be4daafb100c02e5a40b97447e1ddaa1",
-          "unit_bytes": 1752
-        },
-        {
-          "task_id": "B119-G1-C9-GOV012-REPAIR-R4-261023",
-          "source_line": 206,
-          "line_count": 1,
-          "unit_sha256": "3cd3f15ea55ddf9b1707b0ee1ac9951daf1a036fbe4624f4c07e0ef209f70565",
-          "unit_bytes": 2285
-        },
-        {
-          "task_id": "B119-AUD-TAKEOVER-STATE-R1-261022",
-          "source_line": 208,
-          "line_count": 1,
-          "unit_sha256": "759367dcd396138ceccf57caabfa2f3b7ab8572eda6fe91966826c8606a9da0d",
-          "unit_bytes": 3130
-        }
-      ]
+     "id": "TG-MVP-01A",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 463,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "1f98818af8ed38df2b3401685deee159e11a2080",
+     "user_decision": null,
+     "row_sha256": "f9976737c865526f9138cd2ac8aef30279eb5175a802b9105afc91301a04f0dc",
+     "row_bytes": 633
     },
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0002.md",
-      "batch": "B117-G7B3A2-RECORDS-MOVE2-261118",
-      "checkpoint_oid": "855f7d911bbc3ab1417a27ddc9c9e677a16f5881",
-      "file_sha256": "d2d3c0ba771b0f8c760cd970bab475a167729ee65b995971a2c8fb2ac6589f89",
-      "keep": 2,
-      "entries": [
-        {
-          "task_id": "B117-XPREVIEW-QUICK-R2-261118",
-          "source_line": 123,
-          "line_count": 1,
-          "unit_sha256": "707e9fbe9b302bea80b42f4c45a9b8846fe00f11bf74c2f67769a601f02bc0c6",
-          "unit_bytes": 5604
-        },
-        {
-          "task_id": "B117-G7B1-ARCHIVE-MECHANISM-R2-261117",
-          "source_line": 124,
-          "line_count": 1,
-          "unit_sha256": "5f5b53ce2d322ab0c0c92a084cbc5782dcef1e4d829ecc02522e8ccaa9a4524c",
-          "unit_bytes": 16849
-        },
-        {
-          "task_id": "B117-G7A-CONTRACT-STATE-R2-261117",
-          "source_line": 125,
-          "line_count": 1,
-          "unit_sha256": "71bb03df0177e44c9b025b0aa478186ac1e2a3342829736f7740ef605582000d",
-          "unit_bytes": 9905
-        },
-        {
-          "task_id": "B117-G5B2-RUN-ONLY-R2-261116",
-          "source_line": 126,
-          "line_count": 1,
-          "unit_sha256": "553f2c8afa623bee7a75b0e4847659b5f8bd9e29987f23c4c55e5c73499e9233",
-          "unit_bytes": 9312
-        },
-        {
-          "task_id": "B117-G5B1-RUN-RESUME-R2-261116",
-          "source_line": 127,
-          "line_count": 1,
-          "unit_sha256": "72f038538b557c6d2a4b38e6e9e35bfc4efd8267f2b82beadf769432813c27e7",
-          "unit_bytes": 16960
-        },
-        {
-          "task_id": "B117-G5A-RC2-DURATIONS-R2-261116",
-          "source_line": 128,
-          "line_count": 1,
-          "unit_sha256": "a1ea79d475fe72cd6de78563e28a1c6330c16dbd704d90f97bbc0311ef8d7855",
-          "unit_bytes": 7947
-        },
-        {
-          "task_id": "B117-STATE-HANDOVER-R1-261115",
-          "source_line": 129,
-          "line_count": 1,
-          "unit_sha256": "73339ca7ea6e512db9de8be89ffbe6a89b07f7d9aec3ceb5886764ac396ebfd0",
-          "unit_bytes": 10552
-        },
-        {
-          "task_id": "B117-G5-BRANCH-MATCH-R4-261115",
-          "source_line": 130,
-          "line_count": 1,
-          "unit_sha256": "c04faa2283a04856cdd658800655829749aad3fe3bfa41c480f0c2833cc589fb",
-          "unit_bytes": 15621
-        },
-        {
-          "task_id": "B117-G5-DELIVERY-PRESTART-R2-261114",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "f72553c972acb84e578b63308924d4b008d731f44639f62e93f8e0e7af4e43dd",
-          "unit_bytes": 8101
-        },
-        {
-          "task_id": "B117-G5-STEP-INPROGRESS-R1-261114",
-          "source_line": 132,
-          "line_count": 1,
-          "unit_sha256": "20cd225a3e920a28d1f8ad60bda8cc3df323067fc781a661dc525b2d24c665f4",
-          "unit_bytes": 5440
-        },
-        {
-          "task_id": "B117-G5-AUTHOR-GUARDS-R3-261114",
-          "source_line": 133,
-          "line_count": 1,
-          "unit_sha256": "d3c179bea131fd2b3be6ca2f416f7f5276460c5c5b5d5d02e5be56a3123e4c9e",
-          "unit_bytes": 6938
-        },
-        {
-          "task_id": "B117-G5-SIM-SOURCE-PATHS-R3-261113",
-          "source_line": 134,
-          "line_count": 1,
-          "unit_sha256": "8a6245da1b1fa2943275961e67a0396ef30258e25f072aad3b8ba7694634d1ae",
-          "unit_bytes": 2941
-        },
-        {
-          "task_id": "B117-G5-STARTUP-INTAKE-FAIL-R1-261113",
-          "source_line": 136,
-          "line_count": 1,
-          "unit_sha256": "2c3f578d4d50273a84ddda5c007461e543f6cdbda3188e25fa135e355e0962b8",
-          "unit_bytes": 2690
-        },
-        {
-          "task_id": "B117-G5-INTAKE-EXISTING-R2-261112",
-          "source_line": 138,
-          "line_count": 1,
-          "unit_sha256": "0f845f655bd6de5a2c89560e9deebf2ea642f73639146bd3270b38aea0819012",
-          "unit_bytes": 5270
-        },
-        {
-          "task_id": "B117-REPLY-STEPNAME-R1-261112",
-          "source_line": 140,
-          "line_count": 1,
-          "unit_sha256": "e543da3e272119b531b0fbc921ab7a6a76ac6780942f0d110c4a313921cebf51",
-          "unit_bytes": 4759
-        },
-        {
-          "task_id": "B117-CI-PY314-UVCACHE-R3-261112",
-          "source_line": 142,
-          "line_count": 1,
-          "unit_sha256": "c9c63a77fd6a0df855f548ba76ba7e62447802795d33afbf37b4955ec9210540",
-          "unit_bytes": 7402
-        },
-        {
-          "task_id": "B117-G5-WINDOWS-NATIVE-REHEARSAL-R4-261111",
-          "source_line": 144,
-          "line_count": 1,
-          "unit_sha256": "0f5fc548172509230d37f4644ea28dc20144179822972de35141a1716cfee528",
-          "unit_bytes": 7195
-        },
-        {
-          "task_id": "B116-AUD-GPT6-F-R4-STATE-SYNC-R2-261110",
-          "source_line": 145,
-          "line_count": 1,
-          "unit_sha256": "f02aa2e1a9d467423e9c32dfed1db3f90231c94835cba2da0afd7f89951a748d",
-          "unit_bytes": 999
-        },
-        {
-          "task_id": "B115-G3-F-S1-TIMING-GATE-WARN-R4-261110",
-          "source_line": 146,
-          "line_count": 1,
-          "unit_sha256": "d605f0614d2ccced1b0bf7b59a6390e33a0c3ce2da9b1e335c6353d14b6f8b62",
-          "unit_bytes": 3620
-        },
-        {
-          "task_id": "B115-G3-C3-AUTHOR-TARGET-R2-261110",
-          "source_line": 147,
-          "line_count": 1,
-          "unit_sha256": "23f58e2d7008700ef4a24b07501033b996b47423778478fa537d44905b82303a",
-          "unit_bytes": 834
-        },
-        {
-          "task_id": "B115-G3-CI-POLL-RETRY-R2-261109",
-          "source_line": 148,
-          "line_count": 3,
-          "unit_sha256": "75b9ddc769fa2947c22920a6df63d03c83425c0efdae04eb1209bae7602506cd",
-          "unit_bytes": 2741
-        },
-        {
-          "task_id": "B123B-G6-WINEMU-LITE-R2-261109",
-          "source_line": 152,
-          "line_count": 13,
-          "unit_sha256": "df88a9a6438163aa8d6a64e4c39b9ff3298c22ef800dd6f9a2a788e63a1e5853",
-          "unit_bytes": 2342
-        }
-      ]
+     "id": "TG-MVP-03",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 466,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "4db5d498fa035e14c8628540ce269627aa038ea1",
+     "user_decision": null,
+     "row_sha256": "8cea91f641995aeba5586efe3800f755c5f90d39acfe379f2a9f99404dccd062",
+     "row_bytes": 577
     },
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0003.md",
-      "batch": "B117-R1INT1-WAIT-R1-261120",
-      "checkpoint_oid": "5567ef9e503108e5c283c5d24759cb918803301f",
-      "file_sha256": "39add4daa6c0c33a9216d49ff723b2f1dc1267a799df1746a75f5bc2a73dac9c",
-      "keep": 4,
-      "entries": [
-        {
-          "task_id": "B117-G7B3A-RECORDS-ARCHIVE-261118",
-          "source_line": 128,
-          "line_count": 1,
-          "unit_sha256": "cb21cd7d6bea2316f9b6a007bd9af88c5ef0d6b8249c754f8a1a52d07109825a",
-          "unit_bytes": 6533
-        },
-        {
-          "task_id": "B117-G7B2-ARCHIVE-CHECK30-261118",
-          "source_line": 129,
-          "line_count": 1,
-          "unit_sha256": "97d559d0f8cdd5698c0128f03db42bab3fdfb82169be2f9b971fec35354dc60c",
-          "unit_bytes": 4083
-        }
-      ]
+     "id": "TG-MVP-04",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 467,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "18867eb5af7c4b90df8946c22977350bf7ec5086",
+     "user_decision": null,
+     "row_sha256": "6e453253111faf158f6d7456b11c2c7f3e2afd6340897f454dd619e5cc66d9e3",
+     "row_bytes": 614
     },
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0004.md",
-      "batch": "B117-G7B3B3-TODO-LEDGER-261120",
-      "checkpoint_oid": "da9fdbde3dc0bc6ea587324efeb5286e5e7fa80d",
-      "file_sha256": "b75ba754108c1cfcafe40d30e050aca35dc3caa7e0a5e592234614dde653ba1f",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-G7B3A2-RECORDS-MOVE2-R3-261118",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "445fbc837e8dfaf56212a31875cfb7f8de7757247e55f57ca846b5b66901a3e6",
-          "unit_bytes": 15953
-        }
-      ]
+     "id": "TG-MVP-06",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 469,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "e60fedb6fbaade0ec725d28fc83f1e47cfb13943",
+     "user_decision": null,
+     "row_sha256": "4e52e8917f9646abb843e768b13c4d6b5edb87c4f0738f400fcebe142696f7bb",
+     "row_bytes": 564
     },
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0005.md",
-      "batch": "B117-TAKEOVER-STATE-261121",
-      "checkpoint_oid": "2137065f8828fb5ef1e5f5f27c4947393f74c205",
-      "file_sha256": "42c1f3290f2325633911d34a0eac756456ee600ee4816da9de4d80271ec5c281",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-G7B3B1-TAKEOVER-ARCHIVE-R2-261119",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "df833b4a2d29040aee395368eea41349dabb6e3958288bf41b5b0f7c5b4b47d9",
-          "unit_bytes": 2992
-        }
-      ]
+     "id": "TG-MVP-07",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 471,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "f73a076d5ef4184735a6586a7069c66a6ba54bcc",
+     "user_decision": null,
+     "row_sha256": "df9e733a996253eed0936e41315313c7ed2fff9b7160d304cdd01428d8efe909",
+     "row_bytes": 579
     },
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0006.md",
-      "batch": "B117-D9-GATE4-GROUPS-R2-261121",
-      "checkpoint_oid": "f6528bd24a1dae4135291e0ca0a6e181d9adecd9",
-      "file_sha256": "43ec2dec0e6157fd91834a6b2ad88d916e849d805311e14a45f561aa241f3c6f",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-BACKUP-TEST-CLOCK-R2-261120",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "6b89c4c674f7fed8a795a8f92737ba7486eabafb1550d52ab176b55a9c6fc858",
-          "unit_bytes": 5946
-        }
-      ]
+     "id": "TG-MVP-07A",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 472,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "6fc880947af0a65f356857f92aed606da5404505",
+     "user_decision": null,
+     "row_sha256": "9aebef483b47680e8e00434843fe5b18a6be47ca6aedd5c03ee8877096800582",
+     "row_bytes": 821
     },
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0007.md",
-      "batch": "B117-G7B3B3-LEDGER-CHECK-R3-261121",
-      "checkpoint_oid": "608c1e61ef3e2c4f156e6eb2181c9155e3fdd069",
-      "file_sha256": "afaa30fbe174b4e21fb44d733a009f0bff030e8f3a4c20ed5cc9346b69747827",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-G7B3B2-ONE-LINER-R3-261120",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "50937596282c35bbd56c645998956014c9bca3809ef3a27b3ba47f78d6bf3b14",
-          "unit_bytes": 3551
-        }
-      ]
+     "id": "TG-MVP-08",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 473,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "bcc59d976dd5510108bcd15917a91249fdf35411",
+     "user_decision": null,
+     "row_sha256": "8519c58870cacfabfe2602f2cc71a53bab6865293e1f5c8e9a7ad3f1b4d7e95a",
+     "row_bytes": 775
     },
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0008.md",
-      "batch": "B117-D9-W2-FOCUSED-SKIP-R2-261122",
-      "checkpoint_oid": "3788652ab4b5c3f0d2ef930e44f2268420840687",
-      "file_sha256": "0ba8703413a9c0700e6a261410891cb3250ceac3c304f27a4fc4dff50cee16bd",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-R1INT1-WAIT-261120",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "7d0898f56d976457d34edec297ae412dfc6f8235521c99e1554e566177d03e14",
-          "unit_bytes": 6036
-        }
-      ]
+     "id": "TG-MVP-09",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 474,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "2e34380663fade80f3a39d4fdb6dacde8a26d9a1",
+     "user_decision": null,
+     "row_sha256": "f0bb4c5ec128ca800daa6cf1be7b6d6119e7bc1db90ba8d5abc9f9973848dcb8",
+     "row_bytes": 1384
     },
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0009.md",
-      "batch": "B117-ALPHA1-GATE-DIAG-R5-261122",
-      "checkpoint_oid": "9cb34eb306e71c8f4f93538d3bc7ab462e45e205",
-      "file_sha256": "123255092f1ababa6810220a30523a298cd2c367f2aa6183b8bbd9a8340ba4d2",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-G6-FIXED-WAIT-261120",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "3e5ca515382ab460e4d1c8b88fb568c4781206fd1d5f858ea8a90ba90baf6648",
-          "unit_bytes": 4987
-        }
-      ]
+     "id": "TG-MVP-09A",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 475,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "c6cd9c9986f5834b9777197c7c0012c08d85a3bb",
+     "user_decision": null,
+     "row_sha256": "58b83dda67ea24ab1fb032fde1795abd4fc1610ff4266e8121f6491a90e94556",
+     "row_bytes": 1152
     },
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0010.md",
-      "batch": "B117-ALPHA2-FAST-PRECHECK-R2-261123",
-      "checkpoint_oid": "3ee29c8a6abd041eaa3a76d1ee9e45d56aee49ae",
-      "file_sha256": "df9be781a7cb35b1c1f05fff00fc0ea14982f8676a94125eabc757611ed56754",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-G7B3B3-TODO-LEDGER-261120",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "f7a67ff8a7314a8bcb2b0d4a0bb064ab20f4b912633fa7ff85fff5e27f1a5dcc",
-          "unit_bytes": 2956
-        }
-      ]
+     "id": "TG-MVP-10",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 476,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "fde3121c93fe1e25f6802cff2f48a51a253c383c",
+     "user_decision": null,
+     "row_sha256": "a86e1ed3cb2d01aac82ab54fe2ec8399ba02715d25062b92cb57fe3f6d272faf",
+     "row_bytes": 957
     },
     {
-      "file": "docs/archive/TASKBOARD-RECORDS-0011.md",
-      "batch": "B117-BETA1-S1-REGISTRY-R2-261124",
-      "checkpoint_oid": "753df1e830fcd73dc6b46449f251cd91825ba37c",
-      "file_sha256": "67f8c3263818b97f9b988c839f3b66f9b4b0a418b53a0a6923b9b4950833a550",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-TAKEOVER-STATE-261121",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "303206f5c6a02f67d09f9c0e01d0f3354de7c1263f4a7fc3ca4bc4e75457867e",
-          "unit_bytes": 2829
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0012.md",
-      "batch": "B117-BETA2-D4-CAP-S1DRAFT-R4-261124",
-      "checkpoint_oid": "4a401422871458271657bc4b96ac4b3a78ade2df",
-      "file_sha256": "57b23e73d3683490876197ac00e851d007ab8e41ba6959a6933493ac12f4f7c6",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-D9-GATE4-GROUPS-R2-261121",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "b240cbe6df39f58137ddb7c988bbf5dd7202d557a4aca4b0f514a5b552b69d7d",
-          "unit_bytes": 4848
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0013.md",
-      "batch": "B117-G7B3B3-ROWLEN-LEDGER-R3-261125",
-      "checkpoint_oid": "0a14e5569938372362817821aee5d946946fc374",
-      "file_sha256": "948a91c5b7f7e917b4eab72803896c000401e017398fa54c5fc4288926d43748",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-G7B3B3-LEDGER-CHECK-R3-261121",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "09cb98d202f55625fd800730a98df8f1576772a5b4a041619012b7e0cd116f8a",
-          "unit_bytes": 4668
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0014.md",
-      "batch": "B117-POSTB3B3-STATE-MATRIX-R1-261125",
-      "checkpoint_oid": "6a5e857f4d2eed1bc0525b651e00af804f9412a1",
-      "file_sha256": "1a0c1ffede323479d1a2d1335c9fb147659948d5be10015cbb1953863ef8832c",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-D9-W2-FOCUSED-SKIP-R2-261122",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "08042ba6f3e0cb2ae793fd1df06991800a52aa57fc5a2e95ca2ae263a55ef328",
-          "unit_bytes": 4621
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0015.md",
-      "batch": "B117-TD134-DIFF-AST-MUTATE-R2-261125",
-      "checkpoint_oid": "646f146e4726bd645d736ea86ad218d9ab16bd34",
-      "file_sha256": "99891a1ccaa81ad1446a26e448c145d6d4524a07f389583dc74dd7d4f2e96055",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-ALPHA1-GATE-DIAG-R5-261122",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "3496bbe66f2012378a15ddc6c401e50db1d9e4f44cdb8f1e257f1f3b1eb79f57",
-          "unit_bytes": 19381
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0016.md",
-      "batch": "B117-AUD-TAKEOVER-STATE-R1-261126",
-      "checkpoint_oid": "63547d6de5e51d9b26d07b1accbb886217e12d37",
-      "file_sha256": "dc95a4bddeab8aa1aa38296746c11dd9bed80c1fd1b9b0eda2a48eaca273a491",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-ALPHA2-FAST-PRECHECK-R2-261123",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "9c0593bb658e75020a45147ec61bd89c13bd021be7851a5bf57db8bb401d0c92",
-          "unit_bytes": 5782
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0017.md",
-      "batch": "B117-TD136A-MUTATE-QUALNAME-R1-261126",
-      "checkpoint_oid": "0eb6958687a5b9b3b2cb88ae33c3322bade9eefe",
-      "file_sha256": "e3a98d67419c614bd5584591bd99bb84ba0d0f6860d184d6eccf5f96c19b8fdf",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-BETA1-S1-REGISTRY-R2-261124",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "b9086630118a388efc7f542433337f632281f5c7ab03864305739dbc75101aa6",
-          "unit_bytes": 4967
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0018.md",
-      "batch": "B117-TD136B-DSO-VERIFY-R2-261126",
-      "checkpoint_oid": "9d76f907bfa81e43c12feadabef82464a41d8e46",
-      "file_sha256": "58715259b012aa6a92c3b34a98f5c613d26954194c8b90fc478c07ad44a22cf3",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-BETA2-D4-CAP-S1DRAFT-R4-261124",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "6bbb43715fb5d1490bbce076ad0770aac5245166146b6bf76c4dc4c21aaa4782",
-          "unit_bytes": 5293
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0019.md",
-      "batch": "B117-STATE-DECISIONS-S1-R1-261127",
-      "checkpoint_oid": "90a95955fe549795d6d6ab0c66b332d1dbe0743d",
-      "file_sha256": "4a5c7002bee37258cbb27c3f48568c64bddcbee319c36942a1a11bedc18309d8",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-G7B3B3-ROWLEN-LEDGER-R3-261125",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "19322461c279279eb931333ba764493c1928bc914a861c3b6c94164e19f6165c",
-          "unit_bytes": 4091
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0020.md",
-      "batch": "B117-TD140-CI-RATELIMIT-R1-261127",
-      "checkpoint_oid": "3b93b6c7b0d312b328cc778bcb029708691d0632",
-      "file_sha256": "810eb8bdac584401d9cb6fe885a51e878e3fb233cae0a0833a53ea90157e8767",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-POSTB3B3-STATE-MATRIX-R1-261125",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "4abc1549ce042da09b99034bac8a2a28d0a89192373591f4edbd10431c188ba2",
-          "unit_bytes": 2655
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0021.md",
-      "batch": "B117-STATE-TD142-ORDER-R1-261127",
-      "checkpoint_oid": "6ed62c47697c953a5d74f8265b6076ed4d5bcc22",
-      "file_sha256": "c74314fb7ce6c2061c8abc3393c1e9fad76fe7af5daaf447ad57e80320d94461",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-TD134-DIFF-AST-MUTATE-R2-261125",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "5a2b37d12dfb949b1366df6492059327925dc8003ae2c9dd450142f2bd32f6f7",
-          "unit_bytes": 2701
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0022.md",
-      "batch": "B117-TD144A-TD139-PIPELINE-R3-261127",
-      "checkpoint_oid": "16cc185d77a886d7c674552ff6980fd25c74b3ee",
-      "file_sha256": "827e71d311ca8060e24439bb34d2c292336f39fd536963e236bd75f94a3865aa",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-AUD-TAKEOVER-STATE-R1-261126",
-          "source_line": 131,
-          "line_count": 1,
-          "unit_sha256": "03bd1f17b3b94db7f79ad78529a97a0c5786ad176bdf83383a9b188e64ad14a1",
-          "unit_bytes": 2770
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0023.md",
-      "batch": "B117-AUD-TAKEOVER-STATE-R1-261128",
-      "checkpoint_oid": "7203501631ec3b055dfc928f8b7c76a5d91ab4b0",
-      "file_sha256": "850ea7fb671b8ce0c55b41c9e17153bf0cf445a3f8bc311ef8bb196fba6c1a81",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-TD136A-MUTATE-QUALNAME-R1-261126",
-          "source_line": 132,
-          "line_count": 1,
-          "unit_sha256": "79ab51c16421269752895bd2246a12a6e15ea2ff75f4e301e800637883ab7faf",
-          "unit_bytes": 3618
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0024.md",
-      "batch": "B117-TD151-DRAFT-PRECHECK-SPEEDUP-R3-261129",
-      "checkpoint_oid": "ea21b3e6ccea557c5e3028f49b2657e8b44bddc4",
-      "file_sha256": "ed53830aa10227aebde5db3af0e7660c1283e9ebafc4760ca033984f8b94e9ba",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-TD136B-DSO-VERIFY-R2-261126",
-          "source_line": 132,
-          "line_count": 1,
-          "unit_sha256": "53f538801ed8d785af4762af1fc46eb3e5de408707ff112202581fdb584d53ca",
-          "unit_bytes": 3727
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0025.md",
-      "batch": "B117-TD144B-AUD-PIPELINE-R3-261201",
-      "checkpoint_oid": "c36ed1786aed8cfecfae5127780a59447cb747bf",
-      "file_sha256": "34bb5af498470bcdfef28b27be64cd97aba76ff94e0f0bf7910b0711bd1002be",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-STATE-DECISIONS-S1-R1-261127",
-          "source_line": 132,
-          "line_count": 1,
-          "unit_sha256": "416d1ec4aed295686714b5b026aa5ff05b41df9fbed34a75510cdb6f01681e0d",
-          "unit_bytes": 2980
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0026.md",
-      "batch": "B117-STATE-TD123-B-M1M4-R1-261201",
-      "checkpoint_oid": "1aeae379a3b01c13ba117a0eecd1b86df6030f94",
-      "file_sha256": "4fd0f8bc573d1f0350f16a53196f7f91a20ce38f17f480fadd40d0b371c51eeb",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-TD140-CI-RATELIMIT-R1-261127",
-          "source_line": 132,
-          "line_count": 1,
-          "unit_sha256": "ea39b54661ab396045bfae30507ef661242b9208b4db99d3bf3ec964a53c7ea6",
-          "unit_bytes": 3502
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0027.md",
-      "batch": "B117-TD124-COLOR-ISOLATION-R1-261201",
-      "checkpoint_oid": "d97ef8bc5d7b6ee5cc02d72a5ea98a0e5385394a",
-      "file_sha256": "536c9d9159bb4468ceb4a478deb7f06c68415349f1cd051a640d75df87f96808",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-STATE-TD142-ORDER-R1-261127",
-          "source_line": 132,
-          "line_count": 1,
-          "unit_sha256": "023fec7ffb059193dc8ae31fb2c39169b863cfbd6b6f0b3cccf097add2c9cb0b",
-          "unit_bytes": 2720
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0028.md",
-      "batch": "B117-TD135-CHILD-PYTEST-R1-261202",
-      "checkpoint_oid": "c479dabe7e2e03916905c6a3f779168c10dd5594",
-      "file_sha256": "ed31da86ffac5c5073881f256f27fb1c3a5be4924145fe394feb625a626332e1",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-TD144A-TD139-PIPELINE-R3-261127",
-          "source_line": 132,
-          "line_count": 1,
-          "unit_sha256": "41ed2c0c0403743e298de954170e39b2b489983f31f620c090050104a0fcded0",
-          "unit_bytes": 1574
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0029.md",
-      "batch": "B117-TD135-R2-CAPTURE-GATE4-R1-261202",
-      "checkpoint_oid": "cb015e948e21bd13d2ffa0675f118d35a0f42d0f",
-      "file_sha256": "1f40313863dc4ea42c91b662600c7c9b45201be84f2400a365b7ca7d7f356cbf",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-AUD-TAKEOVER-STATE-R1-261128",
-          "source_line": 132,
-          "line_count": 1,
-          "unit_sha256": "3e1c3bc38d7117c5edcfd4a9181aa13d34f97f92840b250baf2032e20632fcb4",
-          "unit_bytes": 2270
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0030.md",
-      "batch": "B117-TD157-R1A-GUARDS-DOCKER-R1-261202",
-      "checkpoint_oid": "670a6c8fbdd91ac55d02a5f48145b4f3a52cf209",
-      "file_sha256": "a6de3a88f76c665643ca947dea3dbd6b43c323320f2dd4f81e98c69e0f53f62a",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-TD151-DRAFT-PRECHECK-SPEEDUP-R3-261129",
-          "source_line": 132,
-          "line_count": 1,
-          "unit_sha256": "f7b36ea7a80535a7dc9656224892a064e79a8c4973a77c94d74e737e8c92f615",
-          "unit_bytes": 3399
-        }
-      ]
-    },
-    {
-      "file": "docs/archive/TASKBOARD-RECORDS-0031.md",
-      "batch": "B117-TD157-R1B-ABLATE-ENV-R2-261203",
-      "checkpoint_oid": "813c0774760567f99b4721ddd490196a300961ad",
-      "file_sha256": "11bd0869085a379f588087736e6f13458e9ce3778fa6f1095972f8e5ee76a74d",
-      "keep": 5,
-      "entries": [
-        {
-          "task_id": "B117-TD144B-AUD-PIPELINE-R3-261201",
-          "source_line": 132,
-          "line_count": 1,
-          "unit_sha256": "2bb01c56054f721ed2c4db97e91e8aa56b7d335bb7be5fc0cc0b7f36ca56343b",
-          "unit_bytes": 2779
-        }
-      ]
+     "id": "TG-MVP-11",
+     "section": "E. 舊 repo 遷移主線（`refactor-backlog.md` §二 A–F）",
+     "source_line": 477,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "3d94bc2ccd26870b133d1dca217bb03e1c4cf767",
+     "user_decision": null,
+     "row_sha256": "81095374d811fb11288b38fb39e9fe6b410f49e3a0fdd40dd239d1076732cf61",
+     "row_bytes": 1297
     }
-  ]
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-ARCHIVE-0003.md",
+   "batch": "B117-G7B3B3-ROWLEN-LEDGER-R3-261125",
+   "checkpoint_oid": "0a14e5569938372362817821aee5d946946fc374",
+   "file_sha256": "4236881f28919c2d4031cfb7001fe5cf1e9c64a9bca30f4260c905288a62b92a",
+   "entries": [
+    {
+     "id": "B-107",
+     "section": "B. 重構主線",
+     "source_line": 292,
+     "status_at_archive": "已完成",
+     "basis": "MACRO_PASS_ANCESTOR",
+     "evidence_commit": "1a3d8bb4ecd967cf811ab70203da742de618afd1",
+     "user_decision": null,
+     "row_sha256": "04482f3498e219aba545ce1b4d77e48eb71b6c7baafabbf5f8ad75ccdd078776",
+     "row_bytes": 73256
+    }
+   ]
+  }
+ ],
+ "record_archives": [
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0001.md",
+   "batch": "B117-G7B3A-RECORDS-ARCHIVE-261118",
+   "checkpoint_oid": "aef60b97dd5c00d1c6070049d5ecf3dc5148908b",
+   "file_sha256": "ce78e251e2e71ddce6e5010d2292975dbd4403e0b4e9a364bb8e989aa4e9e667",
+   "keep": 23,
+   "entries": [
+    {
+     "task_id": "B115-G3-CI-PENDING-REPLY-R4-261108",
+     "source_line": 165,
+     "line_count": 1,
+     "unit_sha256": "b1996f3bc64f91ee209542cccafb0f75461600e9baf2b33429539464ea0b5d48",
+     "unit_bytes": 1611
+    },
+    {
+     "task_id": "B115-G3-S1-STEP-HALT-DUALFAIL-R2-261108",
+     "source_line": 166,
+     "line_count": 1,
+     "unit_sha256": "fc56a0e958d0e018294b82a5ce1d51eb75185788cf69c339140feefe297854fb",
+     "unit_bytes": 852
+    },
+    {
+     "task_id": "B115-G3-S1-DOUBLEFAULT-R2-261108",
+     "source_line": 167,
+     "line_count": 1,
+     "unit_sha256": "670ce3dcfbce6766eb1551d1e51593d25ee8c3e7c15c5590c414e6c43f5db8c6",
+     "unit_bytes": 1967
+    },
+    {
+     "task_id": "B115-G3-CI-QUERY-RESILIENCE-R2-261107",
+     "source_line": 168,
+     "line_count": 1,
+     "unit_sha256": "f13dfc98940112dfac12fe515a8aa54651ab6553985c726b8b9083b508b09bfc",
+     "unit_bytes": 1758
+    },
+    {
+     "task_id": "B116-AUD-GPT6-TAKEOVER-STATE-R2-261107",
+     "source_line": 169,
+     "line_count": 1,
+     "unit_sha256": "4055c1671712bd1ef3549c2e5c8d066d1ba953a3f9ae44bafbf1b5f228e31a8c",
+     "unit_bytes": 2657
+    },
+    {
+     "task_id": "B117-G5-SAVECONTROL-ATOMIC-R3-261107",
+     "source_line": 171,
+     "line_count": 1,
+     "unit_sha256": "eecd2940e11ca07a1f2f5590dd8e1716a7455db7cbf800905b4ca881dca0c111",
+     "unit_bytes": 1853
+    },
+    {
+     "task_id": "B127-J2-JULES-RETIRE-R2-261106",
+     "source_line": 172,
+     "line_count": 1,
+     "unit_sha256": "909456f65ec1e98245903d9887ca766d9766c28edf32494e6b8005b7945bf73b",
+     "unit_bytes": 1289
+    },
+    {
+     "task_id": "B127-J1-JULES-RETIRE-DOCS-R4-261106",
+     "source_line": 173,
+     "line_count": 1,
+     "unit_sha256": "d64987a1587dd259a7a668ab30ab2efae4275605837ce3cc5e135e617a700b02",
+     "unit_bytes": 2617
+    },
+    {
+     "task_id": "B116-AUD-GPT6-TAKEOVER-STATE-R2-261103",
+     "source_line": 174,
+     "line_count": 1,
+     "unit_sha256": "de38c06f70cf6b31395b9bd9f11ad0d63f650399a2a1e1bff1478bea1d7c4537",
+     "unit_bytes": 1239
+    },
+    {
+     "task_id": "B117-B100-RD-UV-PYTHON-R7-261102",
+     "source_line": 176,
+     "line_count": 1,
+     "unit_sha256": "d485942cb688589cab6997db1b9fc5fc8171606ec64e4a225fe7bbce969eebd2",
+     "unit_bytes": 1691
+    },
+    {
+     "task_id": "B126-G12-NODE-RANGE-CI-R7-261102",
+     "source_line": 177,
+     "line_count": 1,
+     "unit_sha256": "b64bc0b26755b864eb94ded8ab0c76afaff4c8b54b064580fc576115fbee6041",
+     "unit_bytes": 1576
+    },
+    {
+     "task_id": "B117-G5-AUTHOR-PATH-POLICY-R1-261101",
+     "source_line": 179,
+     "line_count": 1,
+     "unit_sha256": "10687f91215128f2ddd257157a6d1ceb08b4a627a840dad867ecfbddb7cca28d",
+     "unit_bytes": 1317
+    },
+    {
+     "task_id": "B117-G5-RUNTIME-ADMISSION-R3-261101",
+     "source_line": 180,
+     "line_count": 1,
+     "unit_sha256": "9670e38a74c79dd9ce8c2c9688dd2f8124bb0172a688ea61895638008ac66cef",
+     "unit_bytes": 1559
+    },
+    {
+     "task_id": "B116-AUD-GPT6-POSTMAIN-STATE-R3-261101",
+     "source_line": 182,
+     "line_count": 1,
+     "unit_sha256": "669084ee933e4a46728e6ae5c2c44b33a831adce452df56092e86ca25052925f",
+     "unit_bytes": 3541
+    },
+    {
+     "task_id": "B123A-SIM-GIT-PROFILE-R4-261030",
+     "source_line": 184,
+     "line_count": 1,
+     "unit_sha256": "1d2d9074e7e705bb8b01d62b8d80b856aaddec3ff2e1077c2c2fde0bbea2bb38",
+     "unit_bytes": 2548
+    },
+    {
+     "task_id": "B116-G4-C7-ENTRY-CHECK20-R2-261030",
+     "source_line": 186,
+     "line_count": 1,
+     "unit_sha256": "97e17fca33698a903e0ceca653466e654da97ab14902b1b5d287549ca85f5db0",
+     "unit_bytes": 3012
+    },
+    {
+     "task_id": "B116-AUD-TAKEOVER-STATE-R2-261030",
+     "source_line": 188,
+     "line_count": 1,
+     "unit_sha256": "4885f0c31781d7e84dfac1d5e9edede7e9739cee205215620aeabeb38665661b",
+     "unit_bytes": 4132
+    },
+    {
+     "task_id": "B116-G4-C7-STATE-LINT-R2-261026",
+     "source_line": 190,
+     "line_count": 1,
+     "unit_sha256": "7357a54720921ba1419312e220918bdb3a69a7dcca5541b2a1463c9dd64a5002",
+     "unit_bytes": 1026
+    },
+    {
+     "task_id": "B116-G4-CHECK14-U987B-R5-261026",
+     "source_line": 192,
+     "line_count": 1,
+     "unit_sha256": "3eb6960fac531ad094c5296a6f2147803daa199ee9414c0eac0a83a51385642a",
+     "unit_bytes": 1140
+    },
+    {
+     "task_id": "B116-B115-T1-CHANGE-LEDGER-R3-261025",
+     "source_line": 194,
+     "line_count": 1,
+     "unit_sha256": "07025985b9eaec05c01295841656e76f8daf8d25d5956ed9baab82ee11b747db",
+     "unit_bytes": 5383
+    },
+    {
+     "task_id": "B116-B115-T1-HISTORY-ANCHOR-GUARD-R2-261025",
+     "source_line": 196,
+     "line_count": 1,
+     "unit_sha256": "27979623fc84acedd1aa3e224ba78096f2f86384d568656ae4c77d91c233de80",
+     "unit_bytes": 5376
+    },
+    {
+     "task_id": "B119-G1-Q1-REPLY-CHECK-R2-261025",
+     "source_line": 198,
+     "line_count": 1,
+     "unit_sha256": "30b5a54977a7e528f4ae150b4d808a2a3c574981bc8f0ae7245f41b6fa380875",
+     "unit_bytes": 3525
+    },
+    {
+     "task_id": "B119-G1-Q1-DELIVERY-PACK-R2-261024",
+     "source_line": 200,
+     "line_count": 1,
+     "unit_sha256": "0fb6628dbcae350fd125772a6c59f14bad0487a6e0fdf85418fdfa30123ab019",
+     "unit_bytes": 4457
+    },
+    {
+     "task_id": "B119-G1-C9-S1-RECOVERY-TOOL-R3-261024",
+     "source_line": 202,
+     "line_count": 1,
+     "unit_sha256": "bd8d6298f842780f34627c409a954e5efb941e64575b041e3e40ff067e06c1f2",
+     "unit_bytes": 3942
+    },
+    {
+     "task_id": "B119-G1-C9-GUARD-CAPACITY-R1-261024",
+     "source_line": 204,
+     "line_count": 1,
+     "unit_sha256": "ea9a61a584b7ad223bbe574eb4e13562be4daafb100c02e5a40b97447e1ddaa1",
+     "unit_bytes": 1752
+    },
+    {
+     "task_id": "B119-G1-C9-GOV012-REPAIR-R4-261023",
+     "source_line": 206,
+     "line_count": 1,
+     "unit_sha256": "3cd3f15ea55ddf9b1707b0ee1ac9951daf1a036fbe4624f4c07e0ef209f70565",
+     "unit_bytes": 2285
+    },
+    {
+     "task_id": "B119-AUD-TAKEOVER-STATE-R1-261022",
+     "source_line": 208,
+     "line_count": 1,
+     "unit_sha256": "759367dcd396138ceccf57caabfa2f3b7ab8572eda6fe91966826c8606a9da0d",
+     "unit_bytes": 3130
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0002.md",
+   "batch": "B117-G7B3A2-RECORDS-MOVE2-261118",
+   "checkpoint_oid": "855f7d911bbc3ab1417a27ddc9c9e677a16f5881",
+   "file_sha256": "d2d3c0ba771b0f8c760cd970bab475a167729ee65b995971a2c8fb2ac6589f89",
+   "keep": 2,
+   "entries": [
+    {
+     "task_id": "B117-XPREVIEW-QUICK-R2-261118",
+     "source_line": 123,
+     "line_count": 1,
+     "unit_sha256": "707e9fbe9b302bea80b42f4c45a9b8846fe00f11bf74c2f67769a601f02bc0c6",
+     "unit_bytes": 5604
+    },
+    {
+     "task_id": "B117-G7B1-ARCHIVE-MECHANISM-R2-261117",
+     "source_line": 124,
+     "line_count": 1,
+     "unit_sha256": "5f5b53ce2d322ab0c0c92a084cbc5782dcef1e4d829ecc02522e8ccaa9a4524c",
+     "unit_bytes": 16849
+    },
+    {
+     "task_id": "B117-G7A-CONTRACT-STATE-R2-261117",
+     "source_line": 125,
+     "line_count": 1,
+     "unit_sha256": "71bb03df0177e44c9b025b0aa478186ac1e2a3342829736f7740ef605582000d",
+     "unit_bytes": 9905
+    },
+    {
+     "task_id": "B117-G5B2-RUN-ONLY-R2-261116",
+     "source_line": 126,
+     "line_count": 1,
+     "unit_sha256": "553f2c8afa623bee7a75b0e4847659b5f8bd9e29987f23c4c55e5c73499e9233",
+     "unit_bytes": 9312
+    },
+    {
+     "task_id": "B117-G5B1-RUN-RESUME-R2-261116",
+     "source_line": 127,
+     "line_count": 1,
+     "unit_sha256": "72f038538b557c6d2a4b38e6e9e35bfc4efd8267f2b82beadf769432813c27e7",
+     "unit_bytes": 16960
+    },
+    {
+     "task_id": "B117-G5A-RC2-DURATIONS-R2-261116",
+     "source_line": 128,
+     "line_count": 1,
+     "unit_sha256": "a1ea79d475fe72cd6de78563e28a1c6330c16dbd704d90f97bbc0311ef8d7855",
+     "unit_bytes": 7947
+    },
+    {
+     "task_id": "B117-STATE-HANDOVER-R1-261115",
+     "source_line": 129,
+     "line_count": 1,
+     "unit_sha256": "73339ca7ea6e512db9de8be89ffbe6a89b07f7d9aec3ceb5886764ac396ebfd0",
+     "unit_bytes": 10552
+    },
+    {
+     "task_id": "B117-G5-BRANCH-MATCH-R4-261115",
+     "source_line": 130,
+     "line_count": 1,
+     "unit_sha256": "c04faa2283a04856cdd658800655829749aad3fe3bfa41c480f0c2833cc589fb",
+     "unit_bytes": 15621
+    },
+    {
+     "task_id": "B117-G5-DELIVERY-PRESTART-R2-261114",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "f72553c972acb84e578b63308924d4b008d731f44639f62e93f8e0e7af4e43dd",
+     "unit_bytes": 8101
+    },
+    {
+     "task_id": "B117-G5-STEP-INPROGRESS-R1-261114",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "20cd225a3e920a28d1f8ad60bda8cc3df323067fc781a661dc525b2d24c665f4",
+     "unit_bytes": 5440
+    },
+    {
+     "task_id": "B117-G5-AUTHOR-GUARDS-R3-261114",
+     "source_line": 133,
+     "line_count": 1,
+     "unit_sha256": "d3c179bea131fd2b3be6ca2f416f7f5276460c5c5b5d5d02e5be56a3123e4c9e",
+     "unit_bytes": 6938
+    },
+    {
+     "task_id": "B117-G5-SIM-SOURCE-PATHS-R3-261113",
+     "source_line": 134,
+     "line_count": 1,
+     "unit_sha256": "8a6245da1b1fa2943275961e67a0396ef30258e25f072aad3b8ba7694634d1ae",
+     "unit_bytes": 2941
+    },
+    {
+     "task_id": "B117-G5-STARTUP-INTAKE-FAIL-R1-261113",
+     "source_line": 136,
+     "line_count": 1,
+     "unit_sha256": "2c3f578d4d50273a84ddda5c007461e543f6cdbda3188e25fa135e355e0962b8",
+     "unit_bytes": 2690
+    },
+    {
+     "task_id": "B117-G5-INTAKE-EXISTING-R2-261112",
+     "source_line": 138,
+     "line_count": 1,
+     "unit_sha256": "0f845f655bd6de5a2c89560e9deebf2ea642f73639146bd3270b38aea0819012",
+     "unit_bytes": 5270
+    },
+    {
+     "task_id": "B117-REPLY-STEPNAME-R1-261112",
+     "source_line": 140,
+     "line_count": 1,
+     "unit_sha256": "e543da3e272119b531b0fbc921ab7a6a76ac6780942f0d110c4a313921cebf51",
+     "unit_bytes": 4759
+    },
+    {
+     "task_id": "B117-CI-PY314-UVCACHE-R3-261112",
+     "source_line": 142,
+     "line_count": 1,
+     "unit_sha256": "c9c63a77fd6a0df855f548ba76ba7e62447802795d33afbf37b4955ec9210540",
+     "unit_bytes": 7402
+    },
+    {
+     "task_id": "B117-G5-WINDOWS-NATIVE-REHEARSAL-R4-261111",
+     "source_line": 144,
+     "line_count": 1,
+     "unit_sha256": "0f5fc548172509230d37f4644ea28dc20144179822972de35141a1716cfee528",
+     "unit_bytes": 7195
+    },
+    {
+     "task_id": "B116-AUD-GPT6-F-R4-STATE-SYNC-R2-261110",
+     "source_line": 145,
+     "line_count": 1,
+     "unit_sha256": "f02aa2e1a9d467423e9c32dfed1db3f90231c94835cba2da0afd7f89951a748d",
+     "unit_bytes": 999
+    },
+    {
+     "task_id": "B115-G3-F-S1-TIMING-GATE-WARN-R4-261110",
+     "source_line": 146,
+     "line_count": 1,
+     "unit_sha256": "d605f0614d2ccced1b0bf7b59a6390e33a0c3ce2da9b1e335c6353d14b6f8b62",
+     "unit_bytes": 3620
+    },
+    {
+     "task_id": "B115-G3-C3-AUTHOR-TARGET-R2-261110",
+     "source_line": 147,
+     "line_count": 1,
+     "unit_sha256": "23f58e2d7008700ef4a24b07501033b996b47423778478fa537d44905b82303a",
+     "unit_bytes": 834
+    },
+    {
+     "task_id": "B115-G3-CI-POLL-RETRY-R2-261109",
+     "source_line": 148,
+     "line_count": 3,
+     "unit_sha256": "75b9ddc769fa2947c22920a6df63d03c83425c0efdae04eb1209bae7602506cd",
+     "unit_bytes": 2741
+    },
+    {
+     "task_id": "B123B-G6-WINEMU-LITE-R2-261109",
+     "source_line": 152,
+     "line_count": 13,
+     "unit_sha256": "df88a9a6438163aa8d6a64e4c39b9ff3298c22ef800dd6f9a2a788e63a1e5853",
+     "unit_bytes": 2342
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0003.md",
+   "batch": "B117-R1INT1-WAIT-R1-261120",
+   "checkpoint_oid": "5567ef9e503108e5c283c5d24759cb918803301f",
+   "file_sha256": "39add4daa6c0c33a9216d49ff723b2f1dc1267a799df1746a75f5bc2a73dac9c",
+   "keep": 4,
+   "entries": [
+    {
+     "task_id": "B117-G7B3A-RECORDS-ARCHIVE-261118",
+     "source_line": 128,
+     "line_count": 1,
+     "unit_sha256": "cb21cd7d6bea2316f9b6a007bd9af88c5ef0d6b8249c754f8a1a52d07109825a",
+     "unit_bytes": 6533
+    },
+    {
+     "task_id": "B117-G7B2-ARCHIVE-CHECK30-261118",
+     "source_line": 129,
+     "line_count": 1,
+     "unit_sha256": "97d559d0f8cdd5698c0128f03db42bab3fdfb82169be2f9b971fec35354dc60c",
+     "unit_bytes": 4083
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0004.md",
+   "batch": "B117-G7B3B3-TODO-LEDGER-261120",
+   "checkpoint_oid": "da9fdbde3dc0bc6ea587324efeb5286e5e7fa80d",
+   "file_sha256": "b75ba754108c1cfcafe40d30e050aca35dc3caa7e0a5e592234614dde653ba1f",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-G7B3A2-RECORDS-MOVE2-R3-261118",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "445fbc837e8dfaf56212a31875cfb7f8de7757247e55f57ca846b5b66901a3e6",
+     "unit_bytes": 15953
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0005.md",
+   "batch": "B117-TAKEOVER-STATE-261121",
+   "checkpoint_oid": "2137065f8828fb5ef1e5f5f27c4947393f74c205",
+   "file_sha256": "42c1f3290f2325633911d34a0eac756456ee600ee4816da9de4d80271ec5c281",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-G7B3B1-TAKEOVER-ARCHIVE-R2-261119",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "df833b4a2d29040aee395368eea41349dabb6e3958288bf41b5b0f7c5b4b47d9",
+     "unit_bytes": 2992
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0006.md",
+   "batch": "B117-D9-GATE4-GROUPS-R2-261121",
+   "checkpoint_oid": "f6528bd24a1dae4135291e0ca0a6e181d9adecd9",
+   "file_sha256": "43ec2dec0e6157fd91834a6b2ad88d916e849d805311e14a45f561aa241f3c6f",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-BACKUP-TEST-CLOCK-R2-261120",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "6b89c4c674f7fed8a795a8f92737ba7486eabafb1550d52ab176b55a9c6fc858",
+     "unit_bytes": 5946
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0007.md",
+   "batch": "B117-G7B3B3-LEDGER-CHECK-R3-261121",
+   "checkpoint_oid": "608c1e61ef3e2c4f156e6eb2181c9155e3fdd069",
+   "file_sha256": "afaa30fbe174b4e21fb44d733a009f0bff030e8f3a4c20ed5cc9346b69747827",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-G7B3B2-ONE-LINER-R3-261120",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "50937596282c35bbd56c645998956014c9bca3809ef3a27b3ba47f78d6bf3b14",
+     "unit_bytes": 3551
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0008.md",
+   "batch": "B117-D9-W2-FOCUSED-SKIP-R2-261122",
+   "checkpoint_oid": "3788652ab4b5c3f0d2ef930e44f2268420840687",
+   "file_sha256": "0ba8703413a9c0700e6a261410891cb3250ceac3c304f27a4fc4dff50cee16bd",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-R1INT1-WAIT-261120",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "7d0898f56d976457d34edec297ae412dfc6f8235521c99e1554e566177d03e14",
+     "unit_bytes": 6036
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0009.md",
+   "batch": "B117-ALPHA1-GATE-DIAG-R5-261122",
+   "checkpoint_oid": "9cb34eb306e71c8f4f93538d3bc7ab462e45e205",
+   "file_sha256": "123255092f1ababa6810220a30523a298cd2c367f2aa6183b8bbd9a8340ba4d2",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-G6-FIXED-WAIT-261120",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "3e5ca515382ab460e4d1c8b88fb568c4781206fd1d5f858ea8a90ba90baf6648",
+     "unit_bytes": 4987
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0010.md",
+   "batch": "B117-ALPHA2-FAST-PRECHECK-R2-261123",
+   "checkpoint_oid": "3ee29c8a6abd041eaa3a76d1ee9e45d56aee49ae",
+   "file_sha256": "df9be781a7cb35b1c1f05fff00fc0ea14982f8676a94125eabc757611ed56754",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-G7B3B3-TODO-LEDGER-261120",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "f7a67ff8a7314a8bcb2b0d4a0bb064ab20f4b912633fa7ff85fff5e27f1a5dcc",
+     "unit_bytes": 2956
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0011.md",
+   "batch": "B117-BETA1-S1-REGISTRY-R2-261124",
+   "checkpoint_oid": "753df1e830fcd73dc6b46449f251cd91825ba37c",
+   "file_sha256": "67f8c3263818b97f9b988c839f3b66f9b4b0a418b53a0a6923b9b4950833a550",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TAKEOVER-STATE-261121",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "303206f5c6a02f67d09f9c0e01d0f3354de7c1263f4a7fc3ca4bc4e75457867e",
+     "unit_bytes": 2829
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0012.md",
+   "batch": "B117-BETA2-D4-CAP-S1DRAFT-R4-261124",
+   "checkpoint_oid": "4a401422871458271657bc4b96ac4b3a78ade2df",
+   "file_sha256": "57b23e73d3683490876197ac00e851d007ab8e41ba6959a6933493ac12f4f7c6",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-D9-GATE4-GROUPS-R2-261121",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "b240cbe6df39f58137ddb7c988bbf5dd7202d557a4aca4b0f514a5b552b69d7d",
+     "unit_bytes": 4848
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0013.md",
+   "batch": "B117-G7B3B3-ROWLEN-LEDGER-R3-261125",
+   "checkpoint_oid": "0a14e5569938372362817821aee5d946946fc374",
+   "file_sha256": "948a91c5b7f7e917b4eab72803896c000401e017398fa54c5fc4288926d43748",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-G7B3B3-LEDGER-CHECK-R3-261121",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "09cb98d202f55625fd800730a98df8f1576772a5b4a041619012b7e0cd116f8a",
+     "unit_bytes": 4668
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0014.md",
+   "batch": "B117-POSTB3B3-STATE-MATRIX-R1-261125",
+   "checkpoint_oid": "6a5e857f4d2eed1bc0525b651e00af804f9412a1",
+   "file_sha256": "1a0c1ffede323479d1a2d1335c9fb147659948d5be10015cbb1953863ef8832c",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-D9-W2-FOCUSED-SKIP-R2-261122",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "08042ba6f3e0cb2ae793fd1df06991800a52aa57fc5a2e95ca2ae263a55ef328",
+     "unit_bytes": 4621
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0015.md",
+   "batch": "B117-TD134-DIFF-AST-MUTATE-R2-261125",
+   "checkpoint_oid": "646f146e4726bd645d736ea86ad218d9ab16bd34",
+   "file_sha256": "99891a1ccaa81ad1446a26e448c145d6d4524a07f389583dc74dd7d4f2e96055",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-ALPHA1-GATE-DIAG-R5-261122",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "3496bbe66f2012378a15ddc6c401e50db1d9e4f44cdb8f1e257f1f3b1eb79f57",
+     "unit_bytes": 19381
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0016.md",
+   "batch": "B117-AUD-TAKEOVER-STATE-R1-261126",
+   "checkpoint_oid": "63547d6de5e51d9b26d07b1accbb886217e12d37",
+   "file_sha256": "dc95a4bddeab8aa1aa38296746c11dd9bed80c1fd1b9b0eda2a48eaca273a491",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-ALPHA2-FAST-PRECHECK-R2-261123",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "9c0593bb658e75020a45147ec61bd89c13bd021be7851a5bf57db8bb401d0c92",
+     "unit_bytes": 5782
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0017.md",
+   "batch": "B117-TD136A-MUTATE-QUALNAME-R1-261126",
+   "checkpoint_oid": "0eb6958687a5b9b3b2cb88ae33c3322bade9eefe",
+   "file_sha256": "e3a98d67419c614bd5584591bd99bb84ba0d0f6860d184d6eccf5f96c19b8fdf",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-BETA1-S1-REGISTRY-R2-261124",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "b9086630118a388efc7f542433337f632281f5c7ab03864305739dbc75101aa6",
+     "unit_bytes": 4967
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0018.md",
+   "batch": "B117-TD136B-DSO-VERIFY-R2-261126",
+   "checkpoint_oid": "9d76f907bfa81e43c12feadabef82464a41d8e46",
+   "file_sha256": "58715259b012aa6a92c3b34a98f5c613d26954194c8b90fc478c07ad44a22cf3",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-BETA2-D4-CAP-S1DRAFT-R4-261124",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "6bbb43715fb5d1490bbce076ad0770aac5245166146b6bf76c4dc4c21aaa4782",
+     "unit_bytes": 5293
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0019.md",
+   "batch": "B117-STATE-DECISIONS-S1-R1-261127",
+   "checkpoint_oid": "90a95955fe549795d6d6ab0c66b332d1dbe0743d",
+   "file_sha256": "4a5c7002bee37258cbb27c3f48568c64bddcbee319c36942a1a11bedc18309d8",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-G7B3B3-ROWLEN-LEDGER-R3-261125",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "19322461c279279eb931333ba764493c1928bc914a861c3b6c94164e19f6165c",
+     "unit_bytes": 4091
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0020.md",
+   "batch": "B117-TD140-CI-RATELIMIT-R1-261127",
+   "checkpoint_oid": "3b93b6c7b0d312b328cc778bcb029708691d0632",
+   "file_sha256": "810eb8bdac584401d9cb6fe885a51e878e3fb233cae0a0833a53ea90157e8767",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-POSTB3B3-STATE-MATRIX-R1-261125",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "4abc1549ce042da09b99034bac8a2a28d0a89192373591f4edbd10431c188ba2",
+     "unit_bytes": 2655
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0021.md",
+   "batch": "B117-STATE-TD142-ORDER-R1-261127",
+   "checkpoint_oid": "6ed62c47697c953a5d74f8265b6076ed4d5bcc22",
+   "file_sha256": "c74314fb7ce6c2061c8abc3393c1e9fad76fe7af5daaf447ad57e80320d94461",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD134-DIFF-AST-MUTATE-R2-261125",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "5a2b37d12dfb949b1366df6492059327925dc8003ae2c9dd450142f2bd32f6f7",
+     "unit_bytes": 2701
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0022.md",
+   "batch": "B117-TD144A-TD139-PIPELINE-R3-261127",
+   "checkpoint_oid": "16cc185d77a886d7c674552ff6980fd25c74b3ee",
+   "file_sha256": "827e71d311ca8060e24439bb34d2c292336f39fd536963e236bd75f94a3865aa",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-AUD-TAKEOVER-STATE-R1-261126",
+     "source_line": 131,
+     "line_count": 1,
+     "unit_sha256": "03bd1f17b3b94db7f79ad78529a97a0c5786ad176bdf83383a9b188e64ad14a1",
+     "unit_bytes": 2770
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0023.md",
+   "batch": "B117-AUD-TAKEOVER-STATE-R1-261128",
+   "checkpoint_oid": "7203501631ec3b055dfc928f8b7c76a5d91ab4b0",
+   "file_sha256": "850ea7fb671b8ce0c55b41c9e17153bf0cf445a3f8bc311ef8bb196fba6c1a81",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD136A-MUTATE-QUALNAME-R1-261126",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "79ab51c16421269752895bd2246a12a6e15ea2ff75f4e301e800637883ab7faf",
+     "unit_bytes": 3618
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0024.md",
+   "batch": "B117-TD151-DRAFT-PRECHECK-SPEEDUP-R3-261129",
+   "checkpoint_oid": "ea21b3e6ccea557c5e3028f49b2657e8b44bddc4",
+   "file_sha256": "ed53830aa10227aebde5db3af0e7660c1283e9ebafc4760ca033984f8b94e9ba",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD136B-DSO-VERIFY-R2-261126",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "53f538801ed8d785af4762af1fc46eb3e5de408707ff112202581fdb584d53ca",
+     "unit_bytes": 3727
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0025.md",
+   "batch": "B117-TD144B-AUD-PIPELINE-R3-261201",
+   "checkpoint_oid": "c36ed1786aed8cfecfae5127780a59447cb747bf",
+   "file_sha256": "34bb5af498470bcdfef28b27be64cd97aba76ff94e0f0bf7910b0711bd1002be",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-STATE-DECISIONS-S1-R1-261127",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "416d1ec4aed295686714b5b026aa5ff05b41df9fbed34a75510cdb6f01681e0d",
+     "unit_bytes": 2980
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0026.md",
+   "batch": "B117-STATE-TD123-B-M1M4-R1-261201",
+   "checkpoint_oid": "1aeae379a3b01c13ba117a0eecd1b86df6030f94",
+   "file_sha256": "4fd0f8bc573d1f0350f16a53196f7f91a20ce38f17f480fadd40d0b371c51eeb",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD140-CI-RATELIMIT-R1-261127",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "ea39b54661ab396045bfae30507ef661242b9208b4db99d3bf3ec964a53c7ea6",
+     "unit_bytes": 3502
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0027.md",
+   "batch": "B117-TD124-COLOR-ISOLATION-R1-261201",
+   "checkpoint_oid": "d97ef8bc5d7b6ee5cc02d72a5ea98a0e5385394a",
+   "file_sha256": "536c9d9159bb4468ceb4a478deb7f06c68415349f1cd051a640d75df87f96808",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-STATE-TD142-ORDER-R1-261127",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "023fec7ffb059193dc8ae31fb2c39169b863cfbd6b6f0b3cccf097add2c9cb0b",
+     "unit_bytes": 2720
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0028.md",
+   "batch": "B117-TD135-CHILD-PYTEST-R1-261202",
+   "checkpoint_oid": "c479dabe7e2e03916905c6a3f779168c10dd5594",
+   "file_sha256": "ed31da86ffac5c5073881f256f27fb1c3a5be4924145fe394feb625a626332e1",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD144A-TD139-PIPELINE-R3-261127",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "41ed2c0c0403743e298de954170e39b2b489983f31f620c090050104a0fcded0",
+     "unit_bytes": 1574
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0029.md",
+   "batch": "B117-TD135-R2-CAPTURE-GATE4-R1-261202",
+   "checkpoint_oid": "cb015e948e21bd13d2ffa0675f118d35a0f42d0f",
+   "file_sha256": "1f40313863dc4ea42c91b662600c7c9b45201be84f2400a365b7ca7d7f356cbf",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-AUD-TAKEOVER-STATE-R1-261128",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "3e1c3bc38d7117c5edcfd4a9181aa13d34f97f92840b250baf2032e20632fcb4",
+     "unit_bytes": 2270
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0030.md",
+   "batch": "B117-TD157-R1A-GUARDS-DOCKER-R1-261202",
+   "checkpoint_oid": "670a6c8fbdd91ac55d02a5f48145b4f3a52cf209",
+   "file_sha256": "a6de3a88f76c665643ca947dea3dbd6b43c323320f2dd4f81e98c69e0f53f62a",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD151-DRAFT-PRECHECK-SPEEDUP-R3-261129",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "f7b36ea7a80535a7dc9656224892a064e79a8c4973a77c94d74e737e8c92f615",
+     "unit_bytes": 3399
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0031.md",
+   "batch": "B117-TD157-R1B-ABLATE-ENV-R2-261203",
+   "checkpoint_oid": "813c0774760567f99b4721ddd490196a300961ad",
+   "file_sha256": "11bd0869085a379f588087736e6f13458e9ce3778fa6f1095972f8e5ee76a74d",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD144B-AUD-PIPELINE-R3-261201",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "2bb01c56054f721ed2c4db97e91e8aa56b7d335bb7be5fc0cc0b7f36ca56343b",
+     "unit_bytes": 2779
+    }
+   ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0032.md",
+   "batch": "B117-TD157-R2A-STAGE-TEMP-R1-261203",
+   "checkpoint_oid": "1e8661d3809a8cb6a3c0730d9eebf4dcf5956c16",
+   "file_sha256": "c8fe635c3b3484908801f9c8574e4fc6b90e20ac69502fd23fbac2de2af7b937",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-STATE-TD123-B-M1M4-R1-261201",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "ebda1705ed4959aacb7a14944b1bc660955625c0b003359ed3c0de64be68fcfd",
+     "unit_bytes": 2351
+    }
+   ]
+  }
+ ]
 }
