@@ -2,10 +2,11 @@
 # -*- coding: utf-8 -*-
 """Unified auditor pipeline CLI (TD-144b / TD-138 / TD-092 / TD-147 / TD-150 / TD-153 / TD-127 / TD-157).
 
-Five subcommands:
+Six subcommands:
   - preflight-lint : cheapest-first MAX_PATH, hygiene/Tab lint, static AST guard, --fast gate
   - env-matrix     : min-env (Linux env -i / Windows analogue), docker-linux (git archive), output-form
   - dso-pack       : SPEC_TABLES gate, --list & fast-first & --test-map guard, reproducible pack, dual Step D
+  - ablate         : declarative single-point ablation runner with per-case env & closed-set verdict
   - ci-parse       : pure GitHub Actions REST JSON + raw logs parser -> ci_input.json + ci_extract.json
   - template-init  : scaffold definition.json, plan.json, author_checklist.json outside --repo
 
@@ -94,6 +95,16 @@ FAST_NAME_HINTS = ("fast", "unit")
 SLOW_NAME_HINTS = ("slow", "e2e", "integration", "full")
 DEFAULT_BASELINE_MAX_SEC = 120.0
 DEFAULT_BASELINE_PROBE_TIMEOUT = 180.0
+DEFAULT_ABLATE_CASE_TIMEOUT = 180.0
+DEFAULT_ABLATE_BASELINE_TIMEOUT = 300.0
+ABLATE_MAX_CASES = 64
+ABLATE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+ABLATE_SCRUB_ENV_KEYS = frozenset({
+    "CI", "GITHUB_ACTIONS", "FORCE_COLOR", "PY_COLORS", "CLICOLOR",
+    "CLICOLOR_FORCE", "NO_COLOR", "PYTEST_ADDOPTS", "HHAI_GATE_DURATIONS_PREFIX",
+    "HHAI_BATCH_SIM_ROOT", "BUILD_NUMBER", "PYTHONPATH",
+})
+ABLATE_FORBIDDEN_ENV_KEYS = frozenset({"TEMP", "TMP"})
 PYTEST_DURATION_LINE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s+(?:call|setup|teardown)\s+(\S+)")
 _DEFAULT_MONOTONIC = time.monotonic
 
@@ -437,7 +448,7 @@ def try_load_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, *, te
 
 def store_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, payload: dict[str, Any]) -> None:
     """Atomically store Unified Cache Contract v1 entry; refuses forbidden subcommands or non-PASS states."""
-    if subcommand in ("dso-pack", "template-init"):
+    if subcommand in ("dso-pack", "template-init", "ablate"):
         return
     if payload.get("exit_code") != EXIT_PASS or payload.get("overall_status") in NO_CACHE_STATUSES:
         return
@@ -1679,6 +1690,278 @@ def _template_init_exec(ns: argparse.Namespace) -> dict[str, Any]:
     return _build_envelope(subcommand="template-init", base_oid=base_oid, candidate_sha=None, overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks)
 
 
+def validate_ablation_spec(spec_path: str | Path) -> list[dict[str, Any]]:
+    """Validate declarative ablation JSON Schema v1 (cases, safe relpath, test targets, per-case env)."""
+    try:
+        doc = json.loads(Path(spec_path).read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_SPEC", f"invalid ablation spec: {exc}") from None
+    if not isinstance(doc, dict) or type(doc.get("schema_version")) is not int or doc["schema_version"] != 1:
+        raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_SPEC", "spec must be object with schema_version == 1")
+    raw_cases = doc.get("cases")
+    if not isinstance(raw_cases, list) or not raw_cases:
+        raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_SPEC", "cases must be a non-empty list")
+    if len(raw_cases) > ABLATE_MAX_CASES:
+        raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_TOO_MANY_CASES", f"too many ablation cases: {len(raw_cases)}")
+
+    cases: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for c in raw_cases:
+        if not isinstance(c, dict):
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_SPEC", "ablation case must be JSON object")
+        cid = c.get("id")
+        if not isinstance(cid, str) or not ABLATE_ID_RE.match(cid):
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_SPEC", f"invalid case id: {cid!r}")
+        if cid in seen_ids:
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_DUPLICATE_ID", f"duplicate case id: {cid}")
+        seen_ids.add(cid)
+
+        rel = c.get("file")
+        if not isinstance(rel, str):
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_UNSAFE_PATH", f"invalid file: {rel!r}")
+        try:
+            _validate_pack_relpath(rel)
+        except PipelineError:
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_UNSAFE_PATH", f"unsafe file: {rel!r}") from None
+        if ".git" in [s.lower() for s in rel.split("/")]:
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_UNSAFE_PATH", f".git path forbidden: {rel!r}")
+
+        old_s, new_s = c.get("old"), c.get("new")
+        if not isinstance(old_s, str) or not isinstance(new_s, str) or not old_s or new_s == old_s:
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_SPEC", f"invalid old/new in case {cid}")
+
+        raw_test = c.get("test")
+        raw_tlist = [raw_test] if isinstance(raw_test, str) else raw_test
+        if not isinstance(raw_tlist, list) or not raw_tlist or not all(isinstance(x, str) for x in raw_tlist):
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_TEST_TARGET", f"invalid test in case {cid}")
+        targets = [x.strip() for x in raw_tlist]
+        if any(not t or t.startswith("-") for t in targets):
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_TEST_TARGET", f"unsafe test target in case {cid}")
+
+        raw_env = c.get("env", {})
+        if not isinstance(raw_env, dict):
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_ENV", f"env must be object in case {cid}")
+        norm_env: dict[str, str | None] = {}
+        for k, v in sorted(raw_env.items()):
+            if not k or not k.isascii() or "=" in k or "\x00" in k or k.upper() in ABLATE_FORBIDDEN_ENV_KEYS:
+                raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_ENV", f"invalid env key {k!r} in case {cid}")
+            if v is not None and (not isinstance(v, str) or "\x00" in v):
+                raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_ENV", f"invalid env value for {k!r} in case {cid}")
+            norm_env[k] = v
+
+        cases.append({"id": cid, "file": rel, "old": old_s, "new": new_s, "test": targets, "env": norm_env})
+    return cases
+
+
+def _safe_regular_file_in_root(root_dir: Path, rel: str) -> Path:
+    cur = root_dir
+    for seg in rel.split("/"):
+        cur = cur / seg
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_FILE_NOT_FOUND", f"target file missing: {rel}") from None
+        if stat.S_ISLNK(st.st_mode) or (hasattr(st, "st_file_attributes") and bool(st.st_file_attributes & 0x400)):
+            raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_UNSAFE_PATH", f"symlink/reparse forbidden: {rel}")
+    if not stat.S_ISREG(st.st_mode):
+        raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_UNSAFE_PATH", f"target is not a regular file: {rel}")
+    return cur
+
+
+def _build_ablate_env(bt_dir: Path, case_env: dict[str, str | None]) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ABLATE_SCRUB_ENV_KEYS}
+    env.update({
+        "TEMP": str(bt_dir),
+        "TMP": str(bt_dir),
+        "TMPDIR": str(bt_dir),
+        "PYTHONUTF8": "1",
+        "PYTHONIOENCODING": "utf-8",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    })
+    for k, v in case_env.items():
+        if v is None:
+            for ek in [ek for ek in env if (ek.upper() == k.upper() if os.name == "nt" else ek == k)]:
+                env.pop(ek, None)
+        else:
+            env[k] = v
+    return env
+
+
+def _ablate_output_has_target_failed(output_text: str, targets: list[str]) -> bool:
+    """Match raw pytest `FAILED <target>` lines without stripping ANSI color codes (B-4)."""
+    norm_targets = [t.replace("\\", "/") for t in targets]
+    for line in output_text.splitlines():
+        if not line.startswith("FAILED "):
+            continue
+        nodeid = line[7:].split(" - ", 1)[0].strip().replace("\\", "/")
+        for t in norm_targets:
+            if (nodeid == t or nodeid.startswith(t + "[")) if "::" in t else nodeid.startswith(t + "::"):
+                return True
+    return False
+
+
+def _classify_ablate_case(*, rc: int | None, timed_out: bool, launch_error: str | None, output_text: str, targets: list[str]) -> str:
+    """B-1 + B-3 closed-set verdict: launch_error->INVALID, timed_out->TIMEOUT, rc==0->SURVIVED, rc==1+target FAILED->KILLED, else INVALID."""
+    if launch_error is not None:
+        return "INVALID"
+    if timed_out:
+        return "TIMEOUT"
+    if rc == 0:
+        return "SURVIVED"
+    if rc == 1 and _ablate_output_has_target_failed(output_text, targets):
+        return "KILLED"
+    return "INVALID"
+
+
+def run_declarative_ablations(
+    *,
+    repo: str | Path,
+    base_oid: str,
+    spec_path: str | Path,
+    patch_path: str | Path | None = None,
+    temp_dir: str | Path | None = None,
+    case_timeout: float = DEFAULT_ABLATE_CASE_TIMEOUT,
+    baseline_timeout: float = DEFAULT_ABLATE_BASELINE_TIMEOUT,
+) -> dict[str, Any]:
+    """TD-157 (2)+(3): Run baseline controls grouped by canonical env, then strict single-point ablations with finally restore."""
+    t0 = time.monotonic()
+    case_to = _check_positive_timeout(case_timeout, "--case-timeout")
+    base_to = _check_positive_timeout(baseline_timeout, "--baseline-timeout")
+    cases = validate_ablation_spec(spec_path)
+    repo_p = Path(repo).resolve()
+    td_base = str(temp_dir) if temp_dir is not None else (os.environ.get("TEMP") or tempfile.gettempdir())
+    validate_external_dir(td_base, [repo_p], "--temp-dir")
+    validate_temp_dir_max_path(td_base, 146)
+
+    resolved_base = _run_git_bounded(repo_p, ["rev-parse", f"{base_oid}^{{commit}}"]).decode("utf-8").strip()
+    patch_p: Path | None = None
+    if patch_path is not None:
+        patch_p = Path(patch_path).resolve()
+        if not patch_p.is_file():
+            raise PipelineError(EXIT_INVALID_ARGS, "PATCH_NOT_FOUND", f"patch not found: {patch_p}")
+
+    with tempfile.TemporaryDirectory(prefix="hhai-ablate-", dir=td_base) as td:
+        cand_dir = Path(td) / "cand"
+        _clone_isolated(repo_p, cand_dir, td, "GIT_CLONE_FAILED", "ablate isolated clone failed")
+        _run_git_bounded(cand_dir, ["checkout", "-q", resolved_base])
+        if patch_p is not None and patch_p.read_bytes().strip():
+            _run_git_bounded(cand_dir, ["apply", "--index", str(patch_p)])
+
+        target_paths = {c["file"]: _safe_regular_file_in_root(cand_dir, c["file"]) for c in cases}
+
+        groups: dict[str, dict[str, Any]] = {}
+        for c in cases:
+            ekey = json.dumps(c["env"], ensure_ascii=False)
+            grp = groups.setdefault(ekey, {"env": c["env"], "targets": []})
+            for t in c["test"]:
+                if t not in grp["targets"]:
+                    grp["targets"].append(t)
+
+        baseline_results: list[dict[str, Any]] = []
+        checks: list[dict[str, Any]] = []
+        for idx, (ekey, grp) in enumerate(groups.items()):
+            bt_ctrl = Path(td) / f"bt_b{idx}"
+            bt_ctrl.mkdir()
+            cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-ra", f"--basetemp={bt_ctrl}", *grp["targets"], "--color=no"]
+            gt0 = time.monotonic()
+            res = bounded_process.run_bounded(cmd, str(cand_dir), base_to, env=_build_ablate_env(bt_ctrl, grp["env"]), merge_stderr=True)
+            gel = round(time.monotonic() - gt0, 3)
+            out_txt = res.stdout.decode("utf-8", errors="replace")
+            baseline_results.append({
+                "env_signature": _sha256_bytes(ekey.encode("utf-8")),
+                "env": grp["env"],
+                "targets": grp["targets"],
+                "rc": res.returncode,
+                "elapsed_sec": gel,
+                "output_tail": out_txt.splitlines()[-10:],
+            })
+            if res.launch_error is not None or res.timed_out:
+                checks.append({"name": "baseline_controls", "status": "ERROR", "reason_code": "ABLATE_BASELINE_TIMEOUT", "elapsed_sec": gel, "details": {"baseline_groups": baseline_results}})
+                return _build_envelope(subcommand="ablate", base_oid=resolved_base, candidate_sha=None, overall_status="ABLATE_BASELINE_TIMEOUT", exit_code=EXIT_INTERNAL, elapsed_sec=time.monotonic() - t0, checks=checks)
+            if res.returncode != 0:
+                checks.append({"name": "baseline_controls", "status": "FAIL", "reason_code": "ABLATE_BASELINE_FAILED", "elapsed_sec": gel, "details": {"baseline_groups": baseline_results}})
+                return _build_envelope(subcommand="ablate", base_oid=resolved_base, candidate_sha=None, overall_status="ABLATE_BASELINE_FAILED", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+        checks.append({"name": "baseline_controls", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"baseline_groups": baseline_results}})
+
+        case_results: list[dict[str, Any]] = []
+        for idx, c in enumerate(cases):
+            fp = target_paths[c["file"]]
+            orig_bytes = fp.read_bytes()
+            orig_sha = _sha256_bytes(orig_bytes)
+            try:
+                orig_txt = orig_bytes.decode("utf-8")
+            except UnicodeDecodeError:
+                raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_INVALID_SPEC", f"target file not UTF-8: {c['file']}") from None
+            cnt = orig_txt.count(c["old"])
+            if cnt == 0:
+                raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_ANCHOR_NOT_FOUND", f"anchor not found for case {c['id']}")
+            if cnt > 1:
+                raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_ANCHOR_AMBIGUOUS", f"anchor ambiguous ({cnt}) for case {c['id']}")
+            ablated_txt = orig_txt.replace(c["old"], c["new"], 1)
+            if c["file"].endswith(".py"):
+                try:
+                    ast.parse(ablated_txt, filename=c["file"])
+                except SyntaxError as exc:
+                    raise PipelineError(EXIT_INVALID_ARGS, "ABLATE_SYNTAX_ERROR", f"case {c['id']} causes SyntaxError: {exc}") from None
+
+            bt_case = Path(td) / f"bt_c{idx}"
+            bt_case.mkdir()
+            cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "-ra", f"--basetemp={bt_case}", *c["test"], "--color=no"]
+            ct0 = time.monotonic()
+            try:
+                fp.write_bytes(ablated_txt.encode("utf-8"))
+                res = bounded_process.run_bounded(cmd, str(cand_dir), case_to, env=_build_ablate_env(bt_case, c["env"]), merge_stderr=True)
+            finally:
+                fp.write_bytes(orig_bytes)
+                if _sha256_bytes(fp.read_bytes()) != orig_sha:
+                    raise PipelineError(EXIT_INTERNAL, "ABLATE_RESTORE_FAILED", f"failed restoring {c['file']}")
+            cel = round(time.monotonic() - ct0, 3)
+            out_txt = res.stdout.decode("utf-8", errors="replace")
+            status = _classify_ablate_case(rc=res.returncode, timed_out=res.timed_out, launch_error=res.launch_error, output_text=out_txt, targets=c["test"])
+            case_results.append({
+                "id": c["id"],
+                "file": c["file"],
+                "test": c["test"],
+                "env": c["env"],
+                "rc": res.returncode,
+                "status": status,
+                "elapsed_sec": cel,
+                "output_tail": out_txt.splitlines()[-15:],
+            })
+
+    summary = {s: sum(1 for r in case_results if r["status"] == s) for s in ("KILLED", "SURVIVED", "TIMEOUT", "INVALID")}
+    summary["total"] = len(case_results)
+    if summary["TIMEOUT"]:
+        overall_status, exit_code = "ABLATE_CASE_TIMEOUT", EXIT_INTERNAL
+    elif summary["INVALID"]:
+        overall_status, exit_code = "ABLATE_INVALID_KILL", EXIT_CHECK_FAIL
+    elif summary["SURVIVED"]:
+        overall_status, exit_code = "ABLATE_SURVIVED", EXIT_CHECK_FAIL
+    else:
+        overall_status, exit_code = "PASS", EXIT_PASS
+    checks.append({
+        "name": "ablation_cases",
+        "status": "PASS" if exit_code == EXIT_PASS else ("ERROR" if exit_code == EXIT_INTERNAL else "FAIL"),
+        "reason_code": "OK" if exit_code == EXIT_PASS else overall_status,
+        "elapsed_sec": round(time.monotonic() - t0, 3),
+        "details": {"cases": case_results, "summary": summary},
+    })
+    return _build_envelope(subcommand="ablate", base_oid=resolved_base, candidate_sha=None, overall_status=overall_status, exit_code=exit_code, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+
+def _ablate_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    return run_declarative_ablations(
+        repo=ns.repo,
+        base_oid=ns.base,
+        spec_path=ns.spec,
+        patch_path=ns.patch,
+        temp_dir=ns.temp_dir,
+        case_timeout=ns.case_timeout,
+        baseline_timeout=ns.baseline_timeout,
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Unified Auditor Pipeline CLI (TD-144b)")
     sub = ap.add_subparsers(dest="subcommand", required=True)
@@ -1749,6 +2032,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_dp.add_argument("--temp-dir")
     p_dp.add_argument("--json-out")
 
+    p_ab = sub.add_parser("ablate", help="Run declarative single-point ablations with per-case env")
+    p_ab.add_argument("--repo", default=".")
+    p_ab.add_argument("--base", default="HEAD")
+    p_ab.add_argument("--patch")
+    p_ab.add_argument("--spec", required=True)
+    p_ab.add_argument("--temp-dir")
+    p_ab.add_argument("--case-timeout", type=float, default=DEFAULT_ABLATE_CASE_TIMEOUT)
+    p_ab.add_argument("--baseline-timeout", type=float, default=DEFAULT_ABLATE_BASELINE_TIMEOUT)
+    p_ab.add_argument("--json-out")
+
     p_ci = sub.add_parser("ci-parse", help="Parse GitHub Actions REST JSON + raw logs")
     p_ci.add_argument("--repo", default=".")
     p_ci.add_argument("--ref", default="HEAD")
@@ -1784,6 +2077,7 @@ def main(argv: list[str] | None = None) -> int:
         "preflight-lint": _preflight_lint_exec,
         "env-matrix": _env_matrix_exec,
         "dso-pack": _dso_pack_exec,
+        "ablate": _ablate_exec,
         "ci-parse": _ci_parse_exec,
         "template-init": _template_init_exec,
     }

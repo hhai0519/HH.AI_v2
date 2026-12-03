@@ -104,12 +104,12 @@ def test_real_repo_registry_passes_check_and_summary():
     fails, infos = reg.check(str(REPO_ROOT))
     assert fails == [], fails
     assert any('causes=27' in info for info in infos)
-    data = reg.summary(str(REPO_ROOT), as_of='2026-12-01', compare_checkpoint=False)
+    data = reg.summary(str(REPO_ROOT), as_of='2026-12-03', compare_checkpoint=False)
     assert data['schema'] == 2
     assert data['total'] == 27
     assert data['confirmed_true'] == 27
     assert data['confirmed_false'] == 0
-    assert data['by_status'] == {'fixed': 18, 'planned': 5, 'unplanned': 0, 'accepted': 4}
+    assert data['by_status'] == {'fixed': 19, 'planned': 4, 'unplanned': 0, 'accepted': 4}
     reg_doc = json.loads(cand_reg.read_bytes().decode('utf-8'))
     assert '既有 21 筆 confirmed=false' not in reg_doc['about']
     assert all('待審查官確認' not in (c.get('distinctBy') or '') for c in reg_doc['causes'])
@@ -135,8 +135,13 @@ def test_real_repo_registry_passes_check_and_summary():
     s13 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-013')
     assert 'B119-N7N8-POSTMAIN-STATE-R1-261018' in s13.get('outcomes', {})
     s27 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-027')
-    assert s27['status'] == 'planned' and s27['class'] == 'F' and s27['confirmed'] is True
-    assert s27['plannedIn'] == 'B117-TD144B-AUD-PIPELINE-R3-261201'
+    assert s27['status'] == 'fixed' and s27['class'] == 'F' and s27['confirmed'] is True
+    assert s27['fixedIn'] == 'B117-TD135-R2-CAPTURE-GATE4-R1-261202'
+    assert s27['fixedCommit'] == '670a6c8fbdd91ac55d02a5f48145b4f3a52cf209'
+    assert 'plannedIn' not in s27
+    assert s27['reverseVerification']['fixTask'] == 'B117-TD135-R2-CAPTURE-GATE4-R1-261202'
+    assert s27['reverseVerification']['injectable'] is False
+    assert s27['reverseVerification']['status'] == 'not_injectable'
     assert s27.get('todoIds') == ['TD-135']
     assert s27.get('watch') == ['precommit:PRECOMMIT_NONZERO']
     assert s27.get('distinctFrom') == ['S1C-001', 'S1C-002', 'S1C-006', 'S1C-007', 'S1C-008', 'S1C-019', 'S1C-021']

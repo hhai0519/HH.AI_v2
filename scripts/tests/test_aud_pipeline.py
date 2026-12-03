@@ -7,6 +7,7 @@ Fast unit tests are placed at the top; slower git/CLI/subprocess integration tes
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import subprocess
@@ -38,7 +39,668 @@ def _init_mini_repo(repo: Path, files: dict[str, bytes]) -> str:
     return subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
 
 
+def _short_ascii_temp_dir(tmp_path: Path, max_parent_len: int = 35):
+    """Create a short pure-ASCII temporary directory outside REPO_ROOT, independent of caller TEMP/TMP."""
+    repo_cf = os.path.realpath(str(REPO_ROOT), strict=False).casefold()
+    cands: list[str] = []
+    if os.name == "nt":
+        for anc in tmp_path.parents:
+            if anc != anc.parent:
+                s = str(anc)
+                if s.isascii() and len(s) <= max_parent_len:
+                    cands.append(s)
+        for p_env in (os.environ.get("PUBLIC"), os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Temp"), str(Path.home())):
+            if p_env and p_env.isascii() and len(p_env) <= max_parent_len:
+                cands.append(p_env)
+        drive_root = Path(tmp_path.anchor or "C:\\")
+        if str(drive_root).isascii():
+            cands.append(str(drive_root))
+    else:
+        cands.extend(["/tmp", "/var/tmp"])
+    seen: set[str] = set()
+    for d in cands:
+        key = d.casefold()
+        if key in seen or not os.path.isdir(d):
+            continue
+        seen.add(key)
+        d_cf = os.path.realpath(d, strict=False).casefold()
+        if d_cf == repo_cf or d_cf.startswith(repo_cf + os.sep.casefold()):
+            continue
+        try:
+            return tempfile.TemporaryDirectory(prefix="ap_", dir=d)
+        except OSError:
+            continue
+    return tempfile.TemporaryDirectory(prefix="ap_")
+
+
+def _patch_ablate_pytest(mp: pytest.MonkeyPatch, pytest_handler: object) -> None:
+    """Isolate git clone/git commands and route child pytest calls to pytest_handler (no launcher aliasing)."""
+    mp.setattr(
+        ap,
+        "_clone_isolated",
+        lambda src, dst, td, *a: subprocess.run(
+            ["git", "--no-optional-locks", "clone", "-q", "-c", "core.autocrlf=false", "--no-local", str(src), str(dst)],
+            check=True,
+        ),
+    )
+    mp.setattr(ap, "_run_git_bounded", lambda cwd, args, timeout=120.0: subprocess.check_output(["git", "--no-optional-locks", "-C", str(cwd), *args]))
+    mp.setattr(ap.bounded_process, "run_bounded", pytest_handler)
+
+
 # --- Fast In-Memory / Local Unit Tests (placed first per TD-153 (1)) ---
+
+
+def test_fast_unit_ablate_spec_validation_and_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Validate Schema v1 boundaries, unsafe paths, env sanitization, B-1/B-3 verdict table, and B-4 raw FAILED check."""
+    def _write_spec(name: str, obj: object) -> Path:
+        p = tmp_path / name
+        p.write_text(json.dumps(obj), encoding="utf-8", newline="\n")
+        return p
+
+    # 1. File / JSON / schema_version / cases container checks
+    with pytest.raises(ap.PipelineError) as e_miss:
+        ap.validate_ablation_spec(tmp_path / "missing.json")
+    assert e_miss.value.exit_code == ap.EXIT_INVALID_ARGS and e_miss.value.reason_code == "ABLATE_INVALID_SPEC"
+
+    bad_json = tmp_path / "bad.json"
+    bad_json.write_bytes(b"{not-json")
+    with pytest.raises(ap.PipelineError) as e_json:
+        ap.validate_ablation_spec(bad_json)
+    assert e_json.value.reason_code == "ABLATE_INVALID_SPEC"
+
+    base_case = {"id": "C1", "file": "scripts/m.py", "old": "a", "new": "b", "test": "scripts/tests/test_m.py::test_x"}
+    for idx, bad_doc in enumerate([
+        [],
+        {"schema_version": True, "cases": [base_case]},
+        {"schema_version": 2, "cases": [base_case]},
+        {"schema_version": 1, "cases": []},
+        {"schema_version": 1, "cases": "bad"},
+        {"schema_version": 1, "cases": {f"k{i}": 1 for i in range(65)}},
+        {"schema_version": 1, "cases": ["not_dict"]},
+    ]):
+        with pytest.raises(ap.PipelineError) as e:
+            ap.validate_ablation_spec(_write_spec(f"top_{idx}.json", bad_doc))
+        assert e.value.exit_code == ap.EXIT_INVALID_ARGS and e.value.reason_code == "ABLATE_INVALID_SPEC"
+
+    # Exactly 64 passes; 65 fails ABLATE_TOO_MANY_CASES
+    c64 = [{**base_case, "id": f"C{i:02d}"} for i in range(64)]
+    assert len(ap.validate_ablation_spec(_write_spec("c64.json", {"schema_version": 1, "cases": c64}))) == 64
+    c65 = [{**base_case, "id": f"C{i:02d}"} for i in range(65)]
+    with pytest.raises(ap.PipelineError) as e_65:
+        ap.validate_ablation_spec(_write_spec("c65.json", {"schema_version": 1, "cases": c65}))
+    assert e_65.value.exit_code == ap.EXIT_INVALID_ARGS and e_65.value.reason_code == "ABLATE_TOO_MANY_CASES"
+
+    # 2. Per-case field rejections (id, duplicate id, unsafe file, old/new, test flags, env)
+    with pytest.raises(ap.PipelineError) as e_dup:
+        ap.validate_ablation_spec(_write_spec("dup.json", {"schema_version": 1, "cases": [base_case, base_case]}))
+    assert e_dup.value.reason_code == "ABLATE_DUPLICATE_ID"
+
+    for bad_c, code in [
+        ({**base_case, "id": "bad id"}, "ABLATE_INVALID_SPEC"),
+        ({**base_case, "id": 123}, "ABLATE_INVALID_SPEC"),
+        ({**base_case, "file": 9}, "ABLATE_UNSAFE_PATH"),
+        ({**base_case, "file": "../x.py"}, "ABLATE_UNSAFE_PATH"),
+        ({**base_case, "file": ".git/config"}, "ABLATE_UNSAFE_PATH"),
+        ({**base_case, "file": ".GIT/HEAD"}, "ABLATE_UNSAFE_PATH"),
+        ({**base_case, "file": "CON.py"}, "ABLATE_UNSAFE_PATH"),
+        ({**base_case, "old": ""}, "ABLATE_INVALID_SPEC"),
+        ({**base_case, "old": 1}, "ABLATE_INVALID_SPEC"),
+        ({**base_case, "new": 1}, "ABLATE_INVALID_SPEC"),
+        ({**base_case, "new": "a"}, "ABLATE_INVALID_SPEC"),
+        ({**base_case, "test": ""}, "ABLATE_INVALID_TEST_TARGET"),
+        ({**base_case, "test": []}, "ABLATE_INVALID_TEST_TARGET"),
+        ({**base_case, "test": [123]}, "ABLATE_INVALID_TEST_TARGET"),
+        ({**base_case, "test": {"scripts/tests/test_m.py": 1}}, "ABLATE_INVALID_TEST_TARGET"),
+        ({**base_case, "test": ["-k", "foo"]}, "ABLATE_INVALID_TEST_TARGET"),
+        ({**base_case, "test": ["  "]}, "ABLATE_INVALID_TEST_TARGET"),
+        ({**base_case, "env": None}, "ABLATE_INVALID_ENV"),
+        ({**base_case, "env": []}, "ABLATE_INVALID_ENV"),
+        ({**base_case, "env": {"": "1"}}, "ABLATE_INVALID_ENV"),
+        ({**base_case, "env": {"BAD\u00e9": "1"}}, "ABLATE_INVALID_ENV"),
+        ({**base_case, "env": {"A=B": "1"}}, "ABLATE_INVALID_ENV"),
+        ({**base_case, "env": {"A\x00B": "1"}}, "ABLATE_INVALID_ENV"),
+        ({**base_case, "env": {"TEMP": "C:/x"}}, "ABLATE_INVALID_ENV"),
+        ({**base_case, "env": {"tmp": "C:/x"}}, "ABLATE_INVALID_ENV"),
+        ({**base_case, "env": {"K": 123}}, "ABLATE_INVALID_ENV"),
+        ({**base_case, "env": {"K": True}}, "ABLATE_INVALID_ENV"),
+        ({**base_case, "env": {"K": "x\x00y"}}, "ABLATE_INVALID_ENV"),
+    ]:
+        with pytest.raises(ap.PipelineError) as e_case:
+            ap.validate_ablation_spec(_write_spec("one_bad.json", {"schema_version": 1, "cases": [bad_c]}))
+        assert e_case.value.exit_code == ap.EXIT_INVALID_ARGS and e_case.value.reason_code == code
+
+    # Valid normalization checks
+    norm = ap.validate_ablation_spec(_write_spec("ok.json", {
+        "schema_version": 1,
+        "cases": [{**base_case, "test": [" scripts/tests/test_m.py "], "env": {"Z": "1", "A": None}}],
+    }))
+    assert norm[0]["test"] == ["scripts/tests/test_m.py"] and list(norm[0]["env"].keys()) == ["A", "Z"]
+
+    # 3. _safe_regular_file_in_root (missing, directory, nested, symlink, reparse)
+    sub_dir = tmp_path / "pkg" / "sub"
+    sub_dir.mkdir(parents=True)
+    reg_file = sub_dir / "mod.py"
+    reg_file.write_text("x = 1\n", encoding="utf-8", newline="\n")
+    assert ap._safe_regular_file_in_root(tmp_path, "pkg/sub/mod.py") == reg_file
+    with pytest.raises(ap.PipelineError) as e_fnf:
+        ap._safe_regular_file_in_root(tmp_path, "pkg/sub/nope.py")
+    assert e_fnf.value.reason_code == "ABLATE_FILE_NOT_FOUND"
+    with pytest.raises(ap.PipelineError) as e_dir:
+        ap._safe_regular_file_in_root(tmp_path, "pkg/sub")
+    assert e_dir.value.reason_code == "ABLATE_UNSAFE_PATH"
+    orig_lstat = os.lstat
+
+    class _FakeStat:
+        def __init__(self, mode: int, attrs: int = 0) -> None:
+            self.st_mode = mode
+            self.st_file_attributes = attrs
+
+    monkeypatch.setattr(os, "lstat", lambda p: _FakeStat(0o120000))
+    with pytest.raises(ap.PipelineError) as e_sym:
+        ap._safe_regular_file_in_root(tmp_path, "pkg/sub/mod.py")
+    assert e_sym.value.reason_code == "ABLATE_UNSAFE_PATH" and "symlink/reparse forbidden" in str(e_sym.value)
+    monkeypatch.setattr(os, "lstat", lambda p: _FakeStat(0o100644, 0x400))
+    with pytest.raises(ap.PipelineError) as e_rep:
+        ap._safe_regular_file_in_root(tmp_path, "pkg/sub/mod.py")
+    assert e_rep.value.reason_code == "ABLATE_UNSAFE_PATH"
+    monkeypatch.setattr(os, "lstat", lambda p: _FakeStat(0o100644, 0x1))
+    assert ap._safe_regular_file_in_root(tmp_path, "pkg/sub/mod.py") == reg_file
+    monkeypatch.setattr(os, "lstat", lambda p: type("_NoAttr", (), {"st_mode": 0o100644})())
+    assert ap._safe_regular_file_in_root(tmp_path, "pkg/sub/mod.py") == reg_file
+    monkeypatch.setattr(os, "lstat", orig_lstat)
+
+    outside_dir = tmp_path / "outside_tgt"
+    outside_dir.mkdir()
+    (outside_dir / "secret.py").write_text("s = 1\n", encoding="utf-8", newline="\n")
+    root_dir = tmp_path / "root_box"
+    root_dir.mkdir()
+    link_dir = root_dir / "esc"
+    if os.name == "nt":
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link_dir), str(outside_dir)], check=True, capture_output=True)
+    else:
+        os.symlink(outside_dir, link_dir)
+    try:
+        with pytest.raises(ap.PipelineError) as e_real_link:
+            ap._safe_regular_file_in_root(root_dir, "esc/secret.py")
+        assert e_real_link.value.reason_code == "ABLATE_UNSAFE_PATH" and "symlink/reparse forbidden" in str(e_real_link.value)
+    finally:
+        try:
+            if os.name == "nt":
+                os.rmdir(link_dir)
+            elif link_dir.is_symlink():
+                link_dir.unlink()
+        except OSError:
+            pass
+
+    # 4. _build_ablate_env scrubbing + paired nt (case-insensitive) & posix (case-sensitive) None pop
+    with monkeypatch.context() as mp:
+        mp.setenv("FORCE_COLOR", "1")
+        mp.setenv("PY_COLORS", "1")
+        mp.setenv("MyCaseVar", "keep")
+        bt = tmp_path / "bt_env"
+        built_posix = ap._build_ablate_env(bt, {"X_NEW": "v1", "PY_COLORS": "1"})
+        assert "FORCE_COLOR" not in built_posix
+        assert built_posix["PY_COLORS"] == "1" and built_posix["X_NEW"] == "v1"
+        assert built_posix["TEMP"] == str(bt) and built_posix["TMP"] == str(bt) and built_posix["TMPDIR"] == str(bt)
+        assert built_posix["PYTHONUTF8"] == "1" and built_posix["PYTHONIOENCODING"] == "utf-8" and built_posix["PYTHONDONTWRITEBYTECODE"] == "1"
+        mp.setattr(os, "name", "nt")
+        built_nt = ap._build_ablate_env(bt, {"mycasevar": None})
+        assert all(k.upper() != "MYCASEVAR" for k in built_nt)
+        mp.setattr(os, "name", "posix")
+        mp.setattr(os, "environ", {"MyCaseVar": "keep"})
+        built_px_miss = ap._build_ablate_env(bt, {"mycasevar": None})
+        assert built_px_miss.get("MyCaseVar") == "keep"
+        built_px_hit = ap._build_ablate_env(bt, {"MyCaseVar": None})
+        assert "MyCaseVar" not in built_px_hit and built_px_hit.get("TEMP") == str(bt)
+
+    # 5. _ablate_output_has_target_failed (raw only, backslash normalization, parametrized, no ANSI strip)
+    assert ap._ablate_output_has_target_failed("FAILED pkg\\test_x.py::test_a - AssertionError", ["pkg/test_x.py::test_a"]) is True
+    assert ap._ablate_output_has_target_failed("FAILED pkg/test_x.py::test_a[p1] - fail", ["pkg/test_x.py::test_a"]) is True
+    assert ap._ablate_output_has_target_failed("FAILED pkg/test_x.py::test_a_extra - fail", ["pkg/test_x.py::test_a"]) is False
+    assert ap._ablate_output_has_target_failed("FAILED pkg/test_x.py::test_b - fail", ["pkg/test_x.py"]) is True
+    assert ap._ablate_output_has_target_failed("FAILED pkg/test_y.py::test_b - fail", ["pkg/test_x.py"]) is False
+    assert ap._ablate_output_has_target_failed("ERROR pkg/test_x.py::test_a", ["pkg/test_x.py::test_a"]) is False
+    assert ap._ablate_output_has_target_failed("\x1b[31mFAILED\x1b[0m pkg/test_x.py::test_a", ["pkg/test_x.py::test_a"]) is False
+    assert ap._ablate_output_has_target_failed("PASSED pkg/test_x.py::test_a", ["pkg/test_x.py::test_a"]) is False
+
+    # 6. _classify_ablate_case B-1 + B-3 closed-set truth table
+    ok_out = "FAILED pkg/test_x.py::test_a - assert False"
+    tgts = ["pkg/test_x.py::test_a"]
+    assert ap._classify_ablate_case(rc=0, timed_out=False, launch_error="e", output_text=ok_out, targets=tgts) == "INVALID"
+    assert ap._classify_ablate_case(rc=1, timed_out=True, launch_error="e", output_text=ok_out, targets=tgts) == "INVALID"
+    assert ap._classify_ablate_case(rc=1, timed_out=True, launch_error=None, output_text=ok_out, targets=tgts) == "TIMEOUT"
+    assert ap._classify_ablate_case(rc=0, timed_out=True, launch_error=None, output_text="", targets=tgts) == "TIMEOUT"
+    assert ap._classify_ablate_case(rc=0, timed_out=False, launch_error=None, output_text="1 passed", targets=tgts) == "SURVIVED"
+    assert ap._classify_ablate_case(rc=1, timed_out=False, launch_error=None, output_text=ok_out, targets=tgts) == "KILLED"
+    for bad_rc in (2, 3, 4, 5, 9, -9, None):
+        assert ap._classify_ablate_case(rc=bad_rc, timed_out=False, launch_error=None, output_text=ok_out, targets=tgts) == "INVALID"
+    assert ap._classify_ablate_case(rc=1, timed_out=False, launch_error=None, output_text="FAILED other.py::t", targets=tgts) == "INVALID"
+
+    # 7. Store stage cache forbids ablate + invalid timeout/patch/temp_dir/parser checks
+    cache_d = tmp_path / "cache"
+    cache_d.mkdir()
+    ap.store_stage_cache(cache_d, "ablate", "k" * 64, {"exit_code": 0, "overall_status": "PASS", "tested_tree_oid": "a" * 40})
+    assert list(cache_d.iterdir()) == []
+    with pytest.raises(SystemExit) as e_arg:
+        ap.build_parser().parse_args(["ablate"])
+    assert e_arg.value.code == 2
+    sp_ok = _write_spec("ok2.json", {"schema_version": 1, "cases": [base_case]})
+    with pytest.raises(ap.PipelineError) as e_ct:
+        ap.run_declarative_ablations(repo=tmp_path, base_oid="HEAD", spec_path=sp_ok, case_timeout=0)
+    assert e_ct.value.reason_code == "INVALID_TIMEOUT"
+    with pytest.raises(ap.PipelineError) as e_bt:
+        ap.run_declarative_ablations(repo=tmp_path, base_oid="HEAD", spec_path=sp_ok, baseline_timeout=0)
+    assert e_bt.value.reason_code == "INVALID_TIMEOUT"
+    repo = tmp_path / "r"
+    base = _init_mini_repo(repo, {"scripts/m.py": b"a = 1\n", "scripts/tests/test_m.py": b"def test_x():\n    assert True\n"})
+    with _short_ascii_temp_dir(tmp_path, max_parent_len=25) as short_td:
+        with pytest.raises(ap.PipelineError) as e_inroot:
+            ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=sp_ok, patch_path=tmp_path / "no.patch", temp_dir=repo)
+        assert e_inroot.value.reason_code == "DIR_INSIDE_FORBIDDEN_ROOT"
+        p47 = os.path.join(short_td, "a" * (47 - len(short_td) - 1))
+        p48 = os.path.join(short_td, "b" * (48 - len(short_td) - 1))
+        os.makedirs(p48, exist_ok=True)
+        with pytest.raises(ap.PipelineError) as e_p47:
+            ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=sp_ok, patch_path=tmp_path / "no.patch", temp_dir=p47)
+        assert e_p47.value.reason_code == "PATCH_NOT_FOUND"
+        with pytest.raises(ap.PipelineError) as e_p48:
+            ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=sp_ok, patch_path=tmp_path / "no.patch", temp_dir=p48)
+        assert e_p48.value.reason_code == "MAX_PATH_EXCEEDED"
+        with monkeypatch.context() as mp:
+            mp.setenv("TEMP", short_td)
+            mp.setattr(ap.tempfile, "gettempdir", lambda: p48)
+            with pytest.raises(ap.PipelineError) as e_envt:
+                ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=sp_ok, patch_path=tmp_path / "no.patch")
+            assert e_envt.value.reason_code == "PATCH_NOT_FOUND"
+            mp.setenv("TEMP", "")
+            mp.setattr(ap.tempfile, "gettempdir", lambda: short_td)
+            with pytest.raises(ap.PipelineError) as e_fb:
+                ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=sp_ok, patch_path=tmp_path / "no.patch")
+            assert e_fb.value.reason_code == "PATCH_NOT_FOUND"
+
+
+def test_fast_unit_ablate_baseline_failure_stops_fail_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neg 1 (kills A2): Baseline control failure under clean or per-case FORCE_COLOR env stops before any ablation."""
+    repo = tmp_path / "repo"
+    test_src = (
+        "import os\n"
+        "def test_ok():\n    assert True\n"
+        "def test_fail_on_color():\n    assert os.environ.get('FORCE_COLOR') != '1'\n"
+    ).encode("utf-8")
+    base = _init_mini_repo(repo, {"scripts/mod.py": b"def f():\n    return 1\n", "scripts/tests/test_mod.py": test_src})
+    spec_p = tmp_path / "spec_bf.json"
+    spec_p.write_text(json.dumps({
+        "schema_version": 1,
+        "cases": [{
+            "id": "C_BF",
+            "file": "scripts/mod.py",
+            "old": "return 1",
+            "new": "return 2",
+            "test": "scripts/tests/test_mod.py::test_fail_on_color",
+            "env": {"FORCE_COLOR": "1"},
+        }],
+    }), encoding="utf-8", newline="\n")
+
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rep = ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=spec_p, temp_dir=short_td, baseline_timeout=77.0)
+    assert rep["exit_code"] == ap.EXIT_CHECK_FAIL and rep["overall_status"] == "ABLATE_BASELINE_FAILED"
+    assert len(rep["checks"]) == 1 and rep["checks"][0]["name"] == "baseline_controls"
+    assert rep["checks"][0]["details"]["baseline_groups"][0]["rc"] == 1
+    assert rep["failures_count"] == 1 and len(rep) == 15
+
+    # Baseline timeout -> exit 3 ABLATE_BASELINE_TIMEOUT, zero ablation executions
+    seen_timeouts: list[float] = []
+    fifteen = b"\n".join(f"bline_{i}".encode("ascii") for i in range(15))
+    b_seq = iter([
+        ap.bounded_process.BoundedResult(None, True, None, b"timeout tail\n", b"", "TIMEOUT"),
+        ap.bounded_process.BoundedResult(1, False, None, fifteen, b"", "NONZERO"),
+        ap.bounded_process.BoundedResult(None, False, "enoent", b"launch_err\n", b"", "LAUNCH"),
+    ])
+
+    def _mock_rb(cmd: list[str], cwd: str, timeout: float, env: object = None, merge_stderr: bool = False) -> object:
+        assert cmd[1:3] == ["-m", "pytest"]
+        seen_timeouts.append(timeout)
+        return next(b_seq)
+
+    tick = [100.0]
+
+    def _tick() -> float:
+        tick[0] += 0.0113
+        return tick[0]
+
+    with monkeypatch.context() as mp:
+        _patch_ablate_pytest(mp, _mock_rb)
+        mp.setattr(ap.time, "monotonic", _tick)
+        with _short_ascii_temp_dir(tmp_path) as short_td:
+            rep_to = ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=spec_p, temp_dir=short_td, baseline_timeout=77.0)
+            rep_fail = ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=spec_p, temp_dir=short_td, baseline_timeout=77.0)
+            rep_le = ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=spec_p, temp_dir=short_td, baseline_timeout=77.0)
+    assert seen_timeouts == [77.0, 77.0, 77.0]
+    assert rep_to["exit_code"] == ap.EXIT_INTERNAL and rep_to["overall_status"] == "ABLATE_BASELINE_TIMEOUT"
+    assert len(rep_to["checks"]) == 1 and 0 < rep_to["elapsed_sec"] < 50.0
+    bg_to = rep_to["checks"][0]["details"]["baseline_groups"][0]
+    assert 0 < bg_to["elapsed_sec"] < 50.0 and round(bg_to["elapsed_sec"], 3) == bg_to["elapsed_sec"]
+    assert rep_fail["exit_code"] == ap.EXIT_CHECK_FAIL and rep_fail["overall_status"] == "ABLATE_BASELINE_FAILED"
+    assert 0 < rep_fail["elapsed_sec"] < 50.0
+    assert rep_fail["checks"][0]["details"]["baseline_groups"][0]["output_tail"] == [f"bline_{i}" for i in range(5, 15)]
+    assert rep_le["exit_code"] == ap.EXIT_INTERNAL and rep_le["overall_status"] == "ABLATE_BASELINE_TIMEOUT"
+
+
+def test_fast_unit_ablate_timeout_is_not_killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Neg 3 (kills A3): Case timed_out=True records status=TIMEOUT (never KILLED), exit 3, and restores orig file."""
+    repo = tmp_path / "repo"
+    base = _init_mini_repo(repo, {"scripts/mod.py": b"def f():\n    return 1\n", "scripts/tests/test_mod.py": b"def test_ok():\n    assert True\n"})
+    spec_p = tmp_path / "spec_to.json"
+    spec_p.write_text(json.dumps({
+        "schema_version": 1,
+        "cases": [{"id": "C_TO", "file": "scripts/mod.py", "old": "return 1", "new": "return 2", "test": "scripts/tests/test_mod.py::test_ok"}],
+    }), encoding="utf-8", newline="\n")
+
+    calls: list[tuple[float, bool, bytes, bool]] = []
+
+    def _mock_rb(cmd: list[str], cwd: str, timeout: float, env: object = None, merge_stderr: bool = False) -> object:
+        assert cmd[1:3] == ["-m", "pytest"]
+        cur_bytes = (Path(cwd) / "scripts/mod.py").read_bytes()
+        bt_exists = Path(env["TEMP"]).is_dir() if isinstance(env, dict) else False
+        calls.append((timeout, merge_stderr, cur_bytes, bt_exists))
+        if len(calls) == 1:
+            return ap.bounded_process.BoundedResult(0, False, None, b"1 passed\n", b"", "NOT_NEEDED")
+        return ap.bounded_process.BoundedResult(1, True, None, b"FAILED scripts/tests/test_mod.py::test_ok\n", b"", "TIMEOUT")
+
+    with monkeypatch.context() as mp:
+        _patch_ablate_pytest(mp, _mock_rb)
+        with _short_ascii_temp_dir(tmp_path) as short_td:
+            rep = ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=spec_p, temp_dir=short_td, baseline_timeout=88.0, case_timeout=55.0)
+    assert calls[0][0] == 88.0 and calls[1][0] == 55.0
+    assert calls[0][1] is True and calls[1][1] is True
+    assert calls[0][3] is True and calls[1][3] is True
+    assert b"return 2" in calls[1][2]
+    assert rep["exit_code"] == ap.EXIT_INTERNAL and rep["overall_status"] == "ABLATE_CASE_TIMEOUT"
+    assert rep["checks"][1]["status"] == "ERROR" and rep["checks"][1]["reason_code"] == "ABLATE_CASE_TIMEOUT"
+    det = rep["checks"][1]["details"]
+    assert det["summary"] == {"KILLED": 0, "SURVIVED": 0, "TIMEOUT": 1, "INVALID": 0, "total": 1}
+    assert det["cases"][0]["status"] == "TIMEOUT"
+    assert (repo / "scripts/mod.py").read_bytes() == b"def f():\n    return 1\n"
+
+
+def test_fast_unit_ablate_per_case_env_override_and_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Positive multi-group env (kills A4), SURVIVED, anchor errors, SyntaxError-free txt, finally restore on error, and CLI."""
+    repo = tmp_path / "repo"
+    mod_py = b"def f(x):\n    return x + 1\n"
+    test_py = (
+        "import os\n"
+        "from scripts.mod import f\n"
+        "def test_clean():\n    assert f(1) == 2\n"
+        "def test_env_flag():\n"
+        "    assert os.environ.get('FORCE_COLOR') == '1'\n"
+        "    assert 'CUSTOM_FLAG' not in os.environ\n"
+        "    assert f(2) == 3\n"
+    ).encode("utf-8")
+    base = _init_mini_repo(repo, {"scripts/__init__.py": b"", "scripts/mod.py": mod_py, "scripts/tests/test_mod.py": test_py, "scripts/note.txt": b"alpha\n"})
+    monkeypatch.setenv("CUSTOM_FLAG", "parent_value")
+
+    spec_pos = tmp_path / "spec_pos.json"
+    spec_pos.write_text(json.dumps({
+        "schema_version": 1,
+        "cases": [
+            {"id": "A_CLEAN", "file": "scripts/mod.py", "old": "return x + 1", "new": "return x + 2", "test": "scripts/tests/test_mod.py::test_clean"},
+            {"id": "A_CLEAN_DUP", "file": "scripts/mod.py", "old": "return x + 1", "new": "return x + 3", "test": "scripts/tests/test_mod.py::test_clean"},
+            {"id": "A_ENV", "file": "scripts/mod.py", "old": "return x + 1", "new": "return x + 4", "test": "scripts/tests/test_mod.py::test_env_flag", "env": {"FORCE_COLOR": "1", "CUSTOM_FLAG": None}},
+        ],
+    }), encoding="utf-8", newline="\n")
+
+    out_j = tmp_path / "ab_cli.json"
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rc = ap.main(["ablate", "--repo", str(repo), "--base", base, "--spec", str(spec_pos), "--temp-dir", short_td, "--case-timeout", "90", "--baseline-timeout", "90", "--json-out", str(out_j)])
+    assert rc == ap.EXIT_PASS
+    rep = json.loads(out_j.read_text(encoding="utf-8"))
+    assert len(rep) == 15 and rep["overall_status"] == "PASS" and rep["base_oid"] == base
+    b_groups = rep["checks"][0]["details"]["baseline_groups"]
+    assert len(b_groups) == 2 and b_groups[0]["targets"] == ["scripts/tests/test_mod.py::test_clean"]
+    assert all(g["rc"] == 0 and g["elapsed_sec"] >= 0 for g in b_groups)
+    assert rep["checks"][1]["status"] == "PASS" and rep["checks"][1]["reason_code"] == "OK"
+    c_det = rep["checks"][1]["details"]
+    assert c_det["summary"] == {"KILLED": 3, "SURVIVED": 0, "TIMEOUT": 0, "INVALID": 0, "total": 3}
+    assert all(c["status"] == "KILLED" and c["rc"] == 1 and c["elapsed_sec"] >= 0 for c in c_det["cases"])
+
+    # Neg 2 SURVIVED (including non-.py target skipping ast.parse) + non-empty --patch application
+    (repo / "scripts/mod.py").write_bytes(b"def f(x):\n    return x + 1  # patched\n")
+    patch_p = tmp_path / "cand.patch"
+    patch_p.write_bytes(subprocess.check_output(["git", "-C", str(repo), "diff", "-U3"]))
+    subprocess.run(["git", "-C", str(repo), "checkout", "--", "scripts/mod.py"], check=True)
+    spec_surv = tmp_path / "spec_surv.json"
+    spec_surv.write_text(json.dumps({
+        "schema_version": 1,
+        "cases": [
+            {"id": "S_PY", "file": "scripts/mod.py", "old": "# patched", "new": "# harmless", "test": "scripts/tests/test_mod.py::test_clean"},
+            {"id": "S_TXT", "file": "scripts/note.txt", "old": "alpha", "new": "<<<syntax ignored in txt", "test": "scripts/tests/test_mod.py::test_clean"},
+        ],
+    }), encoding="utf-8", newline="\n")
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rep_s = ap.run_declarative_ablations(repo=repo, base_oid=base, patch_path=patch_p, spec_path=spec_surv, temp_dir=short_td)
+    assert rep_s["exit_code"] == ap.EXIT_CHECK_FAIL and rep_s["overall_status"] == "ABLATE_SURVIVED"
+    assert rep_s["checks"][1]["status"] == "FAIL" and rep_s["checks"][1]["reason_code"] == "ABLATE_SURVIVED"
+    assert rep_s["checks"][1]["details"]["summary"] == {"KILLED": 0, "SURVIVED": 2, "TIMEOUT": 0, "INVALID": 0, "total": 2}
+
+    # Neg 4 anchor not found / ambiguous + Neg 9 finally restore verification failure
+    for bad_old, code in [("NO_SUCH_ANCHOR", "ABLATE_ANCHOR_NOT_FOUND"), ("x", "ABLATE_ANCHOR_AMBIGUOUS")]:
+        sp_a = tmp_path / f"{code}.json"
+        sp_a.write_text(json.dumps({"schema_version": 1, "cases": [{"id": "CA", "file": "scripts/mod.py", "old": bad_old, "new": "z", "test": "scripts/tests/test_mod.py::test_clean"}]}), encoding="utf-8", newline="\n")
+        with _short_ascii_temp_dir(tmp_path) as short_td:
+            with pytest.raises(ap.PipelineError) as e_anc:
+                ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=sp_a, temp_dir=short_td)
+            assert e_anc.value.exit_code == ap.EXIT_INVALID_ARGS and e_anc.value.reason_code == code
+
+    # Exception in run_bounded still restores orig_bytes, and restore SHA mismatch fails closed
+    seen_cwds: list[Path] = []
+    call_n = {"n": 0}
+
+    def _boom_on_case(cmd: list[str], cwd: str, timeout: float, env: object = None, merge_stderr: bool = False) -> object:
+        assert cmd[1:3] == ["-m", "pytest"]
+        call_n["n"] += 1
+        seen_cwds.append(Path(cwd))
+        if call_n["n"] >= 2:
+            raise RuntimeError("boom_mid_case")
+        return ap.bounded_process.BoundedResult(0, False, None, b"1 passed\n", b"", "N")
+
+    sp_one = tmp_path / "one.json"
+    sp_one.write_text(json.dumps({"schema_version": 1, "cases": [{"id": "C1", "file": "scripts/mod.py", "old": "return x + 1", "new": "return x + 9", "test": "scripts/tests/test_mod.py::test_clean"}]}), encoding="utf-8", newline="\n")
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        td_persist = Path(short_td) / "p"
+        td_persist.mkdir()
+        with monkeypatch.context() as mp:
+            _patch_ablate_pytest(mp, _boom_on_case)
+            mp.setattr(ap.tempfile, "TemporaryDirectory", lambda prefix="", dir=None: contextlib.nullcontext(str(td_persist)))
+            with pytest.raises(RuntimeError, match="boom_mid_case"):
+                ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=sp_one, temp_dir=short_td)
+        assert (seen_cwds[-1] / "scripts/mod.py").read_bytes() == mod_py
+
+    # Non-UTF8 target file & ABLATE_RESTORE_FAILED & multi-case verdict precedence
+    real_sha = ap._sha256_bytes
+    mod_hits = {"n": 0}
+
+    def _bad_restore_sha(b: bytes) -> str:
+        if b == mod_py:
+            mod_hits["n"] += 1
+            return "orig_h" if mod_hits["n"] == 1 else "corrupt_h"
+        return real_sha(b)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ap, "_sha256_bytes", _bad_restore_sha)
+        with _short_ascii_temp_dir(tmp_path) as short_td:
+            with pytest.raises(ap.PipelineError) as e_rst:
+                ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=sp_one, temp_dir=short_td)
+            assert e_rst.value.exit_code == ap.EXIT_INTERNAL and e_rst.value.reason_code == "ABLATE_RESTORE_FAILED"
+
+    (repo / "scripts/bin.py").write_bytes(b"\xff\xfe")
+    subprocess.run(["git", "-C", str(repo), "add", "scripts/bin.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "bin"], check=True)
+    base2 = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    sp_u = tmp_path / "u.json"
+    sp_u.write_text(json.dumps({"schema_version": 1, "cases": [{"id": "CU", "file": "scripts/bin.py", "old": "x", "new": "y", "test": "scripts/tests/test_mod.py::test_clean"}]}), encoding="utf-8", newline="\n")
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        with pytest.raises(ap.PipelineError) as e_utf:
+            ap.run_declarative_ablations(repo=repo, base_oid=base2, spec_path=sp_u, temp_dir=short_td)
+        assert e_utf.value.reason_code == "ABLATE_INVALID_SPEC"
+
+    # Precedence: TIMEOUT > INVALID > SURVIVED across multi-case mock
+    sp_prec = tmp_path / "prec.json"
+    sp_prec.write_text(json.dumps({
+        "schema_version": 1,
+        "cases": [
+            {"id": "P_SURV", "file": "scripts/mod.py", "old": "return x + 1", "new": "return x + 2", "test": "scripts/tests/test_mod.py::test_clean"},
+            {"id": "P_INV", "file": "scripts/mod.py", "old": "return x + 1", "new": "return x + 3", "test": "scripts/tests/test_mod.py::test_clean"},
+            {"id": "P_TO", "file": "scripts/mod.py", "old": "return x + 1", "new": "return x + 4", "test": "scripts/tests/test_mod.py::test_clean"},
+        ],
+    }), encoding="utf-8", newline="\n")
+    seq = iter([
+        ap.bounded_process.BoundedResult(0, False, None, b"1 passed", b"", "N"),
+        ap.bounded_process.BoundedResult(0, False, None, b"1 passed", b"", "N"),
+        ap.bounded_process.BoundedResult(9, False, None, b"", b"", "N"),
+        ap.bounded_process.BoundedResult(1, True, None, b"", b"", "T"),
+    ])
+    with monkeypatch.context() as mp:
+        _patch_ablate_pytest(mp, lambda cmd, cwd, to, env=None, merge_stderr=False: next(seq))
+        with _short_ascii_temp_dir(tmp_path) as short_td:
+            rep_p = ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=sp_prec, temp_dir=short_td)
+    assert rep_p["exit_code"] == ap.EXIT_INTERNAL and rep_p["overall_status"] == "ABLATE_CASE_TIMEOUT"
+
+    # Non-HEAD base checkout, whitespace empty patch skip, non-ASCII env_signature, 15-line output_tail, rounded monotonic durations
+    (repo / "scripts/mod.py").write_bytes(b"def f(x):\n    return x + 999\n")
+    subprocess.run(["git", "-C", str(repo), "add", "scripts/mod.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-qm", "drift_head"], check=True)
+    ws_patch = tmp_path / "ws.patch"
+    ws_patch.write_bytes(b"  \n\t\n")
+    sp_nonascii = tmp_path / "nonascii.json"
+    sp_nonascii.write_text(json.dumps({
+        "schema_version": 1,
+        "cases": [{
+            "id": "C_NA",
+            "file": "scripts/mod.py",
+            "old": "return x + 1",
+            "new": "return x + 5",
+            "test": "scripts/tests/test_mod.py::test_clean",
+            "env": {"NOTE": "\u6e2c\u8a66"},
+        }],
+    }, ensure_ascii=False), encoding="utf-8", newline="\n")
+    twenty_lines = b"\n".join([f"cline_{i}".encode("ascii") for i in range(20)] + [b"FAILED scripts/tests/test_mod.py::test_clean - fail"])
+    m_seq = iter([
+        ap.bounded_process.BoundedResult(0, False, None, b"1 passed\n", b"", "N"),
+        ap.bounded_process.BoundedResult(1, False, None, twenty_lines, b"", "F"),
+    ])
+    tick2 = [100.0]
+
+    def _tick2() -> float:
+        tick2[0] += 0.0113
+        return tick2[0]
+
+    with monkeypatch.context() as mp:
+        _patch_ablate_pytest(mp, lambda cmd, cwd, to, env=None, merge_stderr=False: next(m_seq))
+        mp.setattr(ap.time, "monotonic", _tick2)
+        with _short_ascii_temp_dir(tmp_path) as short_td:
+            rep_m = ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=sp_nonascii, patch_path=ws_patch, temp_dir=short_td)
+    assert rep_m["exit_code"] == ap.EXIT_PASS and rep_m["overall_status"] == "PASS"
+    bg_m = rep_m["checks"][0]["details"]["baseline_groups"][0]
+    assert bg_m["env_signature"] == hashlib.sha256('{"NOTE": "\u6e2c\u8a66"}'.encode("utf-8")).hexdigest()
+    c_m = rep_m["checks"][1]["details"]["cases"][0]
+    assert c_m["output_tail"] == [f"cline_{i}" for i in range(6, 20)] + ["FAILED scripts/tests/test_mod.py::test_clean - fail"]
+    for el_val in (rep_m["checks"][0]["elapsed_sec"], c_m["elapsed_sec"], rep_m["checks"][1]["elapsed_sec"], rep_m["elapsed_sec"]):
+        assert 0 < el_val < 50.0 and round(el_val, 3) == el_val
+
+
+def test_fast_unit_ablate_syntax_error_rejected(tmp_path: Path) -> None:
+    """Neg 5 (kills A8): .py ablation causing SyntaxError fails fail-closed with exit 2 ABLATE_SYNTAX_ERROR."""
+    repo = tmp_path / "repo"
+    base = _init_mini_repo(repo, {"scripts/mod.py": b"def f():\n    return 1\n", "scripts/tests/test_mod.py": b"def test_ok():\n    assert True\n"})
+    spec_p = tmp_path / "spec_syn.json"
+    spec_p.write_text(json.dumps({
+        "schema_version": 1,
+        "cases": [{"id": "C_SYN", "file": "scripts/mod.py", "old": "return 1", "new": "def broken(:", "test": "scripts/tests/test_mod.py::test_ok"}],
+    }), encoding="utf-8", newline="\n")
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        with pytest.raises(ap.PipelineError) as e_syn:
+            ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=spec_p, temp_dir=short_td)
+        assert e_syn.value.exit_code == ap.EXIT_INVALID_ARGS and e_syn.value.reason_code == "ABLATE_SYNTAX_ERROR"
+
+
+def test_fast_unit_ablate_b1_b3_closed_set_invalid_kills(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B-1 & B-3 (kills A9 & A10): Module NameError (rc=2), os._exit(9) (rc=9), non-target rc=1, SIGKILL (-9), launch_error -> INVALID (exit 1)."""
+    repo = tmp_path / "repo"
+    test_src = (
+        "from scripts.mod import f\n"
+        "def test_a():\n    assert f() == 1\n"
+        "def test_b():\n    assert True\n"
+    ).encode("utf-8")
+    base = _init_mini_repo(repo, {"scripts/__init__.py": b"", "scripts/mod.py": b"def f():\n    return 1\n", "scripts/tests/test_m.py": test_src})
+    spec_p = tmp_path / "spec_inv.json"
+    spec_p.write_text(json.dumps({
+        "schema_version": 1,
+        "cases": [
+            {"id": "B1_NAMEERR", "file": "scripts/mod.py", "old": "def f():", "new": "x = missing_name\ndef f():", "test": "scripts/tests/test_m.py"},
+            {"id": "B3_EXIT9", "file": "scripts/mod.py", "old": "return 1", "new": "import os; os._exit(9)", "test": "scripts/tests/test_m.py::test_a"},
+        ],
+    }), encoding="utf-8", newline="\n")
+
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rep = ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=spec_p, temp_dir=short_td)
+    assert rep["exit_code"] == ap.EXIT_CHECK_FAIL and rep["overall_status"] == "ABLATE_INVALID_KILL"
+    det = rep["checks"][1]["details"]
+    assert det["summary"] == {"KILLED": 0, "SURVIVED": 0, "TIMEOUT": 0, "INVALID": 2, "total": 2}
+    assert det["cases"][0]["rc"] == 2 and det["cases"][0]["status"] == "INVALID"
+    assert det["cases"][1]["rc"] == 9 and det["cases"][1]["status"] == "INVALID"
+
+    # Also test SIGKILL (-9), rc==1 without target FAILED, and launch_error -> INVALID
+    spec_neg = tmp_path / "spec_neg9.json"
+    spec_neg.write_text(json.dumps({
+        "schema_version": 1,
+        "cases": [
+            {"id": "N_SIG", "file": "scripts/mod.py", "old": "return 1", "new": "return 2", "test": "scripts/tests/test_m.py::test_a"},
+            {"id": "N_LAUNCH", "file": "scripts/mod.py", "old": "return 1", "new": "return 3", "test": "scripts/tests/test_m.py::test_a"},
+            {"id": "N_WRONG_RC1", "file": "scripts/mod.py", "old": "return 1", "new": "return 4", "test": "scripts/tests/test_m.py::test_a"},
+        ],
+    }), encoding="utf-8", newline="\n")
+    seq = iter([
+        ap.bounded_process.BoundedResult(0, False, None, b"1 passed", b"", "N"),
+        ap.bounded_process.BoundedResult(-9, False, None, b"", b"", "N"),
+        ap.bounded_process.BoundedResult(1, False, "enoent", b"FAILED scripts/tests/test_m.py::test_a", b"", "N"),
+        ap.bounded_process.BoundedResult(1, False, None, b"FAILED scripts/tests/test_m.py::test_other", b"", "N"),
+    ])
+    with monkeypatch.context() as mp:
+        _patch_ablate_pytest(mp, lambda cmd, cwd, to, env=None, merge_stderr=False: next(seq))
+        with _short_ascii_temp_dir(tmp_path) as short_td:
+            rep_n = ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=spec_neg, temp_dir=short_td)
+    assert rep_n["exit_code"] == ap.EXIT_CHECK_FAIL and rep_n["overall_status"] == "ABLATE_INVALID_KILL"
+    assert rep_n["checks"][1]["details"]["summary"] == {"KILLED": 0, "SURVIVED": 0, "TIMEOUT": 0, "INVALID": 3, "total": 3}
+
+
+def test_fast_unit_ablate_b4_color_no_force_color_killed(tmp_path: Path) -> None:
+    """B-4 (kills A11): Real pytest with env FORCE_COLOR=1 & PY_COLORS=1 kills via trailing --color=no."""
+    repo = tmp_path / "repo"
+    base = _init_mini_repo(
+        repo,
+        {
+            "scripts/__init__.py": b"",
+            "scripts/mod.py": b"def val():\n    return 1\n",
+            "scripts/tests/test_c.py": b"from scripts.mod import val\ndef test_val():\n    assert val() == 1\n",
+        },
+    )
+    spec_p = tmp_path / "spec_color.json"
+    spec_p.write_text(json.dumps({
+        "schema_version": 1,
+        "cases": [{
+            "id": "B4_COLOR",
+            "file": "scripts/mod.py",
+            "old": "return 1",
+            "new": "return 2",
+            "test": "scripts/tests/test_c.py::test_val",
+            "env": {"FORCE_COLOR": "1", "PY_COLORS": "1"},
+        }],
+    }), encoding="utf-8", newline="\n")
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rep = ap.run_declarative_ablations(repo=repo, base_oid=base, spec_path=spec_p, temp_dir=short_td)
+    assert rep["exit_code"] == ap.EXIT_PASS and rep["overall_status"] == "PASS"
+    c = rep["checks"][1]["details"]["cases"][0]
+    assert c["status"] == "KILLED" and c["rc"] == 1
 
 
 def test_fast_unit_test_order_split_underscore_and_junit_negative(tmp_path: Path) -> None:
@@ -1358,7 +2020,7 @@ def test_integration_preflight_lint_static_ast_guard_violation(tmp_path: Path) -
     subprocess.run(["git", "-C", str(repo), "checkout", "--", "scripts/tests/test_bad.py"], check=True)
 
     out_j = tmp_path / "plint.json"
-    with tempfile.TemporaryDirectory(prefix="ap_") as short_td:
+    with _short_ascii_temp_dir(tmp_path) as short_td:
         rc = ap.main(["preflight-lint", "--repo", str(repo), "--base", base, "--patch", str(patch_p), "--temp-dir", short_td, "--max-rel-len", "40", "--json-out", str(out_j)])
     assert rc == ap.EXIT_CHECK_FAIL
     rep = json.loads(out_j.read_text(encoding="utf-8"))
@@ -1373,7 +2035,7 @@ def test_integration_env_matrix_bm2_and_template_init_cli(tmp_path: Path) -> Non
     base = _init_mini_repo(repo, {"scripts/tests/test_s.py": b"def test_one():\n    assert 1 == 1\n"})
 
     if os.name == "nt":
-        with tempfile.TemporaryDirectory(prefix="ap_") as short_td:
+        with _short_ascii_temp_dir(tmp_path) as short_td:
             # Default min-env on Windows -> exit 1 CHECK_FAIL (B-M2)
             j1 = tmp_path / "m1.json"
             rc1 = ap.main(["env-matrix", "--repo", str(repo), "--base", base, "--mode", "min-env", "--tests", "scripts/tests/test_s.py", "--temp-dir", short_td, "--json-out", str(j1)])
@@ -1438,7 +2100,7 @@ def test_integration_preflight_lint_untracked_dir_no_patch_nb2(tmp_path: Path) -
     (new_dir / "a.py").write_bytes(b"\xef\xbb\xbfx = 1\r\n")
 
     out_j = tmp_path / "plint_untracked.json"
-    with tempfile.TemporaryDirectory(prefix="ap_") as short_td:
+    with _short_ascii_temp_dir(tmp_path) as short_td:
         rc = ap.main(["preflight-lint", "--repo", str(repo), "--base", base, "--temp-dir", short_td, "--max-rel-len", "40", "--json-out", str(out_j)])
     assert rc == ap.EXIT_CHECK_FAIL
     rep = json.loads(out_j.read_text(encoding="utf-8"))
@@ -1446,3 +2108,26 @@ def test_integration_preflight_lint_untracked_dir_no_patch_nb2(tmp_path: Path) -
     assert hyg["status"] == "FAIL"
     issues = hyg["details"]["issues"]
     assert "newpkg/a.py:utf8_bom" in issues and "newpkg/a.py:crlf_or_cr" in issues
+
+
+def test_integration_preflight_lint_survives_150_char_temp_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ensure TEMP/TMP-sensitive preflight-lint tests pass even when caller TEMP/TMP is >= 150 chars."""
+    with _short_ascii_temp_dir(tmp_path) as short_root:
+        sr = Path(short_root)
+        pad_needed = max(10, 150 - len(str(sr)) - 1)
+        seg1 = min(60, pad_needed)
+        rem = max(1, pad_needed - seg1 - 1)
+        long_tmp = sr / ("a" * seg1) / ("b" * rem)
+        long_tmp.mkdir(parents=True, exist_ok=True)
+        assert len(str(long_tmp)) >= 150
+        for k in ("TEMP", "TMP", "TMPDIR"):
+            monkeypatch.setenv(k, str(long_tmp))
+        monkeypatch.setattr(tempfile, "tempdir", None)
+        assert len(tempfile.gettempdir()) >= 150
+
+        c1 = sr / "c1"
+        c2 = sr / "c2"
+        c1.mkdir()
+        c2.mkdir()
+        test_integration_preflight_lint_static_ast_guard_violation(c1)
+        test_integration_preflight_lint_untracked_dir_no_patch_nb2(c2)

@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updated": "2026-12-01",
+  "updated": "2026-12-03",
   "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 27 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
@@ -830,19 +830,15 @@
       "by": "第二意見 2026-11-22 15:5x 登記（USER 提供 Executor 回覆，第二意見唯讀證據夾），待審查官確認；審查官 AUD-CLAUDE-261121 於 2026-11-22 16:41 回覆確認為真實 S1（獨立重現：第二意見 Windows 形式測試於 R2 位元組 2 failed／1 passed，套用修正後相關 459 passed），第二意見 16:5x 改 confirmed=true；2026-11-23 10:3x 第二意見依審查官 AUD-GEMINI-261123 之 POST-MAIN VERIFIED 改 fixed 並附 fixedCommit",
       "confirmed": true,
       "verified": {
-        "by": "審查官 AUD-GEMINI-261123（新任，依過渡期權威）",
-        "date": "2026-11-23",
-        "basis": "審查官 02:36 回覆：Macro PASS（ACCEPT ALL）／POST-MAIN VERIFIED；main 3ee29c8a 唯一 parent 9cb34eb3，20/20 作者檔一致；candidate Run 45045604198 與 post-main Run 45047983057 之 verify、gateway-windows 原始日誌親讀通過；Base 與候選雙版 reply_check PASS。第二意見另以 GitHub 讀取兩 run 皆 success、20 個作者檔逐檔相同"
+        "by": "審查官 AUD-GEMINI-261123（新任，依過渡期權威）；2026-12-03 審查官 AUD-GEMINI-261128 7 天複核",
+        "date": "2026-12-03",
+        "basis": "審查官 02:36 回覆：Macro PASS（ACCEPT ALL）／POST-MAIN VERIFIED；main 3ee29c8a 唯一 parent 9cb34eb3，20/20 作者檔一致；candidate Run 45045604198 與 post-main Run 45047983057 之 verify、gateway-windows 原始日誌親讀通過；Base 與候選雙版 reply_check PASS。第二意見另以 GitHub 讀取兩 run 皆 success、20 個作者檔逐檔相同；2026-12-03 複核：依 repo（3ee29c8a..813c0774）核對無再發同症 S1，關聯待辦 TD-121、TD-125、TD-127 已結案，餘 TD-122、TD-126 轉由 TODO-LEDGER 追蹤（2026-12-03 依 M-261203-1355-SO-1 移除 followUp 正式結束 7 天複核）"
       },
       "distinctFrom": [
         "S1C-011"
       ],
       "distinctBy": "第二意見 2026-11-22：同為「Windows 專屬差異、Linux 模擬看不到」一類，但 S1C-011 為預演來源快照比對誤報（工具），本次為測試在 Windows 路徑分隔下之預期錯誤（新測試與解析規則）；機制不同",
       "class": "C",
-      "followUp": {
-        "plannedIn": "已修正；同類（輸出形式隨環境改變）待辦 TD-121、TD-122 與 TD-125（Windows %TEMP% 並行，α-2）",
-        "note": "2026-11-22 19:3x 第二意見：R3（B117-ALPHA1-GATE-DIAG-R3-261122）之 native_preview 已 PASS（Windows 路徑修正生效，FACT：Executor 回覆 postcommit 前全部 STEP_PASS），但 R3 於候選 CI 另生 S1C-025，未進 main；狀態維持 planned，待 α-1 重發批 POST-MAIN VERIFIED 後改 fixed；2026-11-23 01:2x 第二意見：B117-ALPHA1-GATE-DIAG-R5-261122 已同 SHA 晉級，main＝3ee29c8a6abd041eaa3a76d1ee9e45d56aee49ae（唯一 parent 9cb34eb3；20 個作者檔與 D-SO 第五輪複核之位元組逐檔相同），candidate Run 45045604198 與 post-main Run 45047983057（run_number 564、push、attempt 1）皆 success（Executor 晉級回覆原文；第二意見以 GitHub 讀取 post-main run 確認）；待審查官宣告 POST-MAIN VERIFIED 後改 fixed 並附 fixedCommit；2026-11-23 審查官 AUD-GEMINI-261123 宣告 POST-MAIN VERIFIED，改 fixed"
-      },
       "fixedIn": "B117-ALPHA1-GATE-DIAG-R5-261122",
       "fixedCommit": "3ee29c8a6abd041eaa3a76d1ee9e45d56aee49ae",
       "fixedBy": {
@@ -871,9 +867,9 @@
       "by": "第二意見 2026-11-22 19:3x 登記（USER 提供 Executor 回覆；CI 日誌由第二意見唯讀 GitHub 取得），待審查官確認；審查官 AUD-CLAUDE-261121 於 2026-11-22 19:53 在 f186d1e8 獨立重現成立（CI 未設通過、CI=true 失敗、斷言與 GitHub 日誌相同），裁決 confirmed=true、plannedIn R4，並另探測到 PY_COLORS／FORCE_COLOR 使清單 0 列（第二意見 19:5x 以同一端到端測試複驗成立，加 --color=no 即通過）；2026-11-22 23:5x 第二意見依審查官 R5 請求把 plannedIn 由 R4 改為 R5（R4 作廢）；2026-11-23 10:3x 第二意見依審查官 AUD-GEMINI-261123 之 POST-MAIN VERIFIED 改 fixed 並附 fixedCommit",
       "confirmed": true,
       "verified": {
-        "by": "審查官 AUD-GEMINI-261123（新任，依過渡期權威）",
-        "date": "2026-11-23",
-        "basis": "審查官 02:36 回覆：Macro PASS（ACCEPT ALL）／POST-MAIN VERIFIED；main 3ee29c8a 唯一 parent 9cb34eb3，20/20 作者檔一致；candidate Run 45045604198 與 post-main Run 45047983057 之 verify、gateway-windows 原始日誌親讀通過；Base 與候選雙版 reply_check PASS。第二意見另以 GitHub 讀取兩 run 皆 success、20 個作者檔逐檔相同"
+        "by": "審查官 AUD-GEMINI-261123（新任，依過渡期權威）；2026-12-03 審查官 AUD-GEMINI-261128 7 天複核",
+        "date": "2026-12-03",
+        "basis": "審查官 02:36 回覆：Macro PASS（ACCEPT ALL）／POST-MAIN VERIFIED；main 3ee29c8a 唯一 parent 9cb34eb3，20/20 作者檔一致；candidate Run 45045604198 與 post-main Run 45047983057 之 verify、gateway-windows 原始日誌親讀通過；Base 與候選雙版 reply_check PASS。第二意見另以 GitHub 讀取兩 run 皆 success、20 個作者檔逐檔相同；2026-12-03 複核：依 repo（3ee29c8a..813c0774）核對無再發同症 S1，關聯待辦 TD-121、TD-123、TD-125、TD-127 已結案，餘 TD-122、TD-126 轉由 TODO-LEDGER 追蹤（2026-12-03 依 M-261203-1355-SO-1 移除 followUp 正式結束 7 天複核）"
       },
       "distinctFrom": [
         "S1C-009",
@@ -884,10 +880,6 @@
       ],
       "distinctBy": "第二意見 2026-11-22：S1C-009／S1C-020／S1C-022 同 watch（push:CANDIDATE_CI_NOT_PASS）但為 Windows runner 固定牆鐘或時間上限；S1C-010 為 CI 與本機 Python 版本差異（3.11 vs 3.14）；S1C-024 同為 α-1 解析輸出形式問題但為 Windows 路徑分隔（native_preview）；本次為 CI 環境變數（CI=true）改變 pytest 短摘要形式，機制不同（與 S1C-010 同屬「CI 與本機環境差異」大類）",
       "class": "D",
-      "followUp": {
-        "plannedIn": "已修正；同類（輸出形式隨環境改變）待辦 TD-121、TD-122 與 TD-125（Windows %TEMP% 並行，α-2）",
-        "note": "2026-11-23 01:2x 第二意見：B117-ALPHA1-GATE-DIAG-R5-261122 已同 SHA 晉級，main＝3ee29c8a6abd041eaa3a76d1ee9e45d56aee49ae（唯一 parent 9cb34eb3；20 個作者檔與 D-SO 第五輪複核之位元組逐檔相同），candidate Run 45045604198 與 post-main Run 45047983057（run_number 564、push、attempt 1）皆 success（Executor 晉級回覆原文；第二意見以 GitHub 讀取 post-main run 確認）；待審查官宣告 POST-MAIN VERIFIED 後改 fixed 並附 fixedCommit；2026-11-23 審查官 AUD-GEMINI-261123 宣告 POST-MAIN VERIFIED，改 fixed；2026-12-01（B117-STATE-TD123-B-M1M4-R1-261201）：依 USER D-TD123-261201=B 於 2026-12-01 約 16:20 完成方案 B 兩步驟（單次授權 D-TD123-261201-B），已改以保留標籤 refs/tags/evidence-s1/b117-alpha1-gate-diag-r3-261122 = f186d1e871fbf2e545fc3ab1f110b2e602db99f3 永久指向原提交，並刪除遠端分支 refs/heads/batch/b117-alpha1-gate-diag-r3-261122，經第二意見 M-261201-1623-SO-1 與審查官 git ls-remote 雙重核對結案 TD-123"
-      },
       "fixedIn": "B117-ALPHA1-GATE-DIAG-R5-261122",
       "fixedCommit": "3ee29c8a6abd041eaa3a76d1ee9e45d56aee49ae",
       "fixedBy": {
@@ -966,18 +958,19 @@
       "tasks": [
         "B117-TD144B-AUD-PIPELINE-R2-261130"
       ],
-      "status": "planned",
+      "status": "fixed",
       "class": "F",
-      "plannedIn": "B117-TD144B-AUD-PIPELINE-R3-261201",
+      "fixedIn": "B117-TD135-R2-CAPTURE-GATE4-R1-261202",
+      "fixedCommit": "670a6c8fbdd91ac55d02a5f48145b4f3a52cf209",
       "watch": [
         "precommit:PRECOMMIT_NONZERO"
       ],
       "evidence": "W2 production PRECOMMIT g4（gate4.raw 第 520–559 行，2026-11-30 21:54:52–22:26:15 全程 ac 最低 91%）：3891 項測試僅 scripts/tests/test_gate_durations.py::test_records_every_test_and_keeps_the_exit_status 失敗（assert cp.returncode == 1 實得 2，子 pytest 尾段 Interrupted: 1 error during collection / 1 error in 5.84s，saferepr 截斷收集例外原文，S1_FULL_CAPTURE_STATUS=INCOMPLETE_UNTRACKED_FILES，0 commit／0 push）。使用者保全證據 ZIP FBF7567854BEA215F6FC1833879D35415152B199AB7DDA3914229975E9882813（243,138 B，43/43 OK），提示詞 82799bd026dc0d92437600328c6151b71bc5dfbeb29c6bdf21b1e3f8ab60bc6f；W2 已完成 s1_recover preserve（OID 79c54c492f2cabb3ff42977bcf42ef10404957c9／plan c98740b20de38e6300b5fb28995febcd58c3a2aca159763ec94d1ee3f263204f）與 restore 至 WORKSPACE_AT_BASE_READY。b3b3-2 R3（TD-135，TODO-LEDGER 第 193 行）曾於未改動 Base 樹發生同症 rc=2（0.82 秒）後重跑全過，本次為同類第二次；審查官隔離 Windows clone 實測 Wave 0 證實未隔離 rootdir 退至 C:\\Users（7.70s vs 隔離後 0.01s），Wave 1 4 執行緒平行跑 80/80 PASS（320 次子 pytest、850.152s），兩次原始收集例外維持 UNKNOWN。",
-      "by": "審查官 AUD-GEMINI-261128（2026-12-01 核實 W2 S1 證據包、第二意見 M-261201-0919-SO-1 與本機 Windows 隔離實測）",
+      "by": "審查官 AUD-GEMINI-261128（2026-12-01 核實 W2 S1 證據包、第二意見 M-261201-0919-SO-1 與本機 Windows 隔離實測；2026-12-03 依 TD-135 R2 670a6c8f POST-MAIN VERIFIED 轉為 fixed）",
       "verified": {
         "by": "審查官 AUD-GEMINI-261128",
-        "date": "2026-12-01",
-        "basis": "W2 S1 證據包 FBF7567854BEA215F6FC1833879D35415152B199AB7DDA3914229975E9882813（43/43 OK）、gate4.raw 第 520–559 行、s1_recover preserve 79c54c492f2cabb3ff42977bcf42ef10404957c9／restore WORKSPACE_AT_BASE_READY、TODO-LEDGER TD-135 第 193 行與隔離 Windows Wave 0／Wave 1 實測"
+        "date": "2026-12-03",
+        "basis": "W2 S1 證據包 FBF7567854BEA215F6FC1833879D35415152B199AB7DDA3914229975E9882813 與隔離 Wave 0／Wave 1 實測；並依 B117-TD144B-AUD-PIPELINE-R3-261201（1aeae37b）、B117-TD135-CHILD-PYTEST-R1-261202（cb015e94）與 B117-TD135-R2-CAPTURE-GATE4-R1-261202（670a6c8f，candidate Run 46894988004／post-main Run 46901425994 verify 143531778373 與 gateway-windows 143531778982 雙 Node 全過）正式結案 TD-135"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -991,12 +984,26 @@
       ],
       "distinctBy": "審查官 AUD-GEMINI-261128 2026-12-01（並參考第二意見 M-261201-0919-SO-1）：雖同帶 precommit:PRECOMMIT_NONZERO，但 S1C-001／S1C-008 為 Windows 進程樹 taskkill 逾時競態（class A）；S1C-002 為 write_text 產生 CRLF（class C）；S1C-006 為誤用無 pytest 之 Python 3.15（class C）；S1C-007 為第 4 關 1800s 總時限逾時（class B）；S1C-019 為 2026-10-26 舊 N1 R2 凍結工作區未明第 4 關失敗（已 accepted）；S1C-021 為 Node 測試 mtime 與 Date.now() 牆鐘競態（class A）；本次 S1C-027 為與 TD-135 同類之第二次 test_gate_durations.py 子 pytest 收集退出碼 2（原始例外因裸 assert 截斷為 UNKNOWN，並已實測 Windows 未隔離 rootdir 退至 C:\\Users），屬未明／非確定性收集失敗（class F）。",
       "followUp": {
-        "plannedIn": "B117-TD144B-AUD-PIPELINE-R3-261201 與類別待辦 TD-135",
-        "note": "R3（USER 裁決 5A）維持 gate4_groups.py 等產品閘門零變更，落地共用子 pytest 隔離 helper（Path.resolve 展開 Windows 8.3 短路徑、cwd=tmp_path、--rootdir／--confcutdir、-p no:cacheprovider、--basetemp、PYTHONDONTWRITEBYTECODE=1、完整解碼 stdout／stderr 斷言訊息）、遷移 test_gate_durations.py 與 AST 遞減白名單防再發守衛；其餘既有子 pytest 測試檔遷移、gate4_groups.py 失敗組 JUnit 保留與 s1_full_capture.py 未追蹤檔納入歸入升級後之類別待辦 TD-135 後續實作"
+        "plannedIn": "已於 B117-TD144B-AUD-PIPELINE-R3-261201（1aeae37b）、B117-TD135-CHILD-PYTEST-R1-261202（cb015e94）與 B117-TD135-R2-CAPTURE-GATE4-R1-261202（670a6c8f）結案 TD-135；歷史 143 處裸 returncode 斷言由 TD-161 承接",
+        "note": "R3（1aeae37b）落地共用子 pytest 隔離 helper 與 AST 白名單；TD-135 R1（cb015e94）強化色彩／TEMP 隔離並遷移剩餘直間接呼叫端；TD-135 R2（670a6c8f）落地 gate4_groups 失敗組 JUnit／日誌保留與 s1_full_capture 允許範圍未追蹤檔並結案 TD-135（POST-MAIN VERIFIED）；既有 14 個測試檔共 143 處歷史裸 assert *.returncode 改寫移出為獨立待辦 TD-161（Executor 機械執行）。"
+      },
+      "fixedBy": {
+        "B117-TD144B-AUD-PIPELINE-R2-261130": "B117-TD144B-AUD-PIPELINE-R3-261201（1aeae37b；test_gate_durations.py 子 pytest 隔離與 AST 守衛）＋B117-TD135-CHILD-PYTEST-R1-261202（cb015e94；全庫剩餘子 pytest 遷移）＋B117-TD135-R2-CAPTURE-GATE4-R1-261202（670a6c8f；gate4_groups 失敗組保存與 s1_full_capture 未追蹤檔收集，TD-135 結案，post-main Run 46901425994 雙綠）"
       },
       "todoIds": [
         "TD-135"
-      ]
+      ],
+      "reverseVerification": {
+        "fixTask": "B117-TD135-R2-CAPTURE-GATE4-R1-261202",
+        "injectable": false,
+        "status": "not_injectable",
+        "notInjectableReason": "兩次原始收集 rc=2 例外原文均遭裸 assert saferepr 截斷為 UNKNOWN，且隔離 Windows 環境 4 執行緒平行 80 輪 320 次子 pytest 全數通過（80/80 PASS），無法於 repo 確定性注入重現原未明收集錯誤；已落地子 pytest Path.resolve／--rootdir／--confcutdir／環境隔離、assert_child_returncode 解碼守衛、第 4 關失敗組產物保留與 S1 未追蹤檔收集（TD-135 已隨 670a6c8f POST-MAIN VERIFIED 結案）。",
+        "regressionTests": [
+          "scripts/tests/test_gate_durations.py::test_records_every_test_and_keeps_the_exit_status",
+          "scripts/tests/test_gate4_groups.py::test_failed_preserve_early_collect_fail_and_count_mismatch",
+          "scripts/tests/test_s1_full_capture.py::test_untracked_forbidden_paths_in_allowed_dir_rejected"
+        ]
+      }
     }
   ]
 }

@@ -1,11 +1,11 @@
 # 審查官管線統一 CLI 規格與操作手冊（`scripts/aud_pipeline.py`）
 
-- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a`）
+- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b`）
 - 權威約束：對 `--repo` 嚴格唯讀；全部子行程一律透過 `scripts/bounded_process.py::run_bounded` 執行（禁止裸用 `subprocess.run`/`Popen`，亦絕不讀取或引用 `KILL_TREE_SIGNALLED`）。
 
 ---
 
-## 一、五個子命令與核心契約
+## 一、六個子命令與核心契約
 
 ### 1. `preflight-lint`
 - **最小成本優先（R2）**：依序先跑秒級唯讀與 AST 檢查，再進隔離複本狀態閘門：
@@ -37,11 +37,16 @@
 - **可重現 ZIP（`build_reproducible_pack`）**：POSIX 字典序、`0o644` 權限、預設固定時間戳 `(1980, 1, 1, 0, 0, 0)`（`--zip-entry-time taiwan` 可切換為台灣時間戳以相容 `files_ready_v6.py` 之 Downloads 檢查），產出 `EVIDENCE_MANIFEST.json` 與 `SHA256SUMS.txt`；對 `..`/反斜線/冒號/symlink/Windows 保留字 fail-closed 回 exit `2`。
 - **`TD-153`（2）＋`A1`＋`TD-157 (6)` 雙環境 Step D**：當 `--run-dual-dso-verify` 啟用時，針對產出 ZIP 在本機環境（支援 `--max-mutants`、`--test-map`、`--accept`、`--mutate-test-cmd`、`--host-dso-json-out`）與離線 Docker Linux 2-CPU（`_run_docker_dso_verify` 透過 `git bundle` 精確保留 `base_oid`、轉傳測試參數，並於 `finally:` 無條件 `docker cp` 取回 `--docker-dso-json-out`）各自執行 Base `scripts/dso_verify.py`，預設循序執行（`--parallel-dual` 為 opt-in），驗證兩者皆 `VERIFIED`、`SURVIVED == 0`、`caught_timeout == 0` 且 `canonical_sha256` 與 `content_canonical_sha256` 完全一致。
 
-### 4. `ci-parse`（`B-5`）
+### 4. `ablate`（`TD-157 (2)+(3)`）
+- **CLI 與 Schema v1（`validate_ablation_spec`）**：接收 `--spec <ablate.json>`（`schema_version == 1`、`1 <= len(cases) <= 64`、`id` 符合 `^[A-Za-z0-9._-]+$` 且唯一、`file` 經 `_validate_pack_relpath` 驗證並禁止 `.git`、`old != ""`、`new != old`、`test` 為非空目標且禁 `-` 開頭旗標注入、選用 `env` 為 ASCII key dict，值為 `str` 設定／覆寫或 `null` 從清潔基底環境移除，且禁止 `TEMP`/`TMP`/`=`/`\x00`）。
+- **對照組與單點隔離（`run_declarative_ablations`）**：於 `_clone_isolated` 複本按 canonical `env` 群組先跑對照組（任一失敗即停回 exit `1` `ABLATE_BASELINE_FAILED` 或 exit `3` `ABLATE_BASELINE_TIMEOUT`）；再逐點驗證 `count(old) == 1` 與 `.py` 語法（`ast.parse`，`SyntaxError` 回 exit `2` `ABLATE_SYNTAX_ERROR`），`try:` 寫入與執行、`finally:` 強制還原並比對 SHA-256。
+- **閉鎖判定集合與 `--color=no`**：子程序 pytest 命令列尾端固定附加 `--color=no`（位於所有 pytest 參數之後），不剥除 ANSI 色碼直接檢查原始輸出 `FAILED <target>`；未逾時且無 `launch_error` 時，`rc == 0` 判 `SURVIVED`（exit `1` `ABLATE_SURVIVED`）、`rc == 1` 且目標測試 `FAILED` 判 `KILLED`，`timed_out` 判 `TIMEOUT`（exit `3` `ABLATE_CASE_TIMEOUT`），其餘（含 `rc == 1` 但非目標失敗、`rc` 2–5、負值、`> 5` 如 `os._exit(9)`、`launch_error`）一律判 `INVALID`（exit `1` `ABLATE_INVALID_KILL`）。與 `dso-pack`／`template-init` 同列入禁寫快取。
+
+### 5. `ci-parse`（`B-5`）
 - 嚴格僅接收 GitHub Actions REST API 原始 JSON（`--run-json`、`--jobs-json`）與雙 job 原始日誌（`--verify-log`、`--gateway-log`），零引用 repo 外任何腳本。
 - 從 `--repo`（或 `--ref`）動態讀取 `.nvmrc` 與 `.node-lts-version`，驗證 `status=completed`、`conclusion=success`、雙 Node 版本、`ALL 5 GATES PASSED` × 2、`gateway-windows` `passed >= 1`（兩次）及零 `FAILED`/`ERROR`，輸出 `ci_input.json`（完全相容 `scripts/audit_packet.py --ci`）與 `ci_extract.json`。
 
-### 5. `template-init`（`TD-092`）
+### 6. `template-init`（`TD-092`）
 - 支援 `--template test-fix` 與 `--template state-only` 產生 `definition.json`、`plan.json`、`author_checklist.json`。
 - `--out-dir` 經 `validate_external_dir`（`os.path.realpath(..., strict=False)`＋Windows `.casefold()`＋reparse point/junction 檢查）驗證嚴格位於 `--repo` 之外（違規回 exit `2`）。
 
@@ -52,18 +57,19 @@
 | 退出碼 | 名稱 | 說明 |
 |---|---|---|
 | `0` | `PASS` | 全部通過（含 `PASS_WITH_PARALLEL_INTERFERENCE`，及明確 `--allow-not-run-platform` 時之 `NOT_RUN_PLATFORM`） |
-| `1` | `CHECK_FAIL` | Lint、`AST_GUARD_VIOLATION`、`MISSING_SPEC_REVIEW_GATE`、`TEST_ORDER_VIOLATION`、`NOT_RUN_PLATFORM`（預設）、測試失敗、Step D 不通過、`ci-parse` 失敗 |
-| `2` | `INVALID_ARGS_OR_UNSAFE_INPUT` | 參數錯誤、逾時 `<= 0`、`--temp-dir` 非 ASCII 或 `MAX_PATH > 240`、`--cache-dir`/`--out-dir` 落於受禁路徑、無效 Docker 參考、不安全 ZIP 項目 |
-| `3` | `INTERNAL_ERROR_OR_TIMEOUT` | 子行程啟動失敗（`launch_error`）、逾時（`timed_out`）、Docker daemon 不可用或未預期內部錯誤 |
+| `1` | `CHECK_FAIL` | Lint、`AST_GUARD_VIOLATION`、`MISSING_SPEC_REVIEW_GATE`、`TEST_ORDER_VIOLATION`、`NOT_RUN_PLATFORM`（預設）、測試失敗、Step D 不通過、`ci-parse` 失敗、`ABLATE_BASELINE_FAILED`／`ABLATE_SURVIVED`／`ABLATE_INVALID_KILL` |
+| `2` | `INVALID_ARGS_OR_UNSAFE_INPUT` | 參數錯誤、逾時 `<= 0`、`--temp-dir` 非 ASCII 或 `MAX_PATH > 240`、`--cache-dir`/`--out-dir` 落於受禁路徑、無效 Docker 參考、不安全 ZIP 項目、`ABLATE_*` 規格／語法／anchor 錯誤 |
+| `3` | `INTERNAL_ERROR_OR_TIMEOUT` | 子行程啟動失敗（`launch_error`）、逾時（`timed_out`）、Docker daemon 不可用、`ABLATE_BASELINE_TIMEOUT`／`ABLATE_CASE_TIMEOUT`／`ABLATE_RESTORE_FAILED` 或未預期內部錯誤 |
 
 JSON 報告強制包含 15 項頂層欄位（無值填 `null`）：
 `schema_version`、`tool` (`"aud_pipeline.py"`)、`tool_version` (`"1.0.0"`)、`tool_sha256`、`subcommand`、`base_oid`、`candidate_sha`、`platform`、`python_version`、`overall_status`、`exit_code`、`elapsed_sec`、`failures_count`、`cache`、`checks`。
 
 ---
 
-## 三、`TD-150` 階段快取（Unified Cache Contract v1）與 `B3` 運作守則
+## 三、`TD-150` 階段快取（Unified Cache Contract v1）、Windows 短路徑與 `B3` 運作守則
 
 - 複用 `scripts/draft_precheck.py` 之信封格式：`schema_version=1`、`cache_kind="aud_pipeline:<subcommand>"`、`cache_key`、`source_payload_sha256`、`created_at_utc`、`payload`（`mkstemp`＋`fsync`＋`os.replace` 原子寫入）。
 - **候選端強制綁定 `tested_tree_oid`（B-M3／B-M5）**：以 `git apply --index`（確保修改與新增檔案皆入 index）＋`git write-tree` 取得全樹 `tested_tree_oid` 並納入 `cache_key`，消除任何跨檔 import 假綠。
-- **禁快取規則**：`--cache-dir` 預設關閉且不得位於 `--repo`／`--workdir`／`W2`／`PACK` 內；`dso-pack`、`template-init`、任一 `exit_code != 0`、`NOT_RUN_PLATFORM` 或 `PASS_WITH_PARALLEL_INTERFERENCE` 一律禁寫快取。
+- **禁快取規則**：`--cache-dir` 預設關閉且不得位於 `--repo`／`--workdir`／`W2`／`PACK` 內；`dso-pack`、`template-init`、`ablate`、任一 `exit_code != 0`、`NOT_RUN_PLATFORM` 或 `PASS_WITH_PARALLEL_INTERFERENCE` 一律禁寫快取。
+- **Windows `--work-parent`／`--temp-dir` 長度提醒**：Windows `MAX_PATH=240` 三層巢狀路徑守衛要求呼叫端提供短純 ASCII `--work-parent`／`--temp-dir`（建議 `<= 35` 字元，例如 `C:\tmp\work`）；`scripts/tests/test_aud_pipeline.py` 之相關測試改以獨立於呼叫端 `TEMP`/`TMP` 之自建短 ASCII 根目錄執行，即使環境 `TEMP`/`TMP` 長達 150 字元仍可穩定通過。
 - **`B3` 執行紀律**：長時驗證命令（如 `pytest`、雙環境 `dso_verify.py`）一律於審查官主對話直接透過背景任務＋完成通知執行，不使用 Swarm helper 輪詢，嚴守審查官與執行端資源隔離規範。
