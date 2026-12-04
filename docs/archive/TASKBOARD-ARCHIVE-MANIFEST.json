@@ -1403,6 +1403,22 @@
      "unit_bytes": 2351
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0033.md",
+   "batch": "B117-AUD261204-TAKEOVER-STATE-R1-261204",
+   "checkpoint_oid": "b872ce8c2c48ee9fe99ce324a19f4dbe15358b18",
+   "file_sha256": "5932a6069cc71897d77ef9a28c27df4177e2fa2672c5ba5b647e9b7508bd1c97",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD124-COLOR-ISOLATION-R1-261201",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "da063d6fc27977ade7f60f16171064215b678dd95a0c3f31889c5d273f1c8945",
+     "unit_bytes": 2089
+    }
+   ]
   }
  ]
 }

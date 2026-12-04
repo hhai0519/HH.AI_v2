@@ -1,5 +1,5 @@
 {
-  "base_head": "1e8661d",
+  "base_head": "b872ce8",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 455,
-      "sha256": "eb4498a63a17084b982db80562bb039035c2575957ca9c531bb6a01c84a22a5f"
+      "lines": 456,
+      "sha256": "665597737133b95dd374e50d2ff5a66ce4ea72555a9f7a631fc8936b55c04f4d"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 425,
-      "sha256": "cad3d9301a7c2837ee06cc541ff596db312aa406ceb9355a2110ebb6f6f8dbc8"
+      "lines": 426,
+      "sha256": "3cb3de6b4c86f56963c6884feb44c3c09fce33981d25aaf0e432c5ba6afa53f3"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "1fd74f6cc21280608c35a1cc19f8ad07a3e33849279ae317797fbb3dea89db1b"
+      "sha256": "c8db8eb75ff123bad9a740f0e278363926fe36284ffc44e0d1e6c6e7a0145804"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -641,7 +641,7 @@
         "## 五、清冊"
       ],
       "lines": 224,
-      "sha256": "b92b0b3f53e3c89106718df63edd20e612d260468262fa428ecaab09348ad12a"
+      "sha256": "23368b2789573f8e455332ab07a70095d49f64a8eb1bc7174660d828878220ce"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6516,
-      "sha256": "11283b587340f868ee330bb77e1590ffd4b75c2ac55e5368d8102e3eb696664a"
+      "lines": 6517,
+      "sha256": "d8cbc67e94c2b7aeadc20f60a6099091d2fd19ca99d8461ca4d471ed11f244d6"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -2774,7 +2774,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-03T22:17:03Z",
+  "generated_at": "2026-12-04T03:11:52Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

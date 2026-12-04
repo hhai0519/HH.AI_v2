@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-TD157-R2A-STAGE-TEMP-R1-261203",
-  "base_oid": "1e8661d3809a8cb6a3c0730d9eebf4dcf5956c16",
+  "task_id": "B117-AUD261204-TAKEOVER-STATE-R1-261204",
+  "base_oid": "b872ce8c2c48ee9fe99ce324a19f4dbe15358b18",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
@@ -10,13 +10,10 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0032.md",
+      "docs/archive/TASKBOARD-RECORDS-0033.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/ops/aud-pipeline.md",
-      "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
-      "scripts/tests/test_aud_pipeline.py"
+      "docs/refactor-backlog.md"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
@@ -24,13 +21,10 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0032.md",
+      "docs/archive/TASKBOARD-RECORDS-0033.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/ops/aud-pipeline.md",
-      "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
-      "scripts/tests/test_aud_pipeline.py"
+      "docs/refactor-backlog.md"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -43,13 +37,10 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0032.md",
+      "docs/archive/TASKBOARD-RECORDS-0033.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/ops/aud-pipeline.md",
-      "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
-      "scripts/tests/test_aud_pipeline.py"
+      "docs/refactor-backlog.md"
     ]
   },
   "evidence": [
