@@ -6,13 +6,16 @@ Fast unit tests are placed at the top; slower git/CLI/subprocess integration tes
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import hashlib
+import itertools
 import json
 import os
 import subprocess
 import sys
 import tempfile
+from typing import Any
 import zipfile
 from pathlib import Path
 
@@ -159,6 +162,970 @@ def _build_stage_fixture(
         "base_oid": base_oid,
         "hashes": {"scripts/sub/a_mod.py": s2, "scripts/z_mod.py": s1},
     }
+
+
+def _make_mini_patch(repo: Path, updates: dict[str, bytes], patch_out: Path) -> Path:
+    """Apply file updates temporarily on a mini repo, emit unified LF patch, and restore clean HEAD."""
+    created: list[str] = []
+    modified: list[str] = []
+    for rel, content in updates.items():
+        fp = repo / rel
+        if fp.exists():
+            modified.append(rel)
+        else:
+            created.append(rel)
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(content)
+    for rel in created:
+        subprocess.run(["git", "-C", str(repo), "add", "-N", rel], check=True)
+    diff_bytes = subprocess.check_output(["git", "-C", str(repo), "diff", "-U3"])
+    patch_out.write_bytes(diff_bytes.replace(b"\r\n", b"\n"))
+    if created:
+        subprocess.run(["git", "-C", str(repo), "reset", "-q", "--", *created], check=True)
+        for rel in created:
+            (repo / rel).unlink()
+    if modified:
+        subprocess.run(["git", "-C", str(repo), "checkout", "--", *modified], check=True)
+    return patch_out
+
+
+def _setup_gate1_mocks(
+    mp: pytest.MonkeyPatch,
+    root: Path,
+    *,
+    win_ok: bool = True,
+    linux_skips: int = 0,
+    docker_ok: bool = True,
+    host_ok: bool = True,
+    parity_diff: str | None = None,
+    host_caught_timeout: int = 0,
+    docker_caught_timeout: int = 0,
+    is_win: bool = True,
+) -> dict[str, Any]:
+    """Install deterministic in-memory fakes for fast gate1 unit and TD-133 state-machine tests."""
+    calls: dict[str, Any] = {"host_called": 0, "docker_called": 0, "matrix_modes": [], "pre_fail": False, "ablate_fail": False, "pack_fail": False}
+    repo_d = root / "g1_repo"
+    repo_d.mkdir(parents=True, exist_ok=True)
+    mp.setattr(ap, "_is_windows", lambda: is_win)
+    mp.setattr(ap, "_run_git_bounded", lambda r, a, timeout=120.0: ("b" * 40 + "\n").encode("utf-8"))
+    mp.setattr(ap, "validate_external_dir", lambda p, forb, lbl="dir": Path(p).resolve())
+    mp.setattr(ap, "ensure_safe_temp_dir", lambda td, forb, max_rel_len=146, label="--temp-dir": ((root / "g1_td"), {"base_len": 10, "outer_len": 60, "inner_len": 100, "limit": 240}))
+    (root / "g1_td").mkdir(parents=True, exist_ok=True)
+    mp.setattr(ap, "_preflight_lint_exec", lambda ns: {"exit_code": 1 if calls["pre_fail"] else 0, "overall_status": "AST_GUARD_VIOLATION" if calls["pre_fail"] else "PASS", "elapsed_sec": 0.01, "checks": []})
+    mp.setattr(ap, "run_declarative_ablations", lambda **kw: {"exit_code": 1 if calls["ablate_fail"] else 0, "overall_status": "ABLATE_SURVIVED" if calls["ablate_fail"] else "PASS", "elapsed_sec": 0.01, "checks": []})
+
+    def _fake_emx(ns: argparse.Namespace) -> dict[str, Any]:
+        calls["matrix_modes"].append(ns.mode)
+        if ns.mode == "min-env" and is_win and not getattr(ns, "docker_image", None):
+            return {"exit_code": 0, "overall_status": "NOT_RUN_PLATFORM", "elapsed_sec": 0.01, "checks": [{"name": "windows_analogue", "status": "PASS" if win_ok else "FAIL"}]}
+        if ns.mode in ("docker-linux", "min-env"):
+            return {"exit_code": 0, "overall_status": "PASS", "elapsed_sec": 0.01, "checks": [{"name": "docker_linux", "status": "PASS", "details": {"skipped_count": linux_skips}}]}
+        return {"exit_code": 0, "overall_status": "PASS", "elapsed_sec": 0.01, "checks": []}
+
+    mp.setattr(ap, "_env_matrix_exec", _fake_emx)
+    mp.setattr(ap, "_dso_pack_exec", lambda ns: {"exit_code": 1 if calls["pack_fail"] else 0, "overall_status": "CHECK_FAIL" if calls["pack_fail"] else "PASS", "elapsed_sec": 0.01, "checks": []})
+    mp.setattr(ap, "validate_docker_image_ref", lambda ref: {"ref": ref or "img@sha256:" + "0" * 64, "kind": "repo_digest", "repo_digest": ref or "img@sha256:" + "0" * 64, "image_id": None})
+
+    def _fake_docker_dso(**kw: Any) -> dict[str, Any]:
+        calls["docker_called"] += 1
+        return {
+            "rc": 0 if docker_ok else 1,
+            "status": "VERIFIED" if docker_ok else "FAILED",
+            "canonical_sha256": "c1",
+            "content_canonical_sha256": "DIFF_CC" if parity_diff == "content" else "cc1",
+            "inputs": {"pack_sha256": "DIFF_IN"} if parity_diff == "inputs" else {"pack_sha256": "pk1"},
+            "survived": 0 if docker_ok else 1,
+            "caught_timeout": docker_caught_timeout,
+            "survived_ids": [] if docker_ok else ["M-1122334455"],
+            "elapsed_sec": 0.02,
+            "json_path": str(kw.get("out_json_path")) if kw.get("out_json_path") else None,
+        }
+
+    def _fake_host_dso(**kw: Any) -> dict[str, Any]:
+        calls["host_called"] += 1
+        return {
+            "rc": 0 if host_ok else 1,
+            "status": "VERIFIED" if host_ok else "FAILED",
+            "canonical_sha256": "DIFF_CAN" if parity_diff == "canonical" else "c1",
+            "content_canonical_sha256": "cc1",
+            "inputs": {"pack_sha256": "pk1"},
+            "survived": 0 if host_ok else 1,
+            "caught_timeout": host_caught_timeout,
+            "survived_ids": [],
+            "elapsed_sec": 0.02,
+            "json_path": str(kw.get("out_json_path")) if kw.get("out_json_path") else None,
+        }
+
+    mp.setattr(ap, "_run_docker_dso_verify", _fake_docker_dso)
+    mp.setattr(ap, "_run_host_dso_verify", _fake_host_dso)
+    calls["repo"] = repo_d
+    return calls
+
+
+def _g1_ns(repo: Path, out_dir: Path, **over: Any) -> argparse.Namespace:
+    base = {
+        "mode": "full", "repo": str(repo), "base": "HEAD", "task_id": "B117-T-R1-261204",
+        "out_zip": str(out_dir / "final.zip"), "out_dir": str(out_dir), "stage_dir": None, "pb_out": None,
+        "patch": None, "plan": None, "definition": None, "prompt": None, "e24_discover": None, "evidence_files": [],
+        "temp_dir": str(out_dir / "td"), "spec_review_ref": None, "spec_file_sha256": None, "closed_loop_exempt": None,
+        "test_files": ["scripts/tests/test_a.py"], "fast_tests": None, "tests": ["scripts/tests/test_a.py"],
+        "docker_image": "img@sha256:" + "1" * 64, "deps_volume": None, "prepare_deps_volume": False,
+        "max_mutants": 400, "qualnames": (), "test_map": None, "baseline_max_sec": 120.0,
+        "baseline_probe_timeout": 180.0, "mutate_test_cmd": None, "accept": None, "ablate_spec": None,
+        "zip_entry_time": "fixed", "dso_verify_timeout": 100.0, "require_delivery_ready": False,
+        "allow_linux_skips_reason": None, "forbid_linux_skips": False, "json_out": None,
+    }
+    base.update(over)
+    return argparse.Namespace(**base)
+
+
+def test_fast_unit_r2b_env_matrix_unit_matrix_and_clocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-157 R2b: Fast in-memory coverage of _env_matrix_exec Win/POSIX/Docker/output-form branches, merge_stderr, and clocks."""
+    td_dir = tmp_path / "em_td"
+    td_dir.mkdir()
+    monkeypatch.setattr(ap, "_run_git_bounded", lambda r, a, timeout=120.0: b"a" * 40 + b"\n")
+    monkeypatch.setattr(ap, "ensure_safe_temp_dir", lambda td, forb, max_rel_len=60, label="--temp-dir": (td_dir, {"outer_len": 40}))
+    monkeypatch.setattr(ap, "compute_tested_tree_oid", lambda *a, **kw: ("b" * 40, "c" * 40))
+    monkeypatch.setattr(ap, "validate_docker_image_ref", lambda ref: {"ref": ref, "kind": "repo_digest"})
+
+    def _make_clock():
+        it = iter([10.0])
+        return lambda: next(it, 11.12345)
+
+    def _emx_ns(**over: Any) -> argparse.Namespace:
+        d = {
+            "repo": str(tmp_path), "base": "HEAD", "pytest_timeout": 10.0, "docker_timeout": 10.0,
+            "patch": None, "temp_dir": str(td_dir), "tests": ["t.py"], "mode": "min-env",
+            "docker_image": None, "prepare_deps_volume": False, "deps_volume": None,
+            "allow_not_run_platform": False, "require_linux": False, "docker_artifact_json_out": None,
+        }
+        d.update(over)
+        return argparse.Namespace(**d)
+
+    # 1. Windows + --docker-image takes docker delegation (must not enter windows_analogue)
+    with monkeypatch.context() as mp_wd:
+        mp_wd.setattr(ap, "_is_windows", lambda: True)
+        mp_wd.setattr(ap, "_prepare_local_env_matrix_exec_dir", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not enter win analogue")))
+        mp_wd.setattr(ap, "_docker_archive_and_run", lambda **kw: {"rc": 0, "elapsed_sec": 0.1})
+        rep_wd = ap._env_matrix_exec(_emx_ns(docker_image="img@sha256:" + "1" * 64))
+        assert rep_wd["exit_code"] == 0 and rep_wd["checks"][0]["name"] == "linux_min_env_docker"
+
+    # 2. Windows min-env without docker_image: merge_stderr=True and (allowed, w_ok) truth table
+    with monkeypatch.context() as mp_wm:
+        mp_wm.setattr(ap, "_is_windows", lambda: True)
+        mp_wm.setattr(ap, "_prepare_local_env_matrix_exec_dir", lambda *a, **kw: contextlib.nullcontext((tmp_path, "c" * 40, False)))
+        win_state = {"rc": 0, "merge_stderr": []}
+
+        def _fake_win_rb(cmd, cwd, to, env=None, merge_stderr=False):
+            win_state["merge_stderr"].append(merge_stderr)
+            return ap.bounded_process.BoundedResult(win_state["rc"], False, None, b"", b"", "OK")
+
+        mp_wm.setattr(ap.bounded_process, "run_bounded", _fake_win_rb)
+
+        rep_allow_ok = ap._env_matrix_exec(_emx_ns(allow_not_run_platform=True, require_linux=False))
+        assert rep_allow_ok["exit_code"] == 0 and rep_allow_ok["overall_status"] == "NOT_RUN_PLATFORM"
+        assert win_state["merge_stderr"][-1] is True
+
+        rep_deny_ok = ap._env_matrix_exec(_emx_ns(allow_not_run_platform=False, require_linux=False))
+        assert rep_deny_ok["exit_code"] == 1 and rep_deny_ok["overall_status"] == "CHECK_FAIL"
+
+        win_state["rc"] = 1
+        rep_allow_fail = ap._env_matrix_exec(_emx_ns(allow_not_run_platform=True, require_linux=False))
+        assert rep_allow_fail["exit_code"] == 1 and rep_allow_fail["overall_status"] == "CHECK_FAIL"
+
+    # 3. POSIX min-env: merge_stderr=True, PASS vs LINUX_MIN_ENV_FAILED, and elapsed_sec precision
+    with monkeypatch.context() as mp_pm:
+        mp_pm.setattr(ap, "_is_windows", lambda: False)
+        mp_pm.setattr(ap, "_prepare_local_env_matrix_exec_dir", lambda *a, **kw: contextlib.nullcontext((tmp_path, "c" * 40, False)))
+        pm_state = {"rc": 0, "merge_stderr": []}
+
+        def _fake_pm_rb(cmd, cwd, to, env=None, merge_stderr=False):
+            pm_state["merge_stderr"].append(merge_stderr)
+            return ap.bounded_process.BoundedResult(pm_state["rc"], False, None, b"1 passed\n", b"", "OK")
+
+        mp_pm.setattr(ap.bounded_process, "run_bounded", _fake_pm_rb)
+        mp_pm.setattr(ap.time, "monotonic", _make_clock())
+        rep_pm_ok = ap._env_matrix_exec(_emx_ns())
+        chk_ok = rep_pm_ok["checks"][0]
+        assert rep_pm_ok["exit_code"] == 0 and rep_pm_ok["overall_status"] == "PASS"
+        assert chk_ok["status"] == "PASS" and chk_ok["reason_code"] == "OK" and chk_ok["elapsed_sec"] == 1.123
+        assert pm_state["merge_stderr"][-1] is True
+
+        pm_state["rc"] = 1
+        mp_pm.setattr(ap.time, "monotonic", _make_clock())
+        rep_pm_fail = ap._env_matrix_exec(_emx_ns())
+        chk_fail = rep_pm_fail["checks"][0]
+        assert rep_pm_fail["exit_code"] == 1 and rep_pm_fail["overall_status"] == "CHECK_FAIL"
+        assert chk_fail["status"] == "FAIL" and chk_fail["reason_code"] == "LINUX_MIN_ENV_FAILED" and chk_fail["elapsed_sec"] == 1.123
+
+    # 4. output-form: parallel PASS, parallel timeout, and sequential timeout clocks & merge_stderr
+    with monkeypatch.context() as mp_of:
+        mp_of.setattr(ap, "_prepare_local_env_matrix_exec_dir", lambda *a, **kw: contextlib.nullcontext((tmp_path, "c" * 40, False)))
+        of_mode = {"kind": "pass", "merge_stderr": []}
+
+        def _fake_of_rb(cmd, cwd, to, env=None, merge_stderr=False):
+            of_mode["merge_stderr"].append(merge_stderr)
+            if of_mode["kind"] == "pass":
+                return ap.bounded_process.BoundedResult(0, False, None, b"", b"", "OK")
+            if of_mode["kind"] == "par_to":
+                return ap.bounded_process.BoundedResult(0, True, None, b"", b"", "TIMEOUT")
+            if any("par_" in str(a) for a in cmd):
+                return ap.bounded_process.BoundedResult(1, False, None, b"", b"", "FAIL")
+            return ap.bounded_process.BoundedResult(0, True, None, b"", b"", "TIMEOUT")
+
+        mp_of.setattr(ap.bounded_process, "run_bounded", _fake_of_rb)
+
+        mp_of.setattr(ap.time, "monotonic", _make_clock())
+        rep_of_pass = ap._env_matrix_exec(_emx_ns(mode="output-form"))
+        assert rep_of_pass["exit_code"] == 0 and rep_of_pass["checks"][0]["elapsed_sec"] == 1.123
+        assert all(of_mode["merge_stderr"])
+
+        of_mode["kind"] = "par_to"
+        mp_of.setattr(ap.time, "monotonic", _make_clock())
+        rep_par_to = ap._env_matrix_exec(_emx_ns(mode="output-form"))
+        assert rep_par_to["exit_code"] == 3 and rep_par_to["checks"][0]["name"] == "output_form_parallel"
+        assert rep_par_to["checks"][0]["elapsed_sec"] == 1.123
+
+        of_mode["kind"] = "seq_to"
+        mp_of.setattr(ap.time, "monotonic", _make_clock())
+        rep_seq_to = ap._env_matrix_exec(_emx_ns(mode="output-form"))
+        assert rep_seq_to["exit_code"] == 3 and rep_seq_to["checks"][0]["name"] == "output_form_sequential"
+        assert rep_seq_to["checks"][0]["elapsed_sec"] == 1.123
+
+
+def test_fast_unit_r2b_dso_helpers_and_parser_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-157 R2b: Fast unit assertions for _extract_survived_ids, _format_dso_result, _run_host_dso_verify, _dso_pack_exec clock, _gate1_chk, _resolve_gate1_plan, _check_linux_skips, and gate1 parser."""
+    assert ap._extract_survived_ids({"mutation": {"survived": [{"id": "M-S1"}]}}) == ["M-S1"]
+
+    r0 = ap._format_dso_result(0, {}, 0.1, None)
+    assert r0["inputs"] == {} and type(r0["inputs"]) is dict
+    r1 = ap._format_dso_result(0, {}, 0.1, None, extra={"artifacts_copied": True})
+    assert r1["artifacts_copied"] is True
+
+    host_seen: list[tuple[list[str], bool]] = []
+    with monkeypatch.context() as mp_h:
+        def _fake_host_rb(cmd, cwd, to, merge_stderr=False):
+            host_seen.append((list(cmd), merge_stderr))
+            return ap.bounded_process.BoundedResult(0, False, "launch_err", b"", b"", "ERR")
+
+        mp_h.setattr(ap.bounded_process, "run_bounded", _fake_host_rb)
+        with pytest.raises(ap.PipelineError) as e_hl:
+            ap._run_host_dso_verify(repo_p=tmp_path, out_zip=tmp_path / "p.zip", dso_timeout=5.0)
+        assert e_hl.value.exit_code == 3 and e_hl.value.reason_code == "HOST_DSO_TIMEOUT"
+        assert host_seen[-1][1] is True
+        assert host_seen[-1][0][host_seen[-1][0].index("--max-mutants") + 1] == "400"
+
+    assert ap._check_dual_dso_parity(
+        {"rc": 1, "status": "FAIL", "survived": 0, "caught_timeout": 0},
+        {"rc": 0, "status": "VERIFIED", "survived": 0, "caught_timeout": 0},
+    ) is False
+
+    # _dso_pack_exec honors explicit stage_collect_monotonic kwarg over global default
+    sc_stage = tmp_path / "sc_stage"
+    sc_stage.mkdir()
+    tiny_patch = tmp_path / "tiny.patch"
+    tiny_patch.write_bytes(b"")
+    with monkeypatch.context() as mp_dp:
+        mp_dp.setattr(ap, "_STAGE_COLLECT_MONOTONIC", lambda: 0.0)
+        mp_dp.setattr(ap, "_run_git_bounded", lambda r, a, timeout=120.0: b"a" * 40 + b"\n")
+        mp_dp.setattr(ap, "validate_external_dir", lambda p, forb, lbl="dir": Path(p).resolve())
+        mp_dp.setattr(ap, "collect_dso_stage", lambda **kw: {"stage_dir": str(sc_stage), "author_count": 0})
+        mp_dp.setattr(ap, "check_spec_review_gate", lambda *a, **kw: {"status": "EXEMPT"})
+        mp_dp.setattr(ap, "build_reproducible_pack", lambda *a, **kw: {"zip": "ok"})
+
+        def _fake_dp_rb(cmd, cwd, to, env=None, merge_stderr=False):
+            if "--json-out" in cmd:
+                Path(cmd[cmd.index("--json-out") + 1]).write_text('{"summary": {"total": 0}}', encoding="utf-8", newline="\n")
+            return ap.bounded_process.BoundedResult(0, False, None, b"", b"", "OK")
+
+        mp_dp.setattr(ap.bounded_process, "run_bounded", _fake_dp_rb)
+        ns_dp = argparse.Namespace(
+            repo=str(tmp_path), base="HEAD", out_zip=str(tmp_path / "dp.zip"),
+            collect_from_pb_out=str(tmp_path / "pb"), plan=str(tmp_path / "pl.json"),
+            definition=str(tmp_path / "df.json"), patch=str(tiny_patch),
+            stage_dir=str(sc_stage), task_id="T-CLK", e24_discover=None, evidence_files=[],
+            changed_files=[], spec_review_ref=None, spec_file_sha256=None, closed_loop_exempt=None,
+            test_files=[], fast_tests=[], base_matrix_json=None, cand_matrix_json=None,
+            allow_not_run_platform=False, max_mutants=300, qualnames=[], test_map=None, accept=None,
+            zip_entry_time="fixed", run_dual_dso_verify=False,
+        )
+        dp_rep = ap._dso_pack_exec(ns_dp, stage_collect_monotonic=iter([5.0, 6.25]).__next__)
+        sc_chk = next(c for c in dp_rep["checks"] if c["name"] == "dso_stage_collect")
+        assert sc_chk["elapsed_sec"] == 1.25
+
+    c_ok = ap._gate1_chk("k", True, "GOOD", "BAD", 0.5, {})
+    assert c_ok["status"] == "PASS" and c_ok["reason_code"] == "GOOD"
+    c_no = ap._gate1_chk("k", False, "GOOD", "BAD", 0.5, {})
+    assert c_no["status"] == "FAIL" and c_no["reason_code"] == "BAD"
+
+    p_custom = ap._resolve_gate1_plan(_g1_ns(tmp_path, tmp_path / "custom_out", out_zip=str(tmp_path / "zdir" / "p.zip")))
+    assert p_custom["out_dir"] == (tmp_path / "custom_out").resolve()
+    ns_def_od = _g1_ns(tmp_path, tmp_path / "out_z", out_zip=str(tmp_path / "zdir" / "p.zip"))
+    ns_def_od.out_dir = None
+    p_def_od = ap._resolve_gate1_plan(ns_def_od)
+    assert p_def_od["out_dir"] == (tmp_path / "zdir").resolve()
+    p_tf = ap._resolve_gate1_plan(_g1_ns(tmp_path, tmp_path / "out_z", tests=[], test_files=["scripts/tests/only_tf.py"]))
+    assert p_tf["test_targets"] == ["scripts/tests/only_tf.py"]
+
+    for empty_linux in ({"checks": [{"details": None}]}, {"checks": None}, {"checks": []}):
+        sk = ap._check_linux_skips(empty_linux, forbid_skips=True, allow_reason=None)
+        assert sk["status"] == "PASS" and sk["details"]["skipped_count"] == 0
+
+    parser = ap.build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["gate1", "--repo", ".", "--task-id", "T"])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["gate1", "--mode", "full", "--repo", "."])
+    parsed = parser.parse_args(["gate1", "--mode", "full", "--task-id", "T"])
+    assert parsed.max_mutants == 400
+
+
+def test_fast_unit_r2b_gate1_defaults_spies_and_checks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-157 R2b: Cover _gate1_exec base_ns defaults, nested out_dir mkdir, max_rel_len=146, clocks, and check entries."""
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, is_win=True)
+    td_dir = tmp_path / "g1_td_spy"
+    td_dir.mkdir(exist_ok=True)
+    rec: dict[str, Any] = {"td": [], "pl": [], "emx": [], "dp": [], "drefs": [], "ddso": []}
+
+    monkeypatch.setattr(ap, "ensure_safe_temp_dir", lambda td, forb, max_rel_len=146, label="--temp-dir": rec["td"].append((list(forb), max_rel_len)) or (td_dir, {}))
+    monkeypatch.setattr(ap, "_preflight_lint_exec", lambda ns: rec["pl"].append(vars(ns)) or {"exit_code": 0, "overall_status": "PASS", "elapsed_sec": 0.01, "checks": []})
+
+    orig_emx = ap._env_matrix_exec
+    def _spy_emx(ns: argparse.Namespace) -> dict[str, Any]:
+        rec["emx"].append(dict(vars(ns)))
+        return orig_emx(ns)
+    monkeypatch.setattr(ap, "_env_matrix_exec", _spy_emx)
+
+    monkeypatch.setattr(ap, "_dso_pack_exec", lambda ns: rec["dp"].append(dict(vars(ns))) or {"exit_code": 0, "overall_status": "PASS", "elapsed_sec": 0.01, "checks": []})
+    monkeypatch.setattr(ap, "validate_docker_image_ref", lambda ref: rec["drefs"].append((ref, type(ref))) or {"ref": ref or "img@sha256:" + "0" * 64, "kind": "repo_digest"})
+
+    orig_ddso = ap._run_docker_dso_verify
+    def _spy_ddso(**kw: Any) -> dict[str, Any]:
+        rec["ddso"].append(dict(kw))
+        return orig_ddso(**kw)
+    monkeypatch.setattr(ap, "_run_docker_dso_verify", _spy_ddso)
+
+    nested_out = tmp_path / "deep" / "nested_out"
+    ns_min = argparse.Namespace(
+        mode="full", repo=str(calls["repo"]), base="HEAD", task_id="T-MIN",
+        out_zip=str(nested_out / "deliv.zip"), out_dir=str(nested_out),
+        tests=["t.py"], test_files=None, docker_image="img@sha256:" + "1" * 64,
+        require_delivery_ready=False, allow_linux_skips_reason=None, forbid_linux_skips=False,
+    )
+    clk_a = iter([100.0])
+    with monkeypatch.context() as mp_ca:
+        mp_ca.setattr(ap.time, "monotonic", lambda: next(clk_a, 101.5))
+        rep_a = ap._gate1_exec(ns_min)
+
+    assert rep_a["exit_code"] == 0 and rep_a["overall_status"] == "PASS" and rep_a["elapsed_sec"] == 1.5
+    assert nested_out.is_dir()
+    assert rec["td"][-1][1] == 146 and rec["pl"][-1]["max_rel_len"] == 146
+    of_ns = rec["emx"][0]
+    for zero_k in ("prepare_deps_volume", "allow_not_run_platform", "require_linux", "run_dual_dso_verify", "parallel_dual"):
+        assert of_ns[zero_k] == 0
+    assert rec["emx"][1]["allow_not_run_platform"] == 1 and rec["emx"][1]["docker_image"] is None
+    assert rec["ddso"][-1]["max_mutants"] == 400
+    assert rec["dp"][-1]["stage_dir"] == str(nested_out / "dso_stage") and rec["dp"][-1]["run_dual_dso_verify"] == 0
+    assert json.loads((nested_out / "cand_matrix.json").read_text(encoding="utf-8"))["overall_status"] == "PASS"
+    assert rec["drefs"][-1] == ("img@sha256:" + "1" * 64, str)
+    assert [c["name"] for c in rep_a["checks"]] == [
+        "preflight_lint", "output_form_matrix", "windows_analogue", "docker_linux_matrix",
+        "linux_skips_guard", "dso_pack", "docker_dso_verify", "dual_dso_verify",
+    ]
+    assert next(c for c in rep_a["checks"] if c["name"] == "dso_pack")["details"] == {"out_zip": str((nested_out / "deliv.zip").resolve())}
+
+    # Call B: existing nested_out, explicit stage_dir + docker_image=None + run_dual_dso_verify=1 forced to 0
+    explicit_stage = tmp_path / "my_stage"
+    ns_b = _g1_ns(calls["repo"], nested_out, out_zip=str(nested_out / "deliv2.zip"), stage_dir=str(explicit_stage), docker_image=None, run_dual_dso_verify=1)
+    rep_b = ap._gate1_exec(ns_b)
+    assert rep_b["exit_code"] == 0
+    assert explicit_stage in rec["td"][-1][0]
+    assert rec["dp"][-1]["stage_dir"] == str(explicit_stage) and rec["dp"][-1]["run_dual_dso_verify"] == 0
+    assert rec["drefs"][-1] == ("", str)
+
+    # Call C: POSIX min-env sends require_linux=1
+    rec["emx"].clear()
+    monkeypatch.setattr(ap, "_is_windows", lambda: False)
+    rep_c = ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "out_pos"))
+    assert rep_c["exit_code"] == 0 and rec["emx"][1]["require_linux"] == 1
+
+
+def test_fast_unit_ensure_safe_temp_dir_rejects_root_paths_without_mkdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-157 R2b (N1/S4): Drive/filesystem root paths are rejected by validate_temp_dir_max_path before mkdir."""
+    mkdir_calls: list[str] = []
+    orig_mkdir = Path.mkdir
+
+    def _spy_mkdir(self: Path, mode: int = 0o777, parents: bool = False, exist_ok: bool = False) -> None:
+        mkdir_calls.append(str(self))
+        orig_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
+
+    repo = tmp_path / "repo_n1"
+    repo.mkdir()
+    monkeypatch.setattr(Path, "mkdir", _spy_mkdir)
+    for root_candidate in ("/", "C:\\", "//"):
+        with pytest.raises(ap.PipelineError) as exc_info:
+            ap.ensure_safe_temp_dir(root_candidate, [repo])
+        assert exc_info.value.exit_code == 2
+        assert exc_info.value.reason_code == "TEMP_NOT_ABSOLUTE"
+    assert mkdir_calls == []
+
+
+def test_fast_unit_gate1_linux_fast_screen_not_delivery_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B1 + M1: linux-fast-screen writes screen-<task_id>.zip, skips host, returns SCREEN_PASS_NOT_DELIVERY_READY with delivery_ready=False."""
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path)
+    out_d = tmp_path / "out_b1"
+    rep = ap._gate1_exec(_g1_ns(calls["repo"], out_d, mode="linux-fast-screen", out_zip=None))
+    assert rep["exit_code"] == 0 and len(rep) == 15
+    assert rep["overall_status"] == "SCREEN_PASS_NOT_DELIVERY_READY"
+    assert calls["host_called"] == 0 and calls["docker_called"] == 1
+    scr = next(c for c in rep["checks"] if c["name"] == "dso_linux_screen")
+    assert scr["details"]["delivery_ready"] is False
+    assert scr["details"]["screen_zip"] == str((out_d / "screen-B117-T-R1-261204.zip").resolve())
+
+
+def test_fast_unit_gate1_linux_fast_screen_rejects_require_delivery_ready(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B2: linux-fast-screen + --require-delivery-ready -> exit 2 SCREEN_CANNOT_BE_DELIVERY_READY without running checks."""
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path)
+    with pytest.raises(ap.PipelineError) as exc_info:
+        ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "out_b2", mode="linux-fast-screen", out_zip=None, require_delivery_ready=True))
+    assert exc_info.value.exit_code == 2 and exc_info.value.reason_code == "SCREEN_CANNOT_BE_DELIVERY_READY"
+    assert calls["matrix_modes"] == [] and calls["docker_called"] == 0 and calls["host_called"] == 0
+
+
+def test_fast_unit_gate1_linux_fast_screen_rejects_out_zip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M1 + B8: Passing --out-zip to --mode linux-fast-screen exits 2 SCREEN_CANNOT_WRITE_DELIVERY_ZIP with zero tests & zero non-screen zips."""
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path)
+    out_d = tmp_path / "out_b8"
+    out_d.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(ap.PipelineError) as exc_info:
+        ap._gate1_exec(_g1_ns(calls["repo"], out_d, mode="linux-fast-screen", out_zip=str(out_d / "delivery.zip")))
+    assert exc_info.value.exit_code == 2 and exc_info.value.reason_code == "SCREEN_CANNOT_WRITE_DELIVERY_ZIP"
+    assert calls["matrix_modes"] == []
+    assert [p.name for p in out_d.glob("*.zip") if not p.name.startswith("screen-")] == []
+
+
+def test_fast_unit_gate1_full_linux_fail_fast_skips_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B3: In --mode full, Docker DSO failure halts immediately (DOCKER_DSO_FAILED) and never invokes host dso_verify."""
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, docker_ok=False)
+    rep = ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "out_b3"))
+    assert rep["exit_code"] == 1 and rep["overall_status"] == "DOCKER_DSO_FAILED"
+    assert calls["docker_called"] == 1 and calls["host_called"] == 0
+
+
+def test_fast_unit_gate1_parity_rejects_content_canonical_diff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B4a: Dual parity rejects content_canonical_sha256 mismatch or missing/empty hash even when canonical_sha256 matches."""
+    assert ap._check_dual_dso_parity(
+        {"rc": 0, "status": "VERIFIED", "survived": 0, "caught_timeout": 0, "canonical_sha256": "c1", "content_canonical_sha256": None, "inputs": {"a": "1"}},
+        {"rc": 0, "status": "VERIFIED", "survived": 0, "caught_timeout": 0, "canonical_sha256": "c1", "content_canonical_sha256": None, "inputs": {"a": "1"}},
+    ) is False
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, parity_diff="content")
+    rep = ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "out_b4a"))
+    assert rep["exit_code"] == 1 and rep["overall_status"] == "DUAL_CANONICAL_MISMATCH_OR_FAIL"
+
+
+def test_fast_unit_gate1_parity_rejects_inputs_diff(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B4b: Dual parity rejects differing, non-dict, or empty inputs dicts even when canonical hashes match."""
+    for bad_inputs in ({}, "bad"):
+        assert ap._check_dual_dso_parity(
+            {"rc": 0, "status": "VERIFIED", "survived": 0, "caught_timeout": 0, "canonical_sha256": "c1", "content_canonical_sha256": "cc1", "inputs": bad_inputs},
+            {"rc": 0, "status": "VERIFIED", "survived": 0, "caught_timeout": 0, "canonical_sha256": "c1", "content_canonical_sha256": "cc1", "inputs": bad_inputs},
+        ) is False
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, parity_diff="inputs")
+    rep = ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "out_b4b"))
+    assert rep["exit_code"] == 1 and rep["overall_status"] == "DUAL_CANONICAL_MISMATCH_OR_FAIL"
+
+
+def test_fast_unit_gate1_parity_rejects_caught_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B4c: Dual parity rejects non-zero caught_timeout on either host or docker."""
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, host_caught_timeout=1)
+    rep = ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "out_b4c"))
+    assert rep["exit_code"] == 1 and rep["overall_status"] == "DUAL_CANONICAL_MISMATCH_OR_FAIL"
+
+
+def test_fast_unit_gate1_full_forbids_linux_skips_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B5a + N2 + S6: gate1 forbids Linux skips by default; empty/conflicting flags exit 2; explicit reason allowed & logged."""
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, linux_skips=2)
+    rep = ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "out_b5a"))
+    assert rep["exit_code"] == 1 and rep["overall_status"] == "LINUX_SKIPS_FORBIDDEN"
+
+    for bad_kw in ({"allow_linux_skips_reason": "   "}, {"allow_linux_skips_reason": "valid", "forbid_linux_skips": True}):
+        with pytest.raises(ap.PipelineError) as e_bad:
+            ap._resolve_gate1_plan(_g1_ns(calls["repo"], tmp_path / "out_bad", **bad_kw))
+        assert e_bad.value.exit_code == 2
+
+    rep_ok = ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "out_b5a_ok", allow_linux_skips_reason="known-non-linux"))
+    assert rep_ok["exit_code"] == 0 and rep_ok["overall_status"] == "PASS"
+    sk_chk = next(c for c in rep_ok["checks"] if c["name"] == "linux_skips_guard")
+    assert sk_chk["details"] == {"skipped_count": 2, "allow_linux_skips_reason": "known-non-linux"}
+
+
+def test_fast_unit_gate1_full_rejects_win_analogue_fail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B5b: In --mode full on Windows, windows_analogue failure fails immediately with WIN_ANALOGUE_FAILED."""
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, win_ok=False, is_win=True)
+    rep = ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "out_b5b"))
+    assert rep["exit_code"] == 1 and rep["overall_status"] == "WIN_ANALOGUE_FAILED"
+    assert calls["host_called"] == 0 and calls["docker_called"] == 0
+
+
+def test_fast_unit_gate1_linux_fast_screen_failure_preserves_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B6: linux-fast-screen DSO failure exits 1 CHECK_FAIL and preserves json_path and survived_ids in details."""
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, docker_ok=False)
+    out_d = tmp_path / "out_b6"
+    rep = ap._gate1_exec(_g1_ns(calls["repo"], out_d, mode="linux-fast-screen", out_zip=None))
+    assert rep["exit_code"] == 1 and rep["overall_status"] == "CHECK_FAIL"
+    scr = next(c for c in rep["checks"] if c["name"] == "dso_linux_screen")
+    assert scr["details"]["delivery_ready"] is False
+    assert scr["details"]["json_path"] == str((out_d / "dso_linux_screen.json").resolve())
+    assert scr["details"]["survived_ids"] == ["M-1122334455"]
+
+
+def test_fast_unit_gate1_store_cache_rejects_gate1_subcommand(tmp_path: Path) -> None:
+    """B7a: store_stage_cache refuses subcommand='gate1' even with PASS status."""
+    cdir = tmp_path / "cache_b7a"
+    ap.store_stage_cache(cdir, "gate1", "a" * 64, {"exit_code": 0, "overall_status": "PASS", "tested_tree_oid": "b" * 40})
+    assert list(cdir.glob("*.json")) if cdir.exists() else [] == []
+    assert not (cdir / ("a" * 64 + ".json")).exists()
+
+
+def test_fast_unit_gate1_store_cache_rejects_screen_status(tmp_path: Path) -> None:
+    """B7b: NO_CACHE_STATUSES rejects SCREEN_PASS_NOT_DELIVERY_READY on both store and load."""
+    cdir = tmp_path / "cache_b7b"
+    key = "c" * 64
+    payload = {"exit_code": 0, "overall_status": "SCREEN_PASS_NOT_DELIVERY_READY", "tested_tree_oid": "b" * 40}
+    ap.store_stage_cache(cdir, "preflight-lint", key, payload)
+    assert not (cdir / f"{key}.json").exists()
+    cdir.mkdir(parents=True, exist_ok=True)
+    fake_env = {"schema_version": 1, "cache_kind": "aud_pipeline:preflight-lint", "cache_key": key, "source_payload_sha256": ap._canonical_sha256(payload), "payload": payload}
+    (cdir / f"{key}.json").write_text(json.dumps(fake_env), encoding="utf-8", newline="\n")
+    assert ap.try_load_stage_cache(cdir, "preflight-lint", key, tested_tree_oid="b" * 40) is None
+
+
+def test_fast_unit_gate1_td133_exhaustive_state_machine(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-133 + S3: Unfiltered 9-dim itertools.product (768 combos) against independent expected table."""
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, is_win=True)
+    out_d = tmp_path / "td133_out"
+    cache_d = tmp_path / "td133_cache"
+    state = {"win_ok": True, "skips": 0, "d_ok": True, "p_ok": True}
+
+    monkeypatch.setattr(ap, "_env_matrix_exec", lambda ns: (
+        {"exit_code": 0, "overall_status": "NOT_RUN_PLATFORM", "elapsed_sec": 0.01, "checks": [{"name": "windows_analogue", "status": "PASS" if state["win_ok"] else "FAIL"}]}
+        if ns.mode == "min-env" else
+        {"exit_code": 0, "overall_status": "PASS", "elapsed_sec": 0.01, "checks": [{"name": "docker_linux", "status": "PASS", "details": {"skipped_count": state["skips"]}}]}
+    ))
+    monkeypatch.setattr(ap, "_run_docker_dso_verify", lambda **kw: calls.__setitem__("docker_called", calls["docker_called"] + 1) or {
+        "rc": 0 if state["d_ok"] else 1, "status": "VERIFIED" if state["d_ok"] else "FAIL",
+        "canonical_sha256": "c1", "content_canonical_sha256": "cc1", "inputs": {"pk": "1"},
+        "survived": 0 if state["d_ok"] else 1, "caught_timeout": 0, "survived_ids": [] if state["d_ok"] else ["M-1"],
+        "elapsed_sec": 0.01, "json_path": str(out_d / "s.json"),
+    })
+    monkeypatch.setattr(ap, "_run_host_dso_verify", lambda **kw: calls.__setitem__("host_called", calls["host_called"] + 1) or {
+        "rc": 0, "status": "VERIFIED",
+        "canonical_sha256": "c1" if state["p_ok"] else "DIFF", "content_canonical_sha256": "cc1", "inputs": {"pk": "1"},
+        "survived": 0, "caught_timeout": 0, "survived_ids": [], "elapsed_sec": 0.01, "json_path": str(out_d / "h.json"),
+    })
+
+    def _expected(mode: str, req_dr: bool, out_zip_set: bool, forbid_skips: bool, reason: object, skips: int, win_ok: bool, d_ok: bool, p_ok: bool) -> tuple[int, str, bool | None, bool]:
+        if reason is not None and not str(reason).strip():
+            return 2, "INVALID_SKIP_ALLOW_REASON", None, False
+        if forbid_skips and reason is not None:
+            return 2, "CONFLICTING_LINUX_SKIP_FLAGS", None, False
+        if mode == "linux-fast-screen":
+            if req_dr:
+                return 2, "SCREEN_CANNOT_BE_DELIVERY_READY", None, False
+            if out_zip_set:
+                return 2, "SCREEN_CANNOT_WRITE_DELIVERY_ZIP", None, False
+            if skips > 0 and reason is None:
+                return 1, "LINUX_SKIPS_FORBIDDEN", None, False
+            return (0, "SCREEN_PASS_NOT_DELIVERY_READY", False, False) if d_ok else (1, "CHECK_FAIL", False, False)
+        if not out_zip_set:
+            return 2, "MISSING_OUT_ZIP", None, False
+        if not win_ok:
+            return 1, "WIN_ANALOGUE_FAILED", None, False
+        if skips > 0 and reason is None:
+            return 1, "LINUX_SKIPS_FORBIDDEN", None, False
+        if not d_ok:
+            return 1, "DOCKER_DSO_FAILED", None, False
+        return (0, "PASS", True, True) if p_ok else (1, "DUAL_CANONICAL_MISMATCH_OR_FAIL", False, True)
+
+    combos = list(itertools.product(
+        ("full", "linux-fast-screen"),
+        (False, True),
+        (False, True),
+        (False, True),
+        (None, "", "known-non-linux"),
+        (0, 1),
+        (True, False),
+        (True, False),
+        (True, False),
+    ))
+    assert len(combos) == 768
+    for mode, req_dr, oz_set, forb_sk, reason, skips, win_ok, d_ok, p_ok in combos:
+        state.update({"win_ok": win_ok, "skips": skips, "d_ok": d_ok, "p_ok": p_ok})
+        calls["host_called"] = 0
+        ns = _g1_ns(
+            calls["repo"], out_d, mode=mode, require_delivery_ready=req_dr,
+            out_zip=str(out_d / "deliv.zip") if oz_set else None,
+            forbid_linux_skips=forb_sk, allow_linux_skips_reason=reason,
+        )
+        exp_rc, exp_status, exp_dr, exp_host = _expected(mode, req_dr, oz_set, forb_sk, reason, skips, win_ok, d_ok, p_ok)
+        if exp_rc == 2:
+            with pytest.raises(ap.PipelineError) as e_inv:
+                ap._gate1_exec(ns)
+            assert e_inv.value.exit_code == 2 and e_inv.value.reason_code == exp_status
+            assert calls["host_called"] == 0
+            continue
+        rep = ap._gate1_exec(ns)
+        assert rep["exit_code"] == exp_rc and rep["overall_status"] == exp_status
+        assert (calls["host_called"] > 0) == exp_host
+        last_det = rep["checks"][-1]["details"]
+        if exp_dr is not None:
+            assert last_det["delivery_ready"] is exp_dr
+        if mode == "linux-fast-screen":
+            assert all(c["details"].get("delivery_ready") is not True for c in rep["checks"])
+        if exp_status == "SCREEN_PASS_NOT_DELIVERY_READY":
+            ap.store_stage_cache(cache_d, "gate1", "d" * 64, {"exit_code": rep["exit_code"], "overall_status": rep["overall_status"], "tested_tree_oid": "b" * 40})
+            assert not cache_d.exists()
+
+
+def test_fast_unit_gate1_cli_and_helper_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cover gate1 CLI main(), POSIX full path, fail-fast halts, _opt_path, _count_pytest_skipped, _extract_survived_ids, and _run_host_dso_verify."""
+    assert ap._opt_path(None) is None and ap._opt_path(tmp_path) == tmp_path.resolve()
+    assert ap._count_pytest_skipped("\x1b[33m3 skipped\x1b[0m, 1 passed") == 3
+    assert ap._count_pytest_skipped("5 passed in 0.1s") == 0
+    assert ap._extract_survived_ids({"mutation": {"mutants": [{"status": "CAUGHT", "id": "A"}, {"status": "SURVIVED", "mutant_id": "M-X"}]}}) == ["M-X"]
+    assert ap._extract_survived_ids({"mutation": None}) == []
+
+    # _run_host_dso_verify forwards --work-parent and maps timeout to EXIT_INTERNAL
+    seen_hcmd: list[list[str]] = []
+    with monkeypatch.context() as mp_h:
+        mp_h.setattr(ap.bounded_process, "run_bounded", lambda cmd, cwd, to, merge_stderr=False: seen_hcmd.append(list(cmd)) or ap.bounded_process.BoundedResult(0, True, None, b"", b"", "TIMEOUT"))
+        with pytest.raises(ap.PipelineError) as e_hto:
+            ap._run_host_dso_verify(repo_p=tmp_path, out_zip=tmp_path / "p.zip", dso_timeout=5.0, work_parent=tmp_path)
+        assert e_hto.value.exit_code == 3 and e_hto.value.reason_code == "HOST_DSO_TIMEOUT"
+        assert "--work-parent" in seen_hcmd[-1]
+
+    # _gate1_exec fail-fast branches (preflight, ablate, dso-pack, POSIX full mode, ANSI output_tail fallback)
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, is_win=False)
+    out_d = tmp_path / "cli_out"
+    ns_no_od = _g1_ns(calls["repo"], out_d, mode="linux-fast-screen", out_zip=None)
+    ns_no_od.out_dir = None
+    bad_namespaces = (
+        _g1_ns(calls["repo"], out_d, mode="full", out_zip=None),
+        ns_no_od,
+        _g1_ns(calls["repo"], out_d, tests=[], test_files=[]),
+    )
+    for bad_ns in bad_namespaces:
+        with pytest.raises(ap.PipelineError) as e_arg:
+            ap._resolve_gate1_plan(bad_ns)
+        assert e_arg.value.exit_code == 2
+
+    # POSIX full mode CLI via ap.main(["gate1", ...]) + ANSI skip fallback in output_tail
+    rep_posix = ap.main([
+        "gate1", "--mode", "full", "--repo", str(calls["repo"]), "--task-id", "T-POS",
+        "--out-zip", str(out_d / "pos.zip"), "--out-dir", str(out_d), "--tests", "t.py",
+        "--docker-image", "img@sha256:" + "1" * 64, "--temp-dir", str(tmp_path / "tdp"),
+        "--ablate-spec", str(tmp_path / "ab.json"), "--json-out", str(out_d / "pos.json"),
+    ])
+    assert rep_posix == 0 and calls["matrix_modes"] == ["output-form", "min-env"]
+
+    for flag in ("pre_fail", "ablate_fail", "pack_fail"):
+        calls[flag] = True
+        r_f = ap._gate1_exec(_g1_ns(calls["repo"], out_d, ablate_spec="ab.json"))
+        assert r_f["exit_code"] == 1
+        calls[flag] = False
+
+    sk_tail = ap._check_linux_skips({"checks": [{"details": {"output_tail": ["\x1b[33m4 skipped\x1b[0m"]}}]}, forbid_skips=True, allow_reason=None)
+    assert sk_tail["status"] == "FAIL" and sk_tail["details"]["skipped_count"] == 4
+
+
+def test_fast_unit_r2b_env_matrix_helpers_and_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-157 R2b (M2/S5): Direct coverage of _is_windows, _scrub_local_pytest_env extra, EMX_PATCH_MAX_REL_LEN=146, and empty --tests."""
+    assert ap._is_windows() is (os.name == "nt")
+    with monkeypatch.context() as mp_os:
+        mp_os.setattr(ap.os, "name", "nt")
+        assert ap._is_windows() is True
+        mp_os.setattr(ap.os, "name", "posix")
+        assert ap._is_windows() is False
+
+    scrubbed = ap._scrub_local_pytest_env({"PYTHONPATH": "x", "PYTEST_ADDOPTS": "y", "KEEP": "1"}, extra={"FOO": "bar"})
+    assert scrubbed == {"KEEP": "1", "PYTHONDONTWRITEBYTECODE": "1", "FOO": "bar"}
+
+    assert ap.EMX_PATCH_MAX_REL_LEN == 146
+    base_ok = tmp_path.anchor + ("a" * (47 - len(tmp_path.anchor)))
+    assert len(base_ok) == 47
+    ap.validate_temp_dir_max_path(base_ok, ap.EMX_PATCH_MAX_REL_LEN)
+    with pytest.raises(ap.PipelineError) as e_mp:
+        ap.validate_temp_dir_max_path(base_ok + "x", ap.EMX_PATCH_MAX_REL_LEN)
+    assert e_mp.value.exit_code == 2 and e_mp.value.reason_code == "MAX_PATH_EXCEEDED"
+
+    with _short_ascii_temp_dir(tmp_path, max_parent_len=15) as short_root:
+        sp = Path(short_root)
+        repo_e = sp / "repo_empty_tests"
+        repo_e.mkdir()
+        with monkeypatch.context() as mp_e:
+            mp_e.setattr(ap, "_run_git_bounded", lambda r, a, timeout=120.0: b"a" * 40 + b"\n")
+            for empty_t in (None, []):
+                ns_e = argparse.Namespace(repo=str(repo_e), base="HEAD", pytest_timeout=30.0, docker_timeout=30.0, patch=None, temp_dir=str(sp / "td"), tests=empty_t)
+                with pytest.raises(ap.PipelineError) as e_nt:
+                    ap._env_matrix_exec(ns_e)
+                assert e_nt.value.exit_code == 2 and e_nt.value.reason_code == "NO_TESTS_SPECIFIED"
+
+
+def test_fast_unit_dso_pack_stage_collect_reports_measured_elapsed_sec(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-157 R2b (N2/S7): dso_stage_collect reports measured elapsed_sec via injectable clock (no hardcoded 0.0)."""
+    with _short_ascii_temp_dir(tmp_path, max_parent_len=15) as short_root:
+        sp = Path(short_root)
+        repo = sp / "repo_n2"
+        base_n2 = _init_mini_repo(repo, {"scripts/mod.py": b"x = 1\n"})
+        fx = _build_stage_fixture(sp / "fx", base_oid=base_n2, e24=False)
+        p_n2 = _make_mini_patch(repo, {"scripts/mod.py": b"x = 2\n"}, sp / "n2.patch")
+        monkeypatch.setattr(ap, "_run_git_bounded", lambda r, a, timeout=120.0: (base_n2 + "\n").encode("utf-8"))
+        monkeypatch.setattr(ap, "check_spec_review_gate", lambda *a, **kw: {"status": "EXEMPT"})
+        monkeypatch.setattr(ap, "build_reproducible_pack", lambda *a, **kw: {"zip": "ok"})
+        monkeypatch.setattr(ap, "_STAGE_COLLECT_MONOTONIC", iter([10.0, 12.3456]).__next__)
+
+        def _fake_dam_rb(cmd, cwd, to, env=None, merge_stderr=False):
+            if "--json-out" in cmd:
+                Path(cmd[cmd.index("--json-out") + 1]).write_text(json.dumps({"summary": {"total": 0}}), encoding="utf-8", newline="\n")
+            return ap.bounded_process.BoundedResult(0, False, None, b"", b"", "OK")
+
+        monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_dam_rb)
+
+        rep_json = sp / "dp_n2.json"
+        rc = ap.main([
+            "dso-pack", "--repo", str(repo), "--task-id", fx["task_id"],
+            "--stage-dir", str(fx["stage_dir"]), "--out-zip", str(sp / "out.zip"),
+            "--collect-from-pb-out", str(fx["pb_out"]), "--plan", str(fx["plan"]),
+            "--definition", str(fx["definition"]), "--patch", str(p_n2),
+            "--json-out", str(rep_json),
+        ])
+        assert rc == 0
+        doc = json.loads(rep_json.read_text(encoding="utf-8"))
+        sc_chk = next(c for c in doc["checks"] if c["name"] == "dso_stage_collect")
+        assert sc_chk["elapsed_sec"] == 2.346
+
+
+def test_fast_unit_prepare_local_env_matrix_exec_dir_mod_add_del_parity(tmp_path: Path) -> None:
+    """B-M5 regression (M-261204-1519-SO-1 #3): simultaneous modify+add+delete patch yields identical tree OID across _prepare_local_env_matrix_exec_dir, compute_tested_tree_oid, and dso_verify apply semantics."""
+    with _short_ascii_temp_dir(tmp_path, max_parent_len=15) as short_root:
+        sp = Path(short_root)
+        repo = sp / "repo_bm5"
+        base = _init_mini_repo(
+            repo,
+            {
+                "scripts/keep_mod.py": b"v = 1\n",
+                "scripts/to_delete.py": b"gone = True\n",
+                "scripts/unchanged.py": b"stay = 1\n",
+            },
+        )
+        (repo / "scripts/keep_mod.py").write_bytes(b"v = 2\n")
+        (repo / "scripts/brand_new.py").write_bytes(b"added = True\n")
+        subprocess.run(["git", "-C", str(repo), "add", "-N", "scripts/brand_new.py"], check=True)
+        (repo / "scripts/to_delete.py").unlink()
+        diff_bytes = subprocess.check_output(["git", "-C", str(repo), "diff", "--binary", "HEAD"])
+        patch_p = sp / "mod_add_del.patch"
+        patch_p.write_bytes(diff_bytes.replace(b"\r\n", b"\n"))
+        subprocess.run(["git", "-C", str(repo), "reset", "-q", "--hard", "HEAD"], check=True)
+        subprocess.run(["git", "-C", str(repo), "clean", "-fdq"], check=True)
+
+        _, expected_tree = ap.compute_tested_tree_oid(repo, base, patch_p)
+
+        # Match dso_verify.py apply semantics (git apply --whitespace=error + git add -A + write-tree)
+        dso_clone = sp / "dso_clone"
+        subprocess.run(["git", "clone", "-q", "-c", "core.autocrlf=false", "--no-local", str(repo), str(dso_clone)], check=True)
+        subprocess.run(["git", "-C", str(dso_clone), "checkout", "-q", base], check=True)
+        subprocess.run(["git", "-C", str(dso_clone), "apply", "--whitespace=error", str(patch_p)], check=True)
+        subprocess.run(["git", "-C", str(dso_clone), "add", "-A"], check=True)
+        dso_style_tree = subprocess.check_output(["git", "-C", str(dso_clone), "write-tree"], text=True).strip()
+        assert dso_style_tree == expected_tree
+
+        td = sp / "emx_td"
+        td.mkdir()
+        with ap._prepare_local_env_matrix_exec_dir(repo, base, patch_p, str(td)) as (exec_dir, exec_tree_oid, isolated):
+            assert isolated is True
+            assert exec_tree_oid == expected_tree == dso_style_tree
+            assert (exec_dir / "scripts/keep_mod.py").read_bytes() == b"v = 2\n"
+            assert (exec_dir / "scripts/brand_new.py").read_bytes() == b"added = True\n"
+            assert not (exec_dir / "scripts/to_delete.py").exists()
+        assert not subprocess.check_output(["git", "-C", str(repo), "status", "--porcelain"]).strip()
+
+
+def test_fast_unit_env_matrix_local_rejects_dirty_or_tree_mismatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-157 R2b (N4/S2/N4b): Without --patch, dirty tree or HEAD != base fails read-only with ENV_MATRIX_TREE_MISMATCH and writes zero objects."""
+    with _short_ascii_temp_dir(tmp_path, max_parent_len=15) as short_root:
+        sp = Path(short_root)
+        repo = sp / "repo_s2"
+        base = _init_mini_repo(repo, {"scripts/tests/test_s2.py": b"def test_s2():\n    assert True\n"})
+        obj_count_before = len(list((repo / ".git" / "objects").rglob("*")))
+
+        pytest_called: list[bool] = []
+        monkeypatch.setattr(ap, "_scrub_local_pytest_env", lambda *a, **kw: pytest_called.append(True) or {})
+
+        # 1. Untracked file makes working tree dirty without mutating git objects
+        (repo / "untracked_note.txt").write_bytes(b"new untracked content not in objects\n")
+        rep_dirty = sp / "s2_dirty.json"
+        rc_dirty = ap.main(["env-matrix", "--repo", str(repo), "--base", base, "--mode", "output-form", "--tests", "scripts/tests/test_s2.py", "--temp-dir", str(sp / "td"), "--json-out", str(rep_dirty)])
+        assert rc_dirty == ap.EXIT_CHECK_FAIL
+        assert json.loads(rep_dirty.read_text(encoding="utf-8"))["overall_status"] == "ENV_MATRIX_TREE_MISMATCH"
+        assert pytest_called == []
+        assert len(list((repo / ".git" / "objects").rglob("*"))) == obj_count_before
+        (repo / "untracked_note.txt").unlink()
+
+        # 2. HEAD != base_oid mismatch
+        (repo / "scripts/tests/test_s2.py").write_bytes(b"def test_s2():\n    assert 2 == 2\n")
+        subprocess.run(["git", "-C", str(repo), "commit", "-am", "second"], check=True)
+        assert ap.main(["env-matrix", "--repo", str(repo), "--base", base, "--mode", "output-form", "--tests", "scripts/tests/test_s2.py", "--temp-dir", str(sp / "td")]) == ap.EXIT_CHECK_FAIL
+        assert pytest_called == []
+
+
+def test_fast_unit_env_matrix_local_applies_patch_and_rejects_base_pass_patch_fail(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-157 R2b (N4/S1/S5/N4a): Local modes run --patch in shared isolated clone; reject Base PASS -> patch FAIL & long temp_dir."""
+    with _short_ascii_temp_dir(tmp_path, max_parent_len=15) as short_root:
+        sp = Path(short_root)
+        # Verify clean Base without --patch sets isolated_clone=False & checkout --detach base_oid ignores newer HEAD
+        repo_fix = sp / "repo_fix"
+        base_fix = _init_mini_repo(repo_fix, {"scripts/tests/test_sample.py": b"def test_ok():\n    assert 1 == 2\n"})
+        fix_patch = _make_mini_patch(repo_fix, {"scripts/tests/test_sample.py": b"def test_ok():\n    assert 1 == 1\n"}, sp / "fix.patch")
+        _, expected_fix_oid = ap.compute_tested_tree_oid(repo_fix, base_fix, fix_patch)
+        (repo_fix / "scripts/tests/test_sample.py").write_bytes(b"def test_ok():\n    assert 3 == 4\n")
+        subprocess.run(["git", "-C", str(repo_fix), "commit", "-am", "newer_head"], check=True)
+
+        # Positive 1: Base FAIL + patch PASS (at base_fix, not newer_head) -> exit 0 in output-form & Windows min-env
+        of_json = sp / "of_fix.json"
+        rc_of = ap.main([
+            "env-matrix", "--repo", str(repo_fix), "--base", base_fix, "--patch", str(fix_patch),
+            "--mode", "output-form", "--tests", "scripts/tests/test_sample.py",
+            "--temp-dir", str(sp / "td"), "--json-out", str(of_json),
+        ])
+        assert rc_of == 0
+        of_det = json.loads(of_json.read_text(encoding="utf-8"))["checks"][0]["details"]
+        assert of_det["isolated_clone"] is True and of_det["exec_tree_oid"] == expected_fix_oid
+        assert not subprocess.check_output(["git", "-C", str(repo_fix), "status", "--porcelain"]).strip()
+
+        with monkeypatch.context() as mp_win:
+            mp_win.setattr(ap, "_is_windows", lambda: True)
+            me_json = sp / "me_fix.json"
+            rc_me = ap.main([
+                "env-matrix", "--repo", str(repo_fix), "--base", base_fix, "--patch", str(fix_patch),
+                "--mode", "min-env", "--allow-not-run-platform",
+                "--tests", "scripts/tests/test_sample.py", "--temp-dir", str(sp / "td"), "--json-out", str(me_json),
+            ])
+            assert rc_me == 0
+            wa_det = json.loads(me_json.read_text(encoding="utf-8"))["checks"][0]["details"]
+            assert wa_det["isolated_clone"] is True and wa_det["exec_tree_oid"] == expected_fix_oid
+
+        # Clean Base without --patch -> exit 0 with isolated_clone=False; whitespace-only patch -> exit 0
+        repo_reg = sp / "repo_reg"
+        base_reg = _init_mini_repo(repo_reg, {"scripts/tests/test_reg.py": b"def test_reg():\n    assert True\n"})
+        clean_json = sp / "clean_nop.json"
+        assert ap.main([
+            "env-matrix", "--repo", str(repo_reg), "--base", base_reg,
+            "--mode", "output-form", "--tests", "scripts/tests/test_reg.py",
+            "--temp-dir", str(sp / "td"), "--json-out", str(clean_json),
+        ]) == 0
+        assert json.loads(clean_json.read_text(encoding="utf-8"))["checks"][0]["details"]["isolated_clone"] is False
+
+        ws_patch = sp / "ws.patch"
+        ws_patch.write_bytes(b"   \n")
+        assert ap.main([
+            "env-matrix", "--repo", str(repo_reg), "--base", base_reg, "--patch", str(ws_patch),
+            "--mode", "output-form", "--tests", "scripts/tests/test_reg.py", "--temp-dir", str(sp / "td"),
+        ]) == 0
+
+        # Core Negative 1 (N4): Base PASS + patch FAIL -> MUST return exit 1
+        fail_patch = _make_mini_patch(repo_reg, {"scripts/tests/test_reg.py": b"def test_reg():\n    assert False\n"}, sp / "fail.patch")
+
+        rc_neg_of = ap.main([
+            "env-matrix", "--repo", str(repo_reg), "--base", base_reg, "--patch", str(fail_patch),
+            "--mode", "output-form", "--tests", "scripts/tests/test_reg.py", "--temp-dir", str(sp / "td"),
+        ])
+        assert rc_neg_of == ap.EXIT_CHECK_FAIL
+
+        with monkeypatch.context() as mp_win2:
+            mp_win2.setattr(ap, "_is_windows", lambda: True)
+            assert ap.main([
+                "env-matrix", "--repo", str(repo_reg), "--base", base_reg, "--patch", str(fail_patch),
+                "--mode", "min-env", "--allow-not-run-platform",
+                "--tests", "scripts/tests/test_reg.py", "--temp-dir", str(sp / "td"),
+            ]) == ap.EXIT_CHECK_FAIL
+
+        # Invalid/missing/empty-effect patch & S5 long-path budget enforcement with --patch (max_rel_len=146)
+        bad_patch = sp / "bad.patch"
+        bad_patch.write_text("diff --git a/missing.py b/missing.py\n--- a/missing.py\n+++ b/missing.py\n@@ -1 +1 @@\n-old\n+new\n", encoding="utf-8", newline="\n")
+        assert ap.main(["env-matrix", "--repo", str(repo_reg), "--base", base_reg, "--patch", str(sp / "no_such.patch"), "--mode", "output-form", "--tests", "scripts/tests/test_reg.py", "--temp-dir", str(sp / "td")]) == ap.EXIT_INVALID_ARGS
+        assert ap.main(["env-matrix", "--repo", str(repo_reg), "--base", base_reg, "--patch", str(bad_patch), "--mode", "output-form", "--tests", "scripts/tests/test_reg.py", "--temp-dir", str(sp / "td")]) == ap.EXIT_INVALID_ARGS
+
+        noop_patch = sp / "noop.patch"
+        noop_patch.write_text(
+            "diff --git a/scripts/tests/test_reg.py b/scripts/tests/test_reg.py\n"
+            "--- a/scripts/tests/test_reg.py\n+++ b/scripts/tests/test_reg.py\n"
+            "@@ -1,2 +1,2 @@\n-def test_reg():\n+def test_reg():\n     assert True\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        assert ap.main(["env-matrix", "--repo", str(repo_reg), "--base", base_reg, "--patch", str(noop_patch), "--mode", "output-form", "--tests", "scripts/tests/test_reg.py", "--temp-dir", str(sp / "td")]) == ap.EXIT_CHECK_FAIL
+
+        long_td = sp / ("x" * max(1, 50 - len(str(sp))))
+        assert len(str(long_td)) >= 48
+        assert ap.main(["env-matrix", "--repo", str(repo_reg), "--base", base_reg, "--patch", str(fix_patch), "--mode", "output-form", "--tests", "scripts/tests/test_reg.py", "--temp-dir", str(long_td)]) == ap.EXIT_INVALID_ARGS
+        assert not long_td.exists()
+
+
+def test_fast_unit_env_matrix_local_scrubs_pythonpath_and_pytest_addopts_prod_patch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-157 R2b (M2/N4c): Product-only --patch under caller PYTHONPATH + PYTEST_ADDOPTS=--deselect MUST fail (exit 1) in all local modes."""
+    with _short_ascii_temp_dir(tmp_path, max_parent_len=15) as short_root:
+        sp = Path(short_root)
+        repo = sp / "repo_m2"
+        base = _init_mini_repo(
+            repo,
+            {
+                "scripts/calc_mod.py": b"def compute():\n    return 42\n",
+                "scripts/tests/test_calc_mod.py": (
+                    b"import sys\nfrom pathlib import Path\n"
+                    b"sys.path.append(str(Path(__file__).resolve().parents[1]))\n"
+                    b"import calc_mod\n\n"
+                    b"def test_calc():\n    assert calc_mod.compute() == 42\n\n"
+                    b"def test_unrelated():\n    assert True\n"
+                ),
+            },
+        )
+        prod_patch = _make_mini_patch(repo, {"scripts/calc_mod.py": b"def compute():\n    return 99\n"}, sp / "prod_only.patch")
+
+        monkeypatch.setenv("PYTHONPATH", str(repo / "scripts"))
+        monkeypatch.setenv("PYTEST_ADDOPTS", "--deselect=scripts/tests/test_calc_mod.py::test_calc")
+        assert ap.main([
+            "env-matrix", "--repo", str(repo), "--base", base, "--patch", str(prod_patch),
+            "--mode", "output-form", "--tests", "scripts/tests/test_calc_mod.py", "--temp-dir", str(sp / "td"),
+        ]) == ap.EXIT_CHECK_FAIL
+
+        # Verify Win min-env and POSIX min-env both scrub PYTHONPATH and PYTEST_ADDOPTS
+        with monkeypatch.context() as mp_win:
+            mp_win.setattr(ap, "_is_windows", lambda: True)
+            assert ap.main([
+                "env-matrix", "--repo", str(repo), "--base", base, "--patch", str(prod_patch),
+                "--mode", "min-env", "--allow-not-run-platform",
+                "--tests", "scripts/tests/test_calc_mod.py", "--temp-dir", str(sp / "td"),
+            ]) == ap.EXIT_CHECK_FAIL
+
+        scrubbed_unit = ap._scrub_local_pytest_env({"PYTHONPATH": "x", "PYTEST_ADDOPTS": "y", "KEEP_ME": "z"})
+        assert scrubbed_unit == {"KEEP_ME": "z", "PYTHONDONTWRITEBYTECODE": "1"}
+
+        seen_lin_envs: list[dict[str, str]] = []
+        seen_lin_cmds: list[list[str]] = []
+        with monkeypatch.context() as mp_lin:
+            mp_lin.setattr(ap, "_is_windows", lambda: False)
+            mp_lin.setattr(ap, "_prepare_local_env_matrix_exec_dir", lambda *a: contextlib.nullcontext((repo, "a" * 40, False)))
+
+            def _fake_lin_rb(cmd, cwd, to, env=None, merge_stderr=False):
+                seen_lin_envs.append(dict(env or {}))
+                seen_lin_cmds.append(list(cmd))
+                return ap.bounded_process.BoundedResult(0, False, None, b"1 passed in 0.1s\n", b"", "OK")
+
+            mp_lin.setattr(ap.bounded_process, "run_bounded", _fake_lin_rb)
+            rc_lin = ap.main(["env-matrix", "--repo", str(repo), "--base", base, "--mode", "min-env", "--tests", "scripts/tests/test_calc_mod.py", "--temp-dir", str(sp / "td")])
+            assert rc_lin == 0 and seen_lin_envs and "PYTHONDONTWRITEBYTECODE=1" in seen_lin_cmds[-1]
+            assert seen_lin_envs[-1].get("PYTHONDONTWRITEBYTECODE") == "1"
+            assert "PYTHONPATH" not in seen_lin_envs[-1] and "PYTEST_ADDOPTS" not in seen_lin_envs[-1]
 
 
 def test_fast_unit_ensure_safe_temp_dir_rejects_without_creating(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1744,9 +2711,9 @@ def test_fast_unit_docker_finally_cp_on_fail_and_timeout(tmp_path: Path, monkeyp
     host_cmds: list[list[str]] = []
     docker_specs: list[dict[str, Any]] = []
     dual_state: dict[str, Any] = {
-        "h_doc": {"overall_status": "VERIFIED", "canonical_sha256": "h1", "content_canonical_sha256": "cc1", "mutation": {"summary": {"survived": 0, "caught_timeout": 0}}},
+        "h_doc": {"overall_status": "VERIFIED", "canonical_sha256": "h1", "content_canonical_sha256": "cc1", "inputs": {"pack_sha256": "p1"}, "mutation": {"summary": {"survived": 0, "caught_timeout": 0}}},
         "h_rc": 0, "h_to": False,
-        "d_res": {"rc": 0, "status": "VERIFIED", "canonical_sha256": "h1", "content_canonical_sha256": "cc1", "survived": 0, "caught_timeout": 0, "elapsed_sec": 0.2},
+        "d_res": {"rc": 0, "status": "VERIFIED", "canonical_sha256": "h1", "content_canonical_sha256": "cc1", "inputs": {"pack_sha256": "p1"}, "survived": 0, "caught_timeout": 0, "elapsed_sec": 0.2},
     }
 
     def _fake_host_rb(cmd, cwd, to, env=None, merge_stderr=False):
@@ -1778,7 +2745,7 @@ def test_fast_unit_docker_finally_cp_on_fail_and_timeout(tmp_path: Path, monkeyp
     dual_det = dp_doc["checks"][-1]["details"]
     assert dual_det["host"]["elapsed_sec"] == 0.123
     hcmd = host_cmds[-1]
-    assert "--test-map" in hcmd and "--accept" in hcmd and "--mutate-test-cmd" in hcmd and "--qualname" in hcmd
+    assert "--work-parent" in hcmd and "--test-map" in hcmd and "--accept" in hcmd and "--mutate-test-cmd" in hcmd and "--qualname" in hcmd
     assert docker_specs[-1]["max_mutants"] == 250 and docker_specs[-1]["qualnames"] == ["q1"] and docker_specs[-1]["out_json_path"] == dock_out_nested.resolve()
 
     # Re-run on already-existing host_dso_json_out parent & empty qualnames
@@ -1792,9 +2759,10 @@ def test_fast_unit_docker_finally_cp_on_fail_and_timeout(tmp_path: Path, monkeyp
     # Check every failure/mismatch branch of dual_dso_verify
     for mut_patch in [
         {"d_res": {**dual_state["d_res"], "content_canonical_sha256": "DIFF"}},
+        {"d_res": {**dual_state["d_res"], "inputs": {"pack_sha256": "DIFF"}}},
         {"d_res": {**dual_state["d_res"], "survived": 1}},
         {"d_res": {**dual_state["d_res"], "caught_timeout": 1}},
-        {"h_doc": {"overall_status": "VERIFIED", "canonical_sha256": "h1", "content_canonical_sha256": "cc1"}},
+        {"h_doc": {"overall_status": "VERIFIED", "canonical_sha256": "h1", "content_canonical_sha256": "cc1", "inputs": {"pack_sha256": "p1"}}},
         {"h_doc": {**dual_state["h_doc"], "mutation": {"summary": {"survived": 1, "caught_timeout": 0}}}},
         {"h_doc": {**dual_state["h_doc"], "mutation": {"summary": {"survived": 0, "caught_timeout": 1}}}},
     ]:
@@ -2624,6 +3592,8 @@ def test_fast_unit_parse_ci_artifacts_b5() -> None:
         with pytest.raises(ap.PipelineError) as eg:
             ap.parse_ci_artifacts(run_j, jobs_j, v_log, bad_g, expected_nodes=("24.21.0", "26.13.0"))
         assert eg.value.reason_code == "CI_GATEWAY_PASSED_MISMATCH"
+
+
 
 
 # --- Slower Git / CLI / Subprocess Integration Tests ---

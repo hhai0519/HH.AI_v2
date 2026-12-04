@@ -23,6 +23,7 @@ import argparse
 import ast
 from collections import Counter
 import concurrent.futures
+import contextlib
 from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib.metadata
@@ -90,7 +91,7 @@ NODE_VER_LINE_RE = re.compile(r"(?:NODE_VERSION_ACTUAL=|node:\s+)(v\d+\.\d+\.\d+
 
 LINUX_ENV_WHITELIST_KEYS = ("PATH", "HOME", "LANG", "CI", "GITHUB_ACTIONS")
 WIN_STRIP_KEYS = frozenset({"TEMP", "TMP", "TMPDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH"})
-NO_CACHE_STATUSES = frozenset({"NOT_RUN_PLATFORM", "PASS_WITH_PARALLEL_INTERFERENCE"})
+NO_CACHE_STATUSES = frozenset({"NOT_RUN_PLATFORM", "PASS_WITH_PARALLEL_INTERFERENCE", "SCREEN_PASS_NOT_DELIVERY_READY"})
 FAST_NAME_HINTS = ("fast", "unit")
 SLOW_NAME_HINTS = ("slow", "e2e", "integration", "full")
 DEFAULT_BASELINE_MAX_SEC = 120.0
@@ -106,7 +107,14 @@ ABLATE_SCRUB_ENV_KEYS = frozenset({
 })
 ABLATE_FORBIDDEN_ENV_KEYS = frozenset({"TEMP", "TMP"})
 PYTEST_DURATION_LINE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s+(?:call|setup|teardown)\s+(\S+)")
+PYTEST_SKIPPED_RE = re.compile(r"\b([1-9]\d*)\s+skipped\b")
+EMX_PATCH_MAX_REL_LEN = 146
 _DEFAULT_MONOTONIC = time.monotonic
+_STAGE_COLLECT_MONOTONIC = time.monotonic
+
+
+def _is_windows() -> bool:
+    return os.name == "nt"
 
 
 class PipelineError(Exception):
@@ -472,7 +480,7 @@ def try_load_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, *, te
 
 def store_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, payload: dict[str, Any]) -> None:
     """Atomically store Unified Cache Contract v1 entry; refuses forbidden subcommands or non-PASS states."""
-    if subcommand in ("dso-pack", "template-init", "ablate"):
+    if subcommand in ("dso-pack", "template-init", "ablate", "gate1"):
         return
     if payload.get("exit_code") != EXIT_PASS or payload.get("overall_status") in NO_CACHE_STATUSES:
         return
@@ -1044,11 +1052,66 @@ def _docker_archive_and_run(
             "docker_image_digest": docker_info.get("repo_digest") or resolved_image_id,
             "image_id": resolved_image_id,
             "uv_lock_sha256": uv_lock_sha256,
+            "skipped_count": _count_pytest_skipped(ctr_res["stdout"]),
             "output_tail": ctr_res["stdout"].splitlines()[-10:],
         }
         if copy_out:
             res_dict["artifacts_copied"] = ctr_res["artifacts_copied"]
         return res_dict
+
+
+def _count_pytest_skipped(output_text: str) -> int:
+    clean = ANSI_RE.sub("", output_text)
+    return max((int(m.group(1)) for m in PYTEST_SKIPPED_RE.finditer(clean)), default=0)
+
+
+def _scrub_local_pytest_env(base_env: dict[str, str], *, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {k: v for k, v in base_env.items() if k.upper() not in ABLATE_SCRUB_ENV_KEYS}
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    if extra:
+        env.update(extra)
+    return env
+
+
+@contextlib.contextmanager
+def _prepare_local_env_matrix_exec_dir(
+    repo_p: Path,
+    base_oid: str,
+    patch_path: Path | None,
+    temp_dir: str,
+):
+    """S1/S2/N4: Share one isolated clone for patch+write-tree+pytest, or run read-only clean check."""
+    base_tree_oid = _run_git_bounded(repo_p, ["rev-parse", f"{base_oid}^{{tree}}"]).decode("utf-8").strip()
+    if patch_path is None:
+        head_tree_oid = _run_git_bounded(repo_p, ["rev-parse", "HEAD^{tree}"]).decode("utf-8").strip()
+        status_raw = _run_git_bounded(repo_p, ["status", "--porcelain=v1", "--untracked-files=all"])
+        if head_tree_oid != base_tree_oid or bool(status_raw.strip()):
+            raise PipelineError(
+                EXIT_CHECK_FAIL,
+                "ENV_MATRIX_TREE_MISMATCH",
+                f"head={head_tree_oid} expected={base_tree_oid} dirty={bool(status_raw.strip())}",
+            )
+        yield repo_p, base_tree_oid, False
+        return
+
+    if not patch_path.is_file():
+        raise PipelineError(EXIT_INVALID_ARGS, "PATCH_NOT_FOUND", f"patch not found: {patch_path}")
+    patch_bytes = patch_path.read_bytes()
+    with tempfile.TemporaryDirectory(prefix="hhai-emx-", dir=temp_dir) as td:
+        work_clone = Path(td) / "c"
+        _clone_isolated(repo_p, work_clone, td, "GIT_CLONE_FAILED", "env-matrix isolated clone failed")
+        _run_git_bounded(work_clone, ["checkout", "-q", "--detach", base_oid])
+        if patch_bytes.strip():
+            try:
+                _run_git_bounded(work_clone, ["apply", "--index", str(patch_path)])
+            except PipelineError as exc:
+                if exc.exit_code == EXIT_INVALID_ARGS:
+                    raise PipelineError(EXIT_INVALID_ARGS, "PATCH_APPLY_FAILED", exc.detail) from None
+                raise
+        actual_tree_oid = _run_git_bounded(work_clone, ["write-tree"]).decode("utf-8").strip()
+        if patch_bytes.strip() and actual_tree_oid == base_tree_oid:
+            raise PipelineError(EXIT_CHECK_FAIL, "EMPTY_PATCH_TREE_UNCHANGED", "non-empty patch yielded unchanged tree OID")
+        yield work_clone, actual_tree_oid, True
 
 
 def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
@@ -1057,17 +1120,17 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
     base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ns.base}^" + "{commit}"]).decode("utf-8").strip()
     pytest_to = _check_positive_timeout(ns.pytest_timeout, "--pytest-timeout")
     docker_to = _check_positive_timeout(ns.docker_timeout, "--docker-timeout")
-    td_path, _ = ensure_safe_temp_dir(ns.temp_dir, [repo_p], max_rel_len=60)
+    patch_p = Path(ns.patch).resolve() if ns.patch else None
+    td_path, _ = ensure_safe_temp_dir(ns.temp_dir, [repo_p], max_rel_len=EMX_PATCH_MAX_REL_LEN if patch_p is not None else 60)
     temp_dir = str(td_path)
 
-    patch_p = Path(ns.patch).resolve() if ns.patch else None
-    _, tested_tree_oid = compute_tested_tree_oid(repo_p, base_oid, patch_p)
     test_targets = list(ns.tests or [])
     if not test_targets:
         raise PipelineError(EXIT_INVALID_ARGS, "NO_TESTS_SPECIFIED", "--tests required for env-matrix")
 
     mode = ns.mode
     if mode == "docker-linux":
+        _, tested_tree_oid = compute_tested_tree_oid(repo_p, base_oid, patch_p)
         dinfo = validate_docker_image_ref(ns.docker_image or "")
         uv_p = repo_p / "uv.lock"
         uv_sha = _lf_sha256(uv_p) if uv_p.is_file() else None
@@ -1096,14 +1159,14 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
 
     if mode == "min-env":
         checks = []
-        if os.name == "nt" and not ns.docker_image:
+        if _is_windows() and not ns.docker_image:
             # Run Windows analogue explicitly labelled windows_analogue; decide NOT_RUN_PLATFORM exit code via B-M2
-            with tempfile.TemporaryDirectory(prefix="hhai-wanalogue-", dir=temp_dir) as td:
+            with _prepare_local_env_matrix_exec_dir(repo_p, base_oid, patch_p, temp_dir) as (exec_dir, tested_tree_oid, isolated_clone), tempfile.TemporaryDirectory(prefix="hhai-wanalogue-", dir=temp_dir) as td:
                 bt = Path(td) / "bt"
                 bt.mkdir()
-                w_env = _stripped_win_env(bt)
+                w_env = _scrub_local_pytest_env(_stripped_win_env(bt))
                 w_cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", f"--basetemp={bt}", *test_targets]
-                w_res = bounded_process.run_bounded(w_cmd, str(repo_p), pytest_to, env=w_env, merge_stderr=True)
+                w_res = bounded_process.run_bounded(w_cmd, str(exec_dir), pytest_to, env=w_env, merge_stderr=True)
                 if w_res.launch_error is not None or w_res.timed_out:
                     raise PipelineError(EXIT_INTERNAL, "WIN_ANALOGUE_TIMEOUT", "windows_analogue timed out")
                 w_ok = w_res.returncode == 0
@@ -1112,7 +1175,7 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
                     "status": "PASS" if w_ok else "FAIL",
                     "reason_code": "OK" if w_ok else "WIN_ANALOGUE_FAILED",
                     "elapsed_sec": round(time.monotonic() - t0, 3),
-                    "details": {"rc": w_res.returncode, "tested_tree_oid": tested_tree_oid},
+                    "details": {"rc": w_res.returncode, "tested_tree_oid": tested_tree_oid, "exec_tree_oid": tested_tree_oid, "isolated_clone": isolated_clone},
                 })
             # B-M2: Non-Linux without Docker defaults to exit 1 CHECK_FAIL unless explicit --allow-not-run-platform (without --require-linux)
             allowed = bool(ns.allow_not_run_platform) and not bool(ns.require_linux)
@@ -1125,28 +1188,29 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
             })
             return _build_envelope(
                 subcommand="env-matrix", base_oid=base_oid, candidate_sha=None,
-                overall_status="NOT_RUN_PLATFORM" if allowed else "CHECK_FAIL",
-                exit_code=EXIT_PASS if allowed else EXIT_CHECK_FAIL,
+                overall_status="NOT_RUN_PLATFORM" if (allowed and w_ok) else "CHECK_FAIL",
+                exit_code=EXIT_PASS if (allowed and w_ok) else EXIT_CHECK_FAIL,
                 elapsed_sec=time.monotonic() - t0, checks=checks,
             )
 
-        if os.name != "nt":
+        if not _is_windows():
             # Native Linux strict env -i whitelist
-            with tempfile.TemporaryDirectory(prefix="hhai-linmin-", dir=temp_dir) as td:
+            with _prepare_local_env_matrix_exec_dir(repo_p, base_oid, patch_p, temp_dir) as (exec_dir, tested_tree_oid, isolated_clone), tempfile.TemporaryDirectory(prefix="hhai-linmin-", dir=temp_dir) as td:
                 cmd = [
                     "env", "-i",
                     f"PATH={os.environ.get('PATH', '/usr/local/bin:/usr/bin:/bin')}",
-                    "HOME=/tmp", "LANG=C.UTF-8", "CI=true", "GITHUB_ACTIONS=true",
+                    "HOME=/tmp", "LANG=C.UTF-8", "CI=true", "GITHUB_ACTIONS=true", "PYTHONDONTWRITEBYTECODE=1",
                     sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", f"--basetemp={td}", *test_targets,
                 ]
-                l_res = bounded_process.run_bounded(cmd, str(repo_p), pytest_to, merge_stderr=True)
+                l_res = bounded_process.run_bounded(cmd, str(exec_dir), pytest_to, env=_scrub_local_pytest_env(os.environ), merge_stderr=True)
                 if l_res.launch_error is not None or l_res.timed_out:
                     raise PipelineError(EXIT_INTERNAL, "LINUX_MIN_ENV_TIMEOUT", "linux min-env timed out")
                 ok = l_res.returncode == 0
-                checks = [{"name": "linux_min_env", "status": "PASS" if ok else "FAIL", "reason_code": "OK" if ok else "LINUX_MIN_ENV_FAILED", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"rc": l_res.returncode}}]
+                checks = [{"name": "linux_min_env", "status": "PASS" if ok else "FAIL", "reason_code": "OK" if ok else "LINUX_MIN_ENV_FAILED", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"rc": l_res.returncode, "exec_tree_oid": tested_tree_oid, "isolated_clone": isolated_clone, "skipped_count": _count_pytest_skipped(l_res.stdout.decode("utf-8", errors="replace"))}}]
                 return _build_envelope(subcommand="env-matrix", base_oid=base_oid, candidate_sha=None, overall_status="PASS" if ok else "CHECK_FAIL", exit_code=EXIT_PASS if ok else EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
 
         # Windows with --docker-image delegates cleanly to Docker strict env -i
+        _, tested_tree_oid = compute_tested_tree_oid(repo_p, base_oid, patch_p)
         dinfo = validate_docker_image_ref(ns.docker_image)
         res = _docker_archive_and_run(
             repo_p=repo_p, base_oid=base_oid, patch_path=patch_p, docker_info=dinfo,
@@ -1163,17 +1227,14 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
         ("FORCE_COLOR", {"FORCE_COLOR": "1"}),
         ("PY_COLORS", {"PY_COLORS": "1"}),
     ]
-    with tempfile.TemporaryDirectory(prefix="hhai-oform-", dir=temp_dir) as td:
+    with _prepare_local_env_matrix_exec_dir(repo_p, base_oid, patch_p, temp_dir) as (exec_dir, tested_tree_oid, isolated_clone), tempfile.TemporaryDirectory(prefix="hhai-oform-", dir=temp_dir) as td:
         def _run_var(name: str, extra: dict[str, str], tag: str) -> dict[str, Any]:
             vt0 = time.monotonic()
             bt = Path(td) / f"{tag}_{name}"
             bt.mkdir(parents=True, exist_ok=True)
-            v_env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS", "FORCE_COLOR", "PY_COLORS", "NO_COLOR")}
-            v_env["TEMP"] = str(bt)
-            v_env["TMP"] = str(bt)
-            v_env.update(extra)
+            v_env = _scrub_local_pytest_env(os.environ, extra={"TEMP": str(bt), "TMP": str(bt), **extra})
             v_cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", f"--basetemp={bt}", *test_targets]
-            r = bounded_process.run_bounded(v_cmd, str(repo_p), pytest_to, env=v_env, merge_stderr=True)
+            r = bounded_process.run_bounded(v_cmd, str(exec_dir), pytest_to, env=v_env, merge_stderr=True)
             return {
                 "name": name,
                 "timed_out": r.timed_out or (r.launch_error is not None),
@@ -1188,17 +1249,17 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
                 par_results.append(f.result())
 
         if any(r["timed_out"] for r in par_results):
-            checks = [{"name": "output_form_parallel", "status": "ERROR", "reason_code": "OUTPUT_FORM_TIMEOUT", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"parallel": par_results}}]
+            checks = [{"name": "output_form_parallel", "status": "ERROR", "reason_code": "OUTPUT_FORM_TIMEOUT", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"parallel": par_results, "exec_tree_oid": tested_tree_oid, "isolated_clone": isolated_clone}}]
             return _build_envelope(subcommand="env-matrix", base_oid=base_oid, candidate_sha=None, overall_status="INTERNAL_ERROR", exit_code=EXIT_INTERNAL, elapsed_sec=time.monotonic() - t0, checks=checks)
 
         if all(r["rc"] == 0 for r in par_results):
-            checks = [{"name": "output_form", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"parallel": par_results}}]
+            checks = [{"name": "output_form", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"parallel": par_results, "exec_tree_oid": tested_tree_oid, "isolated_clone": isolated_clone}}]
             return _build_envelope(subcommand="env-matrix", base_oid=base_oid, candidate_sha=None, overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks)
 
         # Sequential fallback for non-timeout failure
         seq_results = [_run_var(vname, vextra, "seq") for vname, vextra in variants]
         if any(r["timed_out"] for r in seq_results):
-            checks = [{"name": "output_form_sequential", "status": "ERROR", "reason_code": "OUTPUT_FORM_TIMEOUT", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"parallel": par_results, "sequential": seq_results}}]
+            checks = [{"name": "output_form_sequential", "status": "ERROR", "reason_code": "OUTPUT_FORM_TIMEOUT", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"parallel": par_results, "sequential": seq_results, "exec_tree_oid": tested_tree_oid, "isolated_clone": isolated_clone}}]
             return _build_envelope(subcommand="env-matrix", base_oid=base_oid, candidate_sha=None, overall_status="INTERNAL_ERROR", exit_code=EXIT_INTERNAL, elapsed_sec=time.monotonic() - t0, checks=checks)
 
         seq_ok = all(r["rc"] == 0 for r in seq_results)
@@ -1208,7 +1269,7 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
             "status": "PASS" if seq_ok else "FAIL",
             "reason_code": status_label if seq_ok else "OUTPUT_FORM_FAILED",
             "elapsed_sec": round(time.monotonic() - t0, 3),
-            "details": {"parallel": par_results, "sequential": seq_results},
+            "details": {"parallel": par_results, "sequential": seq_results, "exec_tree_oid": tested_tree_oid, "isolated_clone": isolated_clone},
         }]
         return _build_envelope(
             subcommand="env-matrix", base_oid=base_oid, candidate_sha=None,
@@ -1405,22 +1466,93 @@ def _run_docker_dso_verify(
             name_prefix="hhai-dso",
         )
         doc = json.loads(persist_j.read_text(encoding="utf-8")) if persist_j.is_file() else {}
-        msum = (doc.get("mutation") or {}).get("summary") or {}
-        return {
-            "rc": ctr_res["rc"],
-            "status": doc.get("overall_status"),
-            "canonical_sha256": doc.get("canonical_sha256"),
-            "content_canonical_sha256": doc.get("content_canonical_sha256"),
-            "survived": msum.get("survived"),
-            "caught_timeout": msum.get("caught_timeout"),
-            "elapsed_sec": round(time.monotonic() - dt0, 3),
-            "json_path": str(out_json_path) if out_json_path is not None else None,
-            "artifacts_copied": ctr_res["artifacts_copied"],
-        }
+        return _format_dso_result(
+            ctr_res["rc"], doc, time.monotonic() - dt0, out_json_path,
+            extra={"artifacts_copied": ctr_res["artifacts_copied"]},
+        )
 
 
-def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
+def _extract_survived_ids(doc: dict[str, Any]) -> list[str]:
+    mut = doc.get("mutation") or {}
+    items = mut.get("survived") if "survived" in mut else [
+        m for m in (mut.get("mutants") or []) if m.get("status") == "SURVIVED"
+    ]
+    return [str(m.get("id", m.get("mutant_id", ""))) for m in (items or ())]
+
+
+def _format_dso_result(
+    rc: int,
+    doc: dict[str, Any],
+    elapsed_sec: float,
+    out_json_path: Path | None,
+    *,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    ms = (doc.get("mutation") or {}).get("summary") or {}
+    res: dict[str, Any] = {
+        "rc": rc,
+        "status": doc.get("overall_status"),
+        "canonical_sha256": doc.get("canonical_sha256"),
+        "content_canonical_sha256": doc.get("content_canonical_sha256"),
+        "inputs": doc.get("inputs") or {},
+        "survived": ms.get("survived"),
+        "caught_timeout": ms.get("caught_timeout"),
+        "survived_ids": _extract_survived_ids(doc),
+        "elapsed_sec": round(elapsed_sec, 3),
+        "json_path": str(out_json_path) if out_json_path is not None else None,
+    }
+    if extra:
+        res.update(extra)
+    return res
+
+
+def _run_host_dso_verify(
+    *,
+    repo_p: Path,
+    out_zip: Path,
+    dso_timeout: float,
+    work_parent: Path | None = None,
+    qualnames: list[str] | tuple[str, ...] = (),
+    max_mutants: int = 400,
+    mutate_workers: str = "2",
+    test_map_path: Path | None = None,
+    mutate_test_cmd: str | None = None,
+    accept_path: Path | None = None,
+    out_json_path: Path | None = None,
+) -> dict[str, Any]:
+    """Execute Base dso_verify on the host with optional bounded --work-parent."""
+    ht0 = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix="hhai-dsoh-") as htd:
+        out_j = out_json_path or (Path(htd) / "host_dso.json")
+        out_j.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            sys.executable, str(repo_p / "scripts/dso_verify.py"),
+            "--repo", str(repo_p), "--pack", str(out_zip),
+            "--mutate-workers", str(mutate_workers), "--max-mutants", str(max_mutants), "--json-out", str(out_j),
+        ]
+        for flag, val in (("--work-parent", work_parent), ("--test-map", test_map_path), ("--accept", accept_path), ("--mutate-test-cmd", mutate_test_cmd)):
+            if val:
+                cmd.extend([flag, str(val)])
+        for q in qualnames:
+            cmd.extend(["--qualname", q])
+        r = bounded_process.run_bounded(cmd, str(repo_p), dso_timeout, merge_stderr=True)
+        if r.launch_error is not None or r.timed_out:
+            raise PipelineError(EXIT_INTERNAL, "HOST_DSO_TIMEOUT", "host dso_verify timed out")
+        doc = json.loads(out_j.read_text(encoding="utf-8")) if out_j.is_file() else {}
+        return _format_dso_result(r.returncode, doc, time.monotonic() - ht0, out_json_path)
+
+
+def _check_dual_dso_parity(host_res: dict[str, Any], docker_res: dict[str, Any]) -> bool:
+    """Enforce dual-env parity across status, mutation counts, canonical hashes, and inputs dict."""
+    if not (_dso_verified_ok(host_res) and _dso_verified_ok(docker_res)):
+        return False
+    keys = ("canonical_sha256", "content_canonical_sha256", "inputs")
+    return isinstance(host_res.get("inputs"), dict) and all(host_res.get(k) and host_res.get(k) == docker_res.get(k) for k in keys)
+
+
+def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = None) -> dict[str, Any]:
     t0 = time.monotonic()
+    sc_clock = stage_collect_monotonic or _STAGE_COLLECT_MONOTONIC
     repo_p = Path(ns.repo).resolve()
     base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ns.base}^" + "{commit}"]).decode("utf-8").strip()
     out_zip = Path(ns.out_zip).resolve()
@@ -1430,6 +1562,7 @@ def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
     if ns.collect_from_pb_out:
         if not ns.plan or not ns.definition or not ns.patch:
             raise PipelineError(EXIT_INVALID_ARGS, "STAGE_COLLECT_ARGS_MISSING", "--collect-from-pb-out requires --plan, --definition, and --patch")
+        t_sc = sc_clock()
         c_info = collect_dso_stage(
             pb_out_dir=ns.collect_from_pb_out,
             plan_path=ns.plan,
@@ -1442,8 +1575,9 @@ def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
             e24_discover_path=ns.e24_discover,
             evidence_files=ns.evidence_files,
         )
+        sc_elapsed = round(max(0.0, sc_clock() - t_sc), 3)
         stage_dir = Path(c_info["stage_dir"])
-        checks.append({"name": "dso_stage_collect", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": c_info})
+        checks.append({"name": "dso_stage_collect", "status": "PASS", "reason_code": "OK", "elapsed_sec": sc_elapsed, "details": c_info})
     else:
         stage_dir = validate_external_dir(ns.stage_dir, [repo_p], "--stage-dir")
     # Changed paths list (from patch or --changed-files)
@@ -1579,37 +1713,14 @@ def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
         dinfo = validate_docker_image_ref(ns.docker_image or "")
         host_j_out = Path(ns.host_dso_json_out).resolve() if ns.host_dso_json_out else None
         docker_j_out = Path(ns.docker_dso_json_out).resolve() if ns.docker_dso_json_out else None
+        wp_path = Path(ns.temp_dir).resolve() if ns.temp_dir else None
 
         def _run_host_dso() -> dict[str, Any]:
-            ht0 = time.monotonic()
-            with tempfile.TemporaryDirectory(prefix="hhai-dsoh-") as htd:
-                out_j = host_j_out if host_j_out is not None else (Path(htd) / "host_dso.json")
-                out_j.parent.mkdir(parents=True, exist_ok=True)
-                cmd = [
-                    sys.executable, str(repo_p / "scripts/dso_verify.py"),
-                    "--repo", str(repo_p), "--pack", str(out_zip),
-                    "--mutate-workers", "2", "--max-mutants", str(ns.max_mutants), "--json-out", str(out_j),
-                ]
-                if test_map_p is not None:
-                    cmd.extend(["--test-map", str(test_map_p)])
-                if accept_p is not None:
-                    cmd.extend(["--accept", str(accept_p)])
-                if ns.mutate_test_cmd:
-                    cmd.extend(["--mutate-test-cmd", ns.mutate_test_cmd])
-                for q in ns.qualnames or []:
-                    cmd.extend(["--qualname", q])
-                r = bounded_process.run_bounded(cmd, str(repo_p), dso_to, merge_stderr=True)
-                if r.launch_error is not None or r.timed_out:
-                    raise PipelineError(EXIT_INTERNAL, "HOST_DSO_TIMEOUT", "host dso_verify timed out")
-                doc = json.loads(out_j.read_text(encoding="utf-8")) if out_j.is_file() else {}
-                ms = (doc.get("mutation") or {}).get("summary") or {}
-                return {
-                    "rc": r.returncode, "status": doc.get("overall_status"),
-                    "canonical_sha256": doc.get("canonical_sha256"),
-                    "content_canonical_sha256": doc.get("content_canonical_sha256"),
-                    "survived": ms.get("survived"), "caught_timeout": ms.get("caught_timeout"),
-                    "elapsed_sec": round(time.monotonic() - ht0, 3),
-                }
+            return _run_host_dso_verify(
+                repo_p=repo_p, out_zip=out_zip, dso_timeout=dso_to, work_parent=wp_path,
+                qualnames=ns.qualnames or (), max_mutants=ns.max_mutants, test_map_path=test_map_p,
+                mutate_test_cmd=ns.mutate_test_cmd, accept_path=accept_p, out_json_path=host_j_out,
+            )
 
         def _run_docker_dso() -> dict[str, Any]:
             return _run_docker_dso_verify(
@@ -1628,19 +1739,7 @@ def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
             h_res = _run_host_dso()
             d_res = _run_docker_dso()
 
-        parity = (
-            h_res.get("rc") == 0
-            and d_res.get("rc") == 0
-            and h_res.get("status") == "VERIFIED"
-            and d_res.get("status") == "VERIFIED"
-            and h_res.get("survived") == 0
-            and d_res.get("survived") == 0
-            and h_res.get("caught_timeout") == 0
-            and d_res.get("caught_timeout") == 0
-            and bool(h_res.get("canonical_sha256"))
-            and h_res.get("canonical_sha256") == d_res.get("canonical_sha256")
-            and h_res.get("content_canonical_sha256") == d_res.get("content_canonical_sha256")
-        )
+        parity = _check_dual_dso_parity(h_res, d_res)
         checks.append({
             "name": "dual_dso_verify",
             "status": "PASS" if parity else "FAIL",
@@ -1652,6 +1751,193 @@ def _dso_pack_exec(ns: argparse.Namespace) -> dict[str, Any]:
             return _build_envelope(subcommand="dso-pack", base_oid=base_oid, candidate_sha=None, overall_status="CHECK_FAIL", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
 
     return _build_envelope(subcommand="dso-pack", base_oid=base_oid, candidate_sha=None, overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks)
+
+
+def _opt_path(val: str | Path | None) -> Path | None:
+    return Path(val).resolve() if val else None
+
+
+def _gate1_chk(name: str, ok: bool, ok_code: str, fail_code: str, elapsed_sec: float, details: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "name": name,
+        "status": "PASS" if ok else "FAIL",
+        "reason_code": ok_code if ok else fail_code,
+        "elapsed_sec": elapsed_sec,
+        "details": details,
+    }
+
+
+def _resolve_gate1_plan(ns: argparse.Namespace) -> dict[str, Any]:
+    """Validate gate1 mode/CLI invariants (M1, N2 skip flags, S3 conflict check) fail-closed."""
+    mode = ns.mode
+    allow_reason = ns.allow_linux_skips_reason
+    reason_clean = None if allow_reason is None else allow_reason.strip()
+    if reason_clean == "":
+        raise PipelineError(EXIT_INVALID_ARGS, "INVALID_SKIP_ALLOW_REASON", "--allow-linux-skips-reason must be non-empty")
+    if ns.forbid_linux_skips and allow_reason is not None:
+        raise PipelineError(EXIT_INVALID_ARGS, "CONFLICTING_LINUX_SKIP_FLAGS", "cannot combine --forbid-linux-skips with --allow-linux-skips-reason")
+    out_dir = _opt_path(ns.out_dir)
+    target_zip = _opt_path(ns.out_zip)
+    if mode == "linux-fast-screen":
+        if ns.require_delivery_ready:
+            raise PipelineError(EXIT_INVALID_ARGS, "SCREEN_CANNOT_BE_DELIVERY_READY", "linux-fast-screen cannot satisfy --require-delivery-ready")
+        if target_zip is not None:
+            raise PipelineError(EXIT_INVALID_ARGS, "SCREEN_CANNOT_WRITE_DELIVERY_ZIP", "linux-fast-screen cannot write --out-zip")
+        if out_dir is None:
+            raise PipelineError(EXIT_INVALID_ARGS, "MISSING_OUT_DIR", "--out-dir required for --mode linux-fast-screen")
+        target_zip = out_dir / f"screen-{ns.task_id}.zip"
+    else:
+        if target_zip is None:
+            raise PipelineError(EXIT_INVALID_ARGS, "MISSING_OUT_ZIP", "--out-zip required for --mode full")
+        out_dir = out_dir or target_zip.parent
+    test_targets = list(ns.tests or ns.test_files or [])
+    if not test_targets:
+        raise PipelineError(EXIT_INVALID_ARGS, "NO_TESTS_SPECIFIED", "--tests or --test-files required for gate1")
+    return {
+        "mode": mode, "out_dir": out_dir, "target_zip": target_zip, "test_targets": test_targets,
+        "forbid_skips": reason_clean is None,
+        "allow_reason": reason_clean,
+    }
+
+
+def _check_linux_skips(linux_rep: dict[str, Any], *, forbid_skips: bool, allow_reason: str | None) -> dict[str, Any]:
+    """N2/S6: Enforce zero Linux skipped tests unless explicit non-empty reason provided."""
+    skipped = max(
+        (
+            det["skipped_count"] if isinstance(det.get("skipped_count"), int)
+            else _count_pytest_skipped("\n".join(str(ln) for ln in det.get("output_tail", ())))
+            for det in ((chk.get("details") or {}) for chk in (linux_rep.get("checks") or ()))
+        ),
+        default=0,
+    )
+    bad = skipped > 0 and forbid_skips
+    return _gate1_chk("linux_skips_guard", not bad, "OK", "LINUX_SKIPS_FORBIDDEN", 0.0, {"skipped_count": skipped, "allow_linux_skips_reason": allow_reason})
+
+
+def _dso_verified_ok(res: dict[str, Any]) -> bool:
+    return (res.get("rc"), res.get("status"), res.get("survived"), res.get("caught_timeout")) == (0, "VERIFIED", 0, 0)
+
+
+class _Gate1Halt(Exception):
+    def __init__(self, status_label: str, code: int) -> None:
+        self.status_label = status_label
+        self.code = code
+
+
+_G1_NONE_KEYS = (
+    "patch", "plan", "definition", "prompt", "pb_out", "stage_dir", "e24_discover",
+    "files", "tab_allowlist", "temp_dir", "cache_dir", "spec_review_ref",
+    "spec_file_sha256", "closed_loop_exempt", "test_files", "fast_tests", "changed_files",
+    "docker_image", "deps_volume", "test_map", "mutate_test_cmd", "accept", "ablate_spec",
+    "base_matrix_json", "host_dso_json_out", "docker_dso_json_out", "docker_artifact_json_out",
+)
+
+
+def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    """TD-157 R2b: Integrated Gate 1 entrypoint (--mode full or linux-fast-screen)."""
+    t0 = time.monotonic()
+    plan = _resolve_gate1_plan(ns)
+    repo_p = Path(ns.repo).resolve()
+    base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ns.base}^" + "{commit}"]).decode("utf-8").strip()
+    out_dir = validate_external_dir(plan["out_dir"], [repo_p], "--out-dir")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    base_ns: dict[str, Any] = {k: None for k in _G1_NONE_KEYS}
+    base_ns.update({
+        "evidence_files": [], "qualnames": (), "max_mutants": 400, "zip_entry_time": "fixed",
+        "ast_guard_timeout": DEFAULT_AST_GUARD_TIMEOUT, "fast_timeout": DEFAULT_PYTEST_TIMEOUT,
+        "pytest_timeout": DEFAULT_PYTEST_TIMEOUT, "docker_timeout": DEFAULT_DOCKER_TIMEOUT,
+        "baseline_max_sec": DEFAULT_BASELINE_MAX_SEC, "baseline_probe_timeout": DEFAULT_BASELINE_PROBE_TIMEOUT,
+        "dso_verify_timeout": DEFAULT_DSO_VERIFY_TIMEOUT,
+        "prepare_deps_volume": 0, "allow_not_run_platform": 0, "require_linux": 0,
+        "run_dual_dso_verify": 0, "parallel_dual": 0,
+    })
+    base_ns.update(vars(ns))
+    stage_forb = [Path(base_ns["stage_dir"])] if base_ns["stage_dir"] else []
+    td_path, _ = ensure_safe_temp_dir(base_ns["temp_dir"], [repo_p, out_dir, *stage_forb], max_rel_len=146)
+
+    checks: list[dict[str, Any]] = []
+    mode = plan["mode"]
+
+    def _ret(status_label: str, code: int) -> dict[str, Any]:
+        return _build_envelope(
+            subcommand="gate1", base_oid=base_oid, candidate_sha=None,
+            overall_status=status_label, exit_code=code, elapsed_sec=time.monotonic() - t0, checks=checks,
+        )
+
+    def _step(name: str, rep: dict[str, Any], *, details: dict[str, Any] | None = None) -> dict[str, Any]:
+        ok = rep["exit_code"] == EXIT_PASS
+        checks.append(_gate1_chk(name, ok, rep["overall_status"], rep["overall_status"], rep["elapsed_sec"], details or {"checks": rep["checks"]}))
+        if not ok:
+            raise _Gate1Halt(rep["overall_status"], rep["exit_code"])
+        return rep
+
+    def _sub_ns(**over: Any) -> argparse.Namespace:
+        return argparse.Namespace(**{**base_ns, "repo": str(repo_p), "base": base_oid, "temp_dir": str(td_path), **over})
+
+    try:
+        _step("preflight_lint", _preflight_lint_exec(_sub_ns(max_rel_len=146)))
+        if base_ns["ablate_spec"]:
+            _step("ablate", run_declarative_ablations(repo=repo_p, base_oid=base_oid, spec_path=base_ns["ablate_spec"], patch_path=base_ns["patch"], temp_dir=td_path))
+
+        if mode == "linux-fast-screen":
+            linux_rep = _step("docker_linux_matrix", _env_matrix_exec(_sub_ns(mode="docker-linux", tests=plan["test_targets"])))
+        else:
+            _step("output_form_matrix", _env_matrix_exec(_sub_ns(mode="output-form", tests=plan["test_targets"])))
+            if _is_windows():
+                min_rep = _env_matrix_exec(_sub_ns(mode="min-env", tests=plan["test_targets"], allow_not_run_platform=1, docker_image=None))
+                wa_chk = next((c for c in min_rep["checks"] if c.get("name") == "windows_analogue"), {})
+                wa_ok = wa_chk.get("status") == "PASS"
+                checks.append(_gate1_chk("windows_analogue", wa_ok, "OK", "WIN_ANALOGUE_FAILED", min_rep["elapsed_sec"], wa_chk))
+                if not wa_ok:
+                    raise _Gate1Halt("WIN_ANALOGUE_FAILED", EXIT_CHECK_FAIL)
+                linux_rep = _step("docker_linux_matrix", _env_matrix_exec(_sub_ns(mode="docker-linux", tests=plan["test_targets"])))
+            else:
+                linux_rep = _step("linux_min_env_matrix", _env_matrix_exec(_sub_ns(mode="min-env", tests=plan["test_targets"], require_linux=1)))
+
+        skip_chk = _check_linux_skips(linux_rep, forbid_skips=plan["forbid_skips"], allow_reason=plan["allow_reason"])
+        checks.append(skip_chk)
+        if skip_chk["status"] != "PASS":
+            raise _Gate1Halt("LINUX_SKIPS_FORBIDDEN", EXIT_CHECK_FAIL)
+
+        cand_mat_p = out_dir / "cand_matrix.json"
+        cand_mat_p.write_bytes((json.dumps(linux_rep, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        stage_dir_arg = base_ns["stage_dir"] or str(out_dir / "dso_stage")
+        _step(
+            "dso_pack",
+            _dso_pack_exec(_sub_ns(stage_dir=stage_dir_arg, out_zip=str(plan["target_zip"]), cand_matrix_json=str(cand_mat_p), collect_from_pb_out=base_ns["pb_out"], run_dual_dso_verify=0)),
+            details={"out_zip": str(plan["target_zip"])},
+        )
+    except _Gate1Halt as halt:
+        return _ret(halt.status_label, halt.code)
+
+    dso_common = {
+        "repo_p": repo_p, "out_zip": plan["target_zip"],
+        "dso_timeout": _check_positive_timeout(base_ns["dso_verify_timeout"], "--dso-verify-timeout"),
+        "qualnames": base_ns["qualnames"], "max_mutants": base_ns["max_mutants"],
+        "test_map_path": _opt_path(base_ns["test_map"]),
+        "mutate_test_cmd": base_ns["mutate_test_cmd"],
+        "accept_path": _opt_path(base_ns["accept"]),
+    }
+    dinfo = validate_docker_image_ref(base_ns["docker_image"] or "")
+
+    if mode == "linux-fast-screen":
+        scr_json = out_dir / "dso_linux_screen.json"
+        d_res = _run_docker_dso_verify(**dso_common, base_oid=base_oid, docker_info=dinfo, out_json_path=scr_json)
+        scr_ok = _dso_verified_ok(d_res)
+        det = {"delivery_ready": bool(), "screen_zip": str(plan["target_zip"]), "json_path": d_res["json_path"], "survived_ids": d_res["survived_ids"], "docker": d_res}
+        checks.append(_gate1_chk("dso_linux_screen", scr_ok, "SCREEN_PASS_NOT_DELIVERY_READY", "SCREEN_DSO_FAILED", d_res["elapsed_sec"], det))
+        return _ret("SCREEN_PASS_NOT_DELIVERY_READY", EXIT_PASS) if scr_ok else _ret("CHECK_FAIL", EXIT_CHECK_FAIL)
+
+    d_res = _run_docker_dso_verify(**dso_common, base_oid=base_oid, docker_info=dinfo, out_json_path=out_dir / "dso_docker.json")
+    d_ok = _dso_verified_ok(d_res)
+    checks.append(_gate1_chk("docker_dso_verify", d_ok, "OK", "DOCKER_DSO_FAILED", d_res["elapsed_sec"], d_res))
+    if not d_ok:
+        return _ret("DOCKER_DSO_FAILED", EXIT_CHECK_FAIL)
+
+    h_res = _run_host_dso_verify(**dso_common, work_parent=td_path, out_json_path=out_dir / "dso_host.json")
+    parity = _check_dual_dso_parity(h_res, d_res)
+    checks.append(_gate1_chk("dual_dso_verify", parity, "OK", "DUAL_CANONICAL_MISMATCH_OR_FAIL", h_res["elapsed_sec"], {"delivery_ready": parity, "host": h_res, "docker": d_res}))
+    return _ret("PASS", EXIT_PASS) if parity else _ret("DUAL_CANONICAL_MISMATCH_OR_FAIL", EXIT_CHECK_FAIL)
 
 
 def _ci_parse_exec(ns: argparse.Namespace) -> dict[str, Any]:
@@ -2204,6 +2490,31 @@ def _ablate_exec(ns: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+_GATE1_ARG_SPECS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
+    (("--mode",), {"choices": ["full", "linux-fast-screen"], "required": True}),
+    (("--repo",), {"default": "."}), (("--base",), {"default": "HEAD"}),
+    (("--task-id",), {"required": True}), (("--out-zip",), {}), (("--out-dir",), {}),
+    (("--stage-dir",), {}), (("--pb-out",), {}), (("--patch",), {}), (("--plan",), {}),
+    (("--definition",), {}), (("--prompt",), {}), (("--e24-discover",), {}),
+    (("--evidence-file",), {"dest": "evidence_files", "action": "append", "default": []}),
+    (("--temp-dir",), {}), (("--spec-review-ref",), {}), (("--spec-file-sha256",), {}),
+    (("--closed-loop-exempt",), {}), (("--test-files",), {"nargs": "*"}),
+    (("--fast-tests",), {"nargs": "*"}), (("--tests",), {"nargs": "*"}),
+    (("--docker-image",), {}), (("--deps-volume",), {}),
+    (("--prepare-deps-volume",), {"action": "store_true"}),
+    (("--max-mutants",), {"type": int, "default": 400}),
+    (("--qualname",), {"dest": "qualnames", "action": "append", "default": []}),
+    (("--test-map",), {}), (("--baseline-max-sec",), {"type": float, "default": DEFAULT_BASELINE_MAX_SEC}),
+    (("--baseline-probe-timeout",), {"type": float, "default": DEFAULT_BASELINE_PROBE_TIMEOUT}),
+    (("--mutate-test-cmd",), {}), (("--accept",), {}), (("--ablate-spec",), {}),
+    (("--zip-entry-time",), {"choices": ["fixed", "taiwan"], "default": "fixed"}),
+    (("--dso-verify-timeout",), {"type": float, "default": DEFAULT_DSO_VERIFY_TIMEOUT}),
+    (("--require-delivery-ready",), {"action": "store_true"}),
+    (("--allow-linux-skips-reason",), {}), (("--forbid-linux-skips",), {"action": "store_true"}),
+    (("--json-out",), {}),
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Unified Auditor Pipeline CLI (TD-144b)")
     sub = ap.add_subparsers(dest="subcommand", required=True)
@@ -2309,6 +2620,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_ti.add_argument("--out-dir", required=True)
     p_ti.add_argument("--json-out")
 
+    p_g1 = sub.add_parser("gate1", help="Integrated Gate 1 entrypoint (--mode full or linux-fast-screen)")
+    for flags, kw in _GATE1_ARG_SPECS:
+        p_g1.add_argument(*flags, **kw)
+
     return ap
 
 
@@ -2327,6 +2642,7 @@ def main(argv: list[str] | None = None) -> int:
         "ablate": _ablate_exec,
         "ci-parse": _ci_parse_exec,
         "template-init": _template_init_exec,
+        "gate1": _gate1_exec,
     }
     try:
         report = handlers[ns.subcommand](ns)

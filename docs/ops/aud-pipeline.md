@@ -1,11 +1,11 @@
 # 審查官管線統一 CLI 規格與操作手冊（`scripts/aud_pipeline.py`）
 
-- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a`）
-- 權威約束：對 `--repo` 嚴格唯讀；全部子行程一律透過 `scripts/bounded_process.py::run_bounded` 執行（禁止裸用 `subprocess.run`/`Popen`，亦絕不讀取或引用 `KILL_TREE_SIGNALLED`）。
+- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a/R2b`）
+- 權威約束：對 `--repo` 嚴格唯讀；全部子行程一律透過 `scripts/bounded_process.py::run_bounded` 執行（禁止裸用 `subprocess.run`/`Popen`、`os.chdir`，亦絕不讀取或引用 `KILL_TREE_SIGNALLED`）。
 
 ---
 
-## 一、六個子命令與核心契約
+## 一、七個子命令與核心契約
 
 ### 1. `preflight-lint`
 - **最小成本優先（R2）**：依序先跑秒級唯讀與 AST 檢查，再進隔離複本狀態閘門：
@@ -17,8 +17,12 @@
 
 ### 2. `env-matrix`
 支援三種模式：
+- **本機模式隔離執行與環境清除（`TD-157 R2b`：`N4`＋`M2`＋`S1`＋`S2`＋`S5`）**：
+  - 傳入 `--patch <p>` 時，`_prepare_local_env_matrix_exec_dir` 與 `compute_tested_tree_oid` 共用同一個隔離 clone（`hhai-emx-XXXXXXXX\c`，`S5` 將 `max_rel_len` 預算擴為 `146`），依序切離 `base_oid`、套用 `--patch`（失敗 exit `2` `PATCH_APPLY_FAILED`）、計算 `write-tree` 並於同一份 `work_clone` 上執行 `output-form`、Win `min-env` 或原生 Linux `min-env`（`isolated_clone=True`、`exec_tree_oid`），全程零改動 `--repo`。
+  - 未傳 `--patch` 時采純唯讀檢查（`S2`）：驗證 `rev-parse HEAD^{tree} == base_oid^{tree}` 且 `git --no-optional-locks status --porcelain=v1 --untracked-files=all` 為空（不符即於執行 pytest 前 exit `1` `ENV_MATRIX_TREE_MISMATCH`），絕不寫入 `repo/.git/index` 或 `objects`。
+  - 本機三種模式（`output-form`、Win `min-env`、Linux 原生 `min-env`）執行 pytest 前，一律透過 `_scrub_local_pytest_env` 移除 `ABLATE_SCRUB_ENV_KEYS`（含 `PYTHONPATH` 與 `PYTEST_ADDOPTS`）（`M2`）。
 - `--mode min-env`：
-  - Linux 嚴格 `env -i` 白名單：僅保留 `PATH`、`HOME`、`LANG=C.UTF-8`、`CI=true`、`GITHUB_ACTIONS=true`（絕不設定 `LC_ALL`、`PYTHONUTF8`、`PYTHONIOENCODING`、`PYTHONDONTWRITEBYTECODE`、`TEMP`、`TMP`、`TMPDIR`）。
+  - Linux 嚴格 `env -i` 白名單：僅保留 `PATH`、`HOME`、`LANG=C.UTF-8`、`CI=true`、`GITHUB_ACTIONS=true` 與 `PYTHONDONTWRITEBYTECODE=1`（防止無 `--patch` 唯讀檢查於 `--repo` 寫入 `__pycache__/*.pyc`，同時絕不設定 `LC_ALL`、`PYTHONUTF8`、`PYTHONIOENCODING`、`TEMP`、`TMP`、`TMPDIR`）。
   - Windows 原生環境另記於獨立 `windows_analogue` 欄（移除 `TEMP`/`TMP`/`TMPDIR`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`HOMEDRIVE`/`HOMEPATH`），絕不冒充 Linux。
   - **非靜默 `NOT_RUN_PLATFORM`（B-M2）**：非 Linux 無可用 Docker 時**預設回 exit `1`（`CHECK_FAIL`）**；僅當明確傳入 `--allow-not-run-platform` 且未傳 `--require-linux` 時回 exit `0`（`overall_status="NOT_RUN_PLATFORM"`）。D-SO 流程固定帶 `--require-linux`。
 - `--mode docker-linux`（**B-M1／N-2／Q1**）：
@@ -30,13 +34,13 @@
   - 分別在 `CLEAN`、`CI=true`、`FORCE_COLOR=1`、`PY_COLORS=1` 下以獨立 `--basetemp` 執行測試。預設平行執行，若出現非逾時失敗則依序重跑並記錄雙結果（皆通過時回 exit `0`、`overall_status="PASS_WITH_PARALLEL_INTERFERENCE"` 且禁止寫入快取）。
 
 ### 3. `dso-pack`
-- **`TD-157 R2a` `dso_stage` 自動收集（`collect_dso_stage`／`--collect-from-pb-out`）**：可搭配 `--plan`、`--definition`、`--patch`、選用 `--e24-discover` 與可重複 `--evidence-file` 自動組裝乾淨暫存目錄；嚴格只接受「不存在或空的」`--stage-dir`（否則 exit `2` `STAGE_DIR_NOT_EMPTY`，杜絕前批 `evidence/` 或 `authors/` 殘留混入新包）；交叉驗證 `plan.json`、`definition.json`、`pb_out` 提示詞與 CLI `task_id`/`base_oid` 一致；將 `prompt_builder` 扁平 `authors.json` 轉為 `dso_verify` 結構化 `authors.json` 並對 `authored/` 每檔實算原始 SHA-256（不符 exit `1` `STAGE_AUTHOR_SHA_MISMATCH`）；當 `e24=true` 卻缺 `e24_discover.json` 時回 exit `2` `STAGE_E24_DISCOVER_MISSING`。
+- **`TD-157 R2a/R2b` `dso_stage` 自動收集（`collect_dso_stage`／`--collect-from-pb-out`）**：可搭配 `--plan`、`--definition`、`--patch`、選用 `--e24-discover` 與可重複 `--evidence-file` 自動組裝乾淨暫存目錄；嚴格只接受「不存在或空的」`--stage-dir`（否則 exit `2` `STAGE_DIR_NOT_EMPTY`，杜絕前批 `evidence/` 或 `authors/` 殘留混入新包）；交叉驗證 `plan.json`、`definition.json`、`pb_out` 提示詞與 CLI `task_id`/`base_oid` 一致；將 `prompt_builder` 扁平 `authors.json` 轉為 `dso_verify` 結構化 `authors.json` 並對 `authored/` 每檔實算原始 SHA-256（不符 exit `1` `STAGE_AUTHOR_SHA_MISMATCH`）；當 `e24=true` 卻缺 `e24_discover.json` 時回 exit `2` `STAGE_E24_DISCOVER_MISSING`。`dso_stage_collect` 步驟以模組層級時鐘（`_STAGE_COLLECT_MONOTONIC`／`stage_collect_monotonic`，`N2`＋`S7`）實測 `elapsed_sec`（不再硬編碼 `0.0`）。
 - **`TD-153`（3）`SPEC_TABLES` 門檻（`check_spec_review_gate`）**：當變更檔案或補丁觸及 `scripts/` 且未帶 `--closed-loop-exempt <reason>` 時，強制要求 `--spec-review-ref`（`M-YYMMDD-HHMM-...`）與 `--spec-file-sha256`（64-hex），缺者回 exit `1`（`MISSING_SPEC_REVIEW_GATE`）。
 - **`TD-153`（1）＋`TD-157 (4)` 突變前檢核**：執行 `check_test_order_fast_first`（以 `name.lower().split("_")` 依底線區段精準比對 `FAST_NAME_HINTS`／`SLOW_NAME_HINTS`，避免 `junit`/`breakfast`/`helpful` 子字串誤判，同時保留 `fast_names` 覆寫）確保快速單元測試位於慢速整合測試之前，並在需要時先以相同 `--max-mutants`／`--qualname` 執行 Base `diff_ast_mutate.py --list`，寫入 `mutant_list_count`。
 - **`TD-157 (7)` `--test-map` 基準時間守衛（`check_test_map_baseline_budget`，預設 `120.0s`）**：傳入 `--test-map <json>` 時無任何繞過旗標，直接複用 `diff_ast_mutate.load_test_map`／`resolve_tests_for_file` 檢查變動非測試 `.py` 覆蓋（缺映射立即回 exit `1` `TEST_MAP_UNMAPPED`）；於隔離複本搭配與 `dso_verify`／`diff_ast_mutate` 一致之基準清潔環境（`_build_dso_baseline_env`，並經 `validate_external_dir` 與 `validate_temp_dir_max_path(..., 146)` 檢查 `--temp-dir`）執行 `pytest -q --durations=0`，逾 `--baseline-probe-timeout` 回 exit `3` `TEST_MAP_BASELINE_TIMEOUT`、非 0 回 exit `1` `TEST_MAP_BASELINE_FAILED`、實測超過 `--baseline-max-sec` 立即於建包前停下並回 exit `1` `TEST_MAP_BASELINE_EXCEEDED` 附上降序 `slowest_files`（由 `parse_pytest_durations_by_file` 解析）。
 - **`TD-127` 雙環境矩陣核對**：檢查 `--base-matrix-json` 與 `--cand-matrix-json`；若任一為 `NOT_RUN_PLATFORM` 且允許免除時，強制於 `EVIDENCE_MANIFEST.json` 寫入 `linux_evidence="PENDING_SO"`；若未帶 `--allow-not-run-platform` 則回 exit `1`。
 - **可重現 ZIP（`build_reproducible_pack`）**：POSIX 字典序、`0o644` 權限、預設固定時間戳 `(1980, 1, 1, 0, 0, 0)`（`--zip-entry-time taiwan` 可切換為台灣時間戳以相容 `files_ready_v6.py` 之 Downloads 檢查），產出 `EVIDENCE_MANIFEST.json` 與 `SHA256SUMS.txt`；對 `..`/反斜線/冒號/symlink/Windows 保留字 fail-closed 回 exit `2`。
-- **`TD-153`（2）＋`A1`＋`TD-157 (6)` 雙環境 Step D**：當 `--run-dual-dso-verify` 啟用時，針對產出 ZIP 在本機環境（支援 `--max-mutants`、`--test-map`、`--accept`、`--mutate-test-cmd`、`--host-dso-json-out`）與離線 Docker Linux 2-CPU（`_run_docker_dso_verify` 透過 `git bundle` 精確保留 `base_oid`、轉傳測試參數，並於 `finally:` 無條件 `docker cp` 取回 `--docker-dso-json-out`）各自執行 Base `scripts/dso_verify.py`，預設循序執行（`--parallel-dual` 為 opt-in），驗證兩者皆 `VERIFIED`、`SURVIVED == 0`、`caught_timeout == 0` 且 `canonical_sha256` 與 `content_canonical_sha256` 完全一致。
+- **`TD-153`（2）＋`A1`＋`TD-157 (6)/R2b` 雙環境 Step D**：當 `--run-dual-dso-verify` 啟用時，透過 `_run_host_dso_verify`（帶 `--work-parent`）與 `_run_docker_dso_verify`（透過 `git bundle` 精確保留 `base_oid`，並於 `finally:` 無條件 `docker cp`）各自執行 Base `scripts/dso_verify.py`，預設循序執行（`--parallel-dual` 為 opt-in），並由 `_check_dual_dso_parity` 驗證兩者皆 `VERIFIED`、`SURVIVED == 0`、`caught_timeout == 0`、`canonical_sha256`、`content_canonical_sha256` 與非空 `inputs` 全等。
 
 ### 4. `ablate`（`TD-157 (2)+(3)`）
 - **CLI 與 Schema v1（`validate_ablation_spec`）**：接收 `--spec <ablate.json>`（`schema_version == 1`、`1 <= len(cases) <= 64`、`id` 符合 `^[A-Za-z0-9._-]+$` 且唯一、`file` 經 `_validate_pack_relpath` 驗證並禁止 `.git`、`old != ""`、`new != old`、`test` 為非空目標且禁 `-` 開頭旗標注入、選用 `env` 為 ASCII key dict，值為 `str` 設定／覆寫或 `null` 從清潔基底環境移除，且禁止 `TEMP`/`TMP`/`=`/`\x00`）。
@@ -50,6 +54,13 @@
 ### 6. `template-init`（`TD-092`）
 - 支援 `--template test-fix` 與 `--template state-only` 產生 `definition.json`、`plan.json`、`author_checklist.json`。
 - `--out-dir` 經 `validate_external_dir`（`os.path.realpath(..., strict=False)`＋Windows `.casefold()`＋reparse point/junction 檢查）驗證嚴格位於 `--repo` 之外（違規回 exit `2`）。
+
+### 7. `gate1`（`TD-157 R2b`：第①關整合入口，禁寫快取）
+- **雙模式轉移契約（`_resolve_gate1_plan`／`_gate1_exec`）**：
+  - `--mode linux-fast-screen`（快速預檢）：必帶 `--out-dir` 且禁止同時傳 `--out-zip`（否則 exit `2` `SCREEN_CANNOT_WRITE_DELIVERY_ZIP`、`M1`）或 `--require-delivery-ready`（exit `2` `SCREEN_CANNOT_BE_DELIVERY_READY`）；暫存包固定寫為 `<out_dir>/screen-<task_id>.zip`；僅跑 Docker Linux 矩陣與 Docker Step D（絕不呼叫 Host `_run_host_dso_verify`），通過時固定回 `exit 0` `SCREEN_PASS_NOT_DELIVERY_READY` 且 `delivery_ready=False`、`screen_zip=<path>`；失敗時保留 `<out_dir>/dso_linux_screen.json` 並附 `json_path`/`survived_ids` 回 exit `1` `CHECK_FAIL`。
+  - `--mode full`（正式交付前閘門）：必帶 `--out-zip`，依序執行 `preflight-lint` → 選用 `ablate` → Windows 上 `output-form`＋`min-env`（驗 `windows_analogue.status == "PASS"`）＋`docker-linux`（POSIX 上 `output-form`＋原生 `min-env --require-linux`）→ Linux 零跳過守衛 → `_dso_pack_exec` → **先 Docker DSO（fail-fast，失敗不跑 Host）** → 後 Host DSO → `_check_dual_dso_parity`，全過始回 `exit 0` `PASS`（`delivery_ready=True`）。
+- **Linux 跳過守衛（`N2`＋`S3`＋`S6`）**：兩種模式皆預設禁止 Linux 輸出出現 `skipped > 0`（`LINUX_SKIPS_FORBIDDEN` exit `1`）；僅當顯式提供非空 `--allow-linux-skips-reason` 且未同時傳 `--forbid-linux-skips`（互斥回 exit `2` `CONFLICTING_LINUX_SKIP_FLAGS`；空白回 `INVALID_SKIP_ALLOW_REASON`）始放行，並於檢查信封 `details` 記錄 `allow_linux_skips_reason` 與 `skipped_count`。
+- **快取禁忌**：`store_stage_cache` 禁存 `"gate1"`，且 `NO_CACHE_STATUSES` 禁存 `"SCREEN_PASS_NOT_DELIVERY_READY"`。
 
 ---
 
@@ -71,6 +82,6 @@ JSON 報告強制包含 15 項頂層欄位（無值填 `null`）：
 
 - 複用 `scripts/draft_precheck.py` 之信封格式：`schema_version=1`、`cache_kind="aud_pipeline:<subcommand>"`、`cache_key`、`source_payload_sha256`、`created_at_utc`、`payload`（`mkstemp`＋`fsync`＋`os.replace` 原子寫入）。
 - **候選端強制綁定 `tested_tree_oid`（B-M3／B-M5）**：以 `git apply --index`（確保修改與新增檔案皆入 index）＋`git write-tree` 取得全樹 `tested_tree_oid` 並納入 `cache_key`，消除任何跨檔 import 假綠。
-- **禁快取規則**：`--cache-dir` 預設關閉且不得位於 `--repo`／`--workdir`／`W2`／`PACK` 內；`dso-pack`、`template-init`、`ablate`、任一 `exit_code != 0`、`NOT_RUN_PLATFORM` 或 `PASS_WITH_PARALLEL_INTERFERENCE` 一律禁寫快取。
+- **禁快取規則**：`--cache-dir` 預設關閉且不得位於 `--repo`／`--workdir`／`W2`／`PACK` 內；`dso-pack`、`template-init`、`ablate`、`gate1`、任一 `exit_code != 0`、`NOT_RUN_PLATFORM`、`PASS_WITH_PARALLEL_INTERFERENCE` 或 `SCREEN_PASS_NOT_DELIVERY_READY` 一律禁寫快取。
 - **Windows `--work-parent`／`--temp-dir` 長度提醒**：Windows `MAX_PATH=240` 三層巢狀路徑守衛要求呼叫端提供短純 ASCII `--work-parent`／`--temp-dir`（建議 `<= 35` 字元，例如 `C:\tmp\work`）；`scripts/tests/test_aud_pipeline.py` 之相關測試改以獨立於呼叫端 `TEMP`/`TMP` 之自建短 ASCII 根目錄執行，即使環境 `TEMP`/`TMP` 長達 150 字元仍可穩定通過。
 - **`B3` 執行紀律**：長時驗證命令（如 `pytest`、雙環境 `dso_verify.py`）一律於審查官主對話直接透過背景任務＋完成通知執行，不使用 Swarm helper 輪詢，嚴守審查官與執行端資源隔離規範。
