@@ -46,6 +46,7 @@ from typing import Any
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 try:
+    import batch_runner  # noqa: E402
     import bounded_process  # noqa: E402
     import diff_ast_mutate  # noqa: E402
 finally:
@@ -109,6 +110,18 @@ ABLATE_FORBIDDEN_ENV_KEYS = frozenset({"TEMP", "TMP"})
 PYTEST_DURATION_LINE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s+(?:call|setup|teardown)\s+(\S+)")
 PYTEST_SKIPPED_RE = re.compile(r"\b([1-9]\d*)\s+skipped\b")
 EMX_PATCH_MAX_REL_LEN = 146
+DEFAULT_POSTMAIN_AUDIT_TIMEOUT = DEFAULT_PYTEST_TIMEOUT
+DEFAULT_POSTMAIN_TOOL_TIMEOUT = 120.0
+DEFAULT_POSTMAIN_CLEANUP_MIN_AGE_SEC = 3600.0
+POSTMAIN_WORKFLOW_NAME = "Verify"
+POSTMAIN_WORKFLOW_PATH = ".github/workflows/verify.yml"
+POSTMAIN_CLEANUP_PREFIX_RE = re.compile(r"^hhai-postmain-[A-Za-z0-9_-]{6,64}$")
+REPLY_POSTMAIN_CI_RE = re.compile(
+    r"^CI_RUN phase=postmain run_id=([1-9][0-9]*) attempt=([1-9][0-9]*) "
+    r"event=push branch=(\S+) head_sha=([0-9a-f]{40}) verify=success gateway-windows=success$"
+)
+_LOG_TS_OPT = r"(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+)?"
+_LOG_GIT_CMD = r'(?:\[command\](?:"[^"\r\n]*git(?:\.exe)?"|\S*git(?:\.exe)?)\s+)'
 _DEFAULT_MONOTONIC = time.monotonic
 _STAGE_COLLECT_MONOTONIC = time.monotonic
 
@@ -480,7 +493,7 @@ def try_load_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, *, te
 
 def store_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, payload: dict[str, Any]) -> None:
     """Atomically store Unified Cache Contract v1 entry; refuses forbidden subcommands or non-PASS states."""
-    if subcommand in ("dso-pack", "template-init", "ablate", "gate1"):
+    if subcommand in ("dso-pack", "template-init", "ablate", "gate1", "postmain-verify"):
         return
     if payload.get("exit_code") != EXIT_PASS or payload.get("overall_status") in NO_CACHE_STATUSES:
         return
@@ -2490,6 +2503,412 @@ def _ablate_exec(ns: argparse.Namespace) -> dict[str, Any]:
     )
 
 
+def _dump_json_bytes(obj: Any) -> bytes:
+    return (json.dumps(obj, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _run_postmain_tool(cmd: list[str], cwd: Path, env: dict[str, str], timeout: float, timeout_code: str) -> bounded_process.BoundedResult:
+    res = bounded_process.run_bounded(cmd, str(cwd), timeout, env=env, merge_stderr=True)
+    if res.launch_error is not None or res.timed_out:
+        raise PipelineError(EXIT_INTERNAL, timeout_code, f"{timeout_code}")
+    return res
+
+
+def _build_clean_subtool_env(tmp_dir: Path) -> dict[str, str]:
+    """Build scrubbed deterministic env for read-only postmain verification subprocesses."""
+    return {k: v for k, v in _build_dso_baseline_env(tmp_dir).items() if k.upper() not in ABLATE_SCRUB_ENV_KEYS}
+
+
+def _atomic_write_bytes(path: Path, data: bytes) -> dict[str, Any]:
+    """Write bytes atomically via mkstemp + fsync + os.replace and return path/sha256/bytes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix="tmp-pm-", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+    return {"path": str(path), "sha256": _sha256_bytes(data), "bytes": len(data)}
+
+
+def _parse_and_bind_postmain_prompts(prod_path: Path, promo_path: Path) -> dict[str, Any]:
+    """Parse production + promotion prompts via batch_runner and enforce S1 branch/base cross-binding."""
+    try:
+        specs, shas = [], []
+        for p in (prod_path, promo_path):
+            if not p.name.endswith("-prompt.txt"):
+                raise ValueError("PROMPT_NAME_INVALID")
+            raw = p.read_bytes()
+            shas.append(_sha256_bytes(raw))
+            specs.append(batch_runner.load_spec(batch_runner.prompt_lines(raw), p.name[:-11]))
+        prod_spec, promo_spec = specs
+    except (OSError, UnicodeDecodeError, ValueError, batch_runner.Halt) as exc:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_PROMPT_BINDING_MISMATCH", str(exc)) from None
+
+    if (
+        prod_spec.get("kind") != "production"
+        or promo_spec.get("kind") != "promotion"
+        or promo_spec["task_id"] != batch_runner.promotion_task_for_branch(prod_spec["branch"])
+        or promo_spec["base_oid"] != prod_spec["base_oid"]
+        or promo_spec["candidate_branch"] != prod_spec["branch"]
+    ):
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_PROMPT_BINDING_MISMATCH", "production/promotion spec mismatch")
+    return {
+        "task_id": prod_spec["task_id"], "promote_task_id": promo_spec["task_id"],
+        "base_oid": prod_spec["base_oid"].lower(), "branch": prod_spec["branch"],
+        "promoted_sha": promo_spec["candidate_oid"].lower(),
+        "prod_prompt_sha256": shas[0], "promote_prompt_sha256": shas[1],
+    }
+
+
+def _extract_reply_postmain_ci(reply_text: str, *, promoted_sha: str) -> dict[str, Any]:
+    """Extract unique CI_RUN phase=postmain line bound to branch=main and promoted_sha."""
+    matches = [m for ln in reply_text.splitlines() if (m := REPLY_POSTMAIN_CI_RE.match(ln.strip()))]
+    if len(matches) != 1:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_CI_MISMATCH", f"expected 1 postmain CI_RUN line, got {len(matches)}")
+    m = matches[0]
+    branch, head_sha = m.group(3), m.group(4).lower()
+    if branch != "main" or head_sha != promoted_sha:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_CI_MISMATCH", f"reply CI_RUN drift: {branch}/{head_sha}")
+    return {"run_id": int(m.group(1)), "run_attempt": int(m.group(2)), "branch": branch, "head_sha": head_sha}
+
+
+def _run_postmain_reply_check(
+    repo_p: Path,
+    promo_prompt: Path,
+    promote_reply: Path,
+    *,
+    promote_task_id: str,
+    promoted_sha: str,
+    env: dict[str, str],
+    cwd: Path,
+    timeout: float,
+) -> dict[str, Any]:
+    """Run reply_check.py fail-closed: disambiguate rc==2 CI_PENDING vs NOT_VERIFIED and bind exact OUTCOME."""
+    cmd = [sys.executable, str(repo_p / "scripts/reply_check.py"), "--prompt", str(promo_prompt), "--reply", str(promote_reply)]
+    res = _run_postmain_tool(cmd, cwd, env, timeout, "POSTMAIN_REPLY_TIMEOUT")
+    lines = [ln.strip() for ln in res.stdout.decode("utf-8", errors="replace").splitlines()]
+    if res.returncode == 2:
+        code = "POSTMAIN_REPLY_PENDING" if "REPLY_CHECK RESULT=CI_PENDING" in lines else "POSTMAIN_REPLY_FAILED"
+        raise PipelineError(EXIT_CHECK_FAIL, code, code)
+    want = f"REPLY_CHECK TASK={promote_task_id} KIND=promotion OUTCOME=MAIN={promoted_sha}"
+    if res.returncode != 0 or want not in lines or "REPLY_CHECK FIELDS=PASS" not in lines or "REPLY_CHECK RESULT=PASS" not in lines:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_FAILED", f"reply_check rc={res.returncode}")
+    return {"rc": 0, "lines": lines[-4:]}
+
+
+def _log_has_exact_checkout_sha(raw_bytes: bytes, promoted_sha: str) -> dict[str, bool]:
+    """M1: Require all 3 full 40-hex checkout forms in raw log (Linux /usr/bin/git & Windows quoted git.exe)."""
+    text = ANSI_RE.sub("", raw_bytes.decode("utf-8", errors="replace"))
+    sha = re.escape(promoted_sha.lower())
+    flags = re.MULTILINE | re.IGNORECASE
+    has_ref = bool(re.search(rf"^{_LOG_TS_OPT}[ \t]*ref:[ \t]+{sha}[ \t]*\r?$", text, flags))
+    has_rp = bool(re.search(rf"^{_LOG_TS_OPT}{_LOG_GIT_CMD}rev-parse[ \t]+--verify[ \t]+--quiet[ \t]+{sha}\^\{{object\}}[ \t]*\r?$", text, flags))
+    has_co = bool(re.search(rf"^{_LOG_TS_OPT}{_LOG_GIT_CMD}checkout[ \t]+--progress[ \t]+--force[ \t]+{sha}[ \t]*\r?$", text, flags))
+    has_hn = bool(re.search(rf"^{_LOG_TS_OPT}HEAD is now at {re.escape(promoted_sha[:7].lower())}\b", text, flags))
+    return {"ref": has_ref, "rev_parse": has_rp, "checkout": has_co, "head_now": has_hn, "all_required": has_ref and has_rp and has_co}
+
+
+def _verify_postmain_ci_bindings(
+    *,
+    run_json_bytes: bytes,
+    jobs_json_bytes: bytes,
+    verify_log_bytes: bytes,
+    gateway_log_bytes: bytes,
+    expected_nodes: tuple[str, str],
+    promoted_sha: str,
+    reply_ci: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Verify parse_ci_artifacts + strict M2 run/jobs fields + M1 exact 40-hex checkout SHA in both raw logs."""
+    ci_in, ci_ex = parse_ci_artifacts(run_json_bytes, jobs_json_bytes, verify_log_bytes, gateway_log_bytes, expected_nodes=expected_nodes)
+    run_obj = json.loads(run_json_bytes.decode("utf-8"))
+    jobs_raw = json.loads(jobs_json_bytes.decode("utf-8"))
+    jobs_list = jobs_raw.get("jobs") if isinstance(jobs_raw, dict) else jobs_raw
+
+    for ok, code in (
+        (str(run_obj.get("head_sha") or "").lower() == promoted_sha, "POSTMAIN_CI_SHA_MISMATCH"),
+        (run_obj.get("head_branch") == "main", "POSTMAIN_CI_BRANCH_MISMATCH"),
+        (run_obj.get("event") == "push", "POSTMAIN_CI_EVENT_MISMATCH"),
+        (run_obj.get("name") == POSTMAIN_WORKFLOW_NAME and run_obj.get("path") == POSTMAIN_WORKFLOW_PATH, "POSTMAIN_CI_WORKFLOW_MISMATCH"),
+        (run_obj.get("id") == reply_ci["run_id"] and run_obj.get("run_attempt") == reply_ci["run_attempt"], "POSTMAIN_CI_RUN_ID_MISMATCH"),
+    ):
+        if not ok:
+            raise PipelineError(EXIT_CHECK_FAIL, code, code)
+
+    job_ids: dict[str, int] = {}
+    for jname in ("verify", "gateway-windows"):
+        j = next(x for x in jobs_list if isinstance(x, dict) and x.get("name") == jname)
+        jid = j.get("id")
+        if (
+            type(jid) is not int or jid <= 0
+            or j.get("run_id") != reply_ci["run_id"] or j.get("run_attempt") != reply_ci["run_attempt"]
+            or not isinstance(j.get("head_sha"), str) or j["head_sha"].lower() != promoted_sha
+            or j.get("head_branch") != "main" or j.get("workflow_name") != POSTMAIN_WORKFLOW_NAME
+        ):
+            raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_CI_JOB_BINDING_MISMATCH", f"job {jname} mismatch")
+        job_ids[jname] = jid
+
+    v_sha = _log_has_exact_checkout_sha(verify_log_bytes, promoted_sha)
+    g_sha = _log_has_exact_checkout_sha(gateway_log_bytes, promoted_sha)
+    if not (v_sha["all_required"] and g_sha["all_required"]):
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_CI_LOG_SHA_MISSING", "raw log missing 40-hex checkout SHA")
+    ci_ex["job_ids"], ci_ex["log_sha_bindings"] = job_ids, {"verify": v_sha, "gateway-windows": g_sha}
+    return ci_in, ci_ex
+
+
+def _run_postmain_audit_packet(
+    repo_p: Path, prod_prompt: Path, promoted_sha: str, remote_refs: Path,
+    ci_json_p: Path, ap_workdir: Path, ap_out_p: Path, *, env: dict[str, str], cwd: Path, timeout: float,
+) -> dict[str, Any]:
+    """Run scripts/audit_packet.py --checks --ci-branch main --expect-main candidate."""
+    cmd = [
+        sys.executable, str(repo_p / "scripts/audit_packet.py"),
+        "--repo", str(repo_p), "--prompt", str(prod_prompt), "--candidate", promoted_sha,
+        "--remote-refs", str(remote_refs), "--ci", str(ci_json_p), "--ci-branch", "main",
+        "--expect-main", "candidate", "--checks", "--workdir", str(ap_workdir), "--out", str(ap_out_p),
+    ]
+    res = _run_postmain_tool(cmd, cwd, env, timeout, "POSTMAIN_AUDIT_PACKET_TIMEOUT")
+    try:
+        doc = json.loads(ap_out_p.read_bytes().decode("utf-8"))
+        facts = doc["facts"]
+        by_id = {f["id"]: f for f in facts}
+        if (
+            res.returncode == 0 and not doc["summary"]["conflicts"] and not doc["summary"]["missing"]
+            and len(facts) == 17 and all(f.get("status") == "MATCH" for f in facts)
+            and by_id["R_MAIN"]["detail"] == {"at": "candidate", "expect": "candidate"}
+            and by_id["I_RUN"]["detail"]["branch"] == "main"
+        ):
+            return {"packet": doc, "k_focused": by_id["K_FOCUSED"].get("detail")}
+    except (OSError, UnicodeDecodeError, ValueError, TypeError, KeyError):
+        pass
+    raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_AUDIT_PACKET_FAILED", f"audit_packet rc={res.returncode}")
+
+
+def _run_postmain_cap_count(repo_p: Path, promoted_sha: str, *, env: dict[str, str], cwd: Path, timeout: float) -> dict[str, Any]:
+    """Run scripts/cap_count.py --from-git --ref <promoted_sha> --json and verify d6.match is True."""
+    cmd = [sys.executable, str(repo_p / "scripts/cap_count.py"), "--repo", str(repo_p), "--ref", promoted_sha, "--from-git", "--json"]
+    res = _run_postmain_tool(cmd, cwd, env, timeout, "POSTMAIN_CAP_COUNT_TIMEOUT")
+    try:
+        doc = json.loads(res.stdout.decode("utf-8"))
+        d6 = doc["d6"]
+        if res.returncode == 0 and d6["match"] is True and type(d6["count"]) is int and d6["count"] == d6["declared"] >= 0 and isinstance(doc["cap2"], dict):
+            return doc
+    except (UnicodeDecodeError, ValueError, TypeError, KeyError):
+        pass
+    raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_CAP_COUNT_MISMATCH", f"cap_count rc={res.returncode}")
+
+
+def _cleanup_strict_prefix_dirs(
+    temp_dir: Path, *, active_dir: Path, min_age_sec: float = DEFAULT_POSTMAIN_CLEANUP_MIN_AGE_SEC, now_epoch: float | None = None,
+) -> dict[str, list[str]]:
+    """S2: Clean only aged non-symlink/0x400 hhai-postmain-* dirs under explicit temp_dir via atomic rename."""
+    if min_age_sec < 0:
+        raise PipelineError(EXIT_INVALID_ARGS, "INVALID_CLEANUP_MIN_AGE", "min_age_sec < 0")
+    if _has_reparse_or_symlink_ancestor(temp_dir):
+        raise PipelineError(EXIT_INVALID_ARGS, "REPARSE_OR_SYMLINK_FORBIDDEN", f"unsafe cleanup root: {temp_dir}")
+    now = time.time() if now_epoch is None else float(now_epoch)
+    active_norm = _norm_key(active_dir)
+    res_map: dict[str, list[str]] = {k: [] for k in ("removed", "skipped_prefix", "skipped_unsafe", "skipped_young", "skipped_busy")}
+    for idx, entry in enumerate(sorted(os.scandir(temp_dir), key=lambda e: e.name)):
+        ep = Path(entry.path)
+        if _norm_key(ep) == active_norm:
+            continue
+        if not POSTMAIN_CLEANUP_PREFIX_RE.match(entry.name):
+            res_map["skipped_prefix"].append(entry.name)
+            continue
+        try:
+            st = os.lstat(ep)
+            if (not stat.S_ISDIR(st.st_mode)) or (hasattr(st, "st_file_attributes") and bool(st.st_file_attributes & 0x400)):
+                res_map["skipped_unsafe"].append(entry.name)
+                continue
+            if (now - float(st.st_mtime)) < min_age_sec:
+                res_map["skipped_young"].append(entry.name)
+                continue
+            tomb = temp_dir / f".del-{os.getpid()}-{idx}-{entry.name}"
+            os.rename(ep, tomb)
+        except OSError:
+            res_map["skipped_busy"].append(entry.name)
+            continue
+        shutil.rmtree(tomb)
+        res_map["removed"].append(entry.name)
+    return res_map
+
+
+def _evaluate_postmain_verdict(
+    prompt_binding: str, reply_state: str, repo_head_policy: str, ci_state: str, audit_state: str, cap_state: str,
+) -> tuple[str, int]:
+    """Deterministic sequential first-failure classifier for TD-133 864-state matrix (M3)."""
+    for ok, code, rc in (
+        (prompt_binding == "match", "POSTMAIN_PROMPT_BINDING_MISMATCH", EXIT_CHECK_FAIL),
+        (reply_state != "timeout", "POSTMAIN_REPLY_TIMEOUT", EXIT_INTERNAL),
+        (reply_state != "ci_pending", "POSTMAIN_REPLY_PENDING", EXIT_CHECK_FAIL),
+        (reply_state == "pass", "POSTMAIN_REPLY_FAILED", EXIT_CHECK_FAIL),
+        (repo_head_policy != "require_drifted_or_dirty", "POSTMAIN_REPO_HEAD_MISMATCH", EXIT_CHECK_FAIL),
+        (ci_state == "valid", f"POSTMAIN_CI_{ci_state.upper()}", EXIT_CHECK_FAIL),
+        (audit_state != "timeout", "POSTMAIN_AUDIT_PACKET_TIMEOUT", EXIT_INTERNAL),
+        (audit_state == "all_17_match", "POSTMAIN_AUDIT_PACKET_FAILED", EXIT_CHECK_FAIL),
+        (cap_state == "match", "POSTMAIN_CAP_COUNT_MISMATCH", EXIT_CHECK_FAIL),
+    ):
+        if not ok:
+            return code, rc
+    return "PASS", EXIT_PASS
+
+
+def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    """TD-031: Single-command offline POST-MAIN verifier (8-step cross-bound, read-only toward --repo)."""
+    t0 = time.monotonic()
+    repo_p = Path(ns.repo).resolve()
+    audit_to = _check_positive_timeout(ns.audit_packet_timeout, "--audit-packet-timeout")
+    tool_to = _check_positive_timeout(ns.tool_timeout, "--tool-timeout")
+    if ns.cleanup_min_age_sec < 0:
+        raise PipelineError(EXIT_INVALID_ARGS, "INVALID_CLEANUP_MIN_AGE", "min_age_sec < 0")
+    if ns.cleanup_stale_temp and not ns.temp_dir:
+        raise PipelineError(EXIT_INVALID_ARGS, "CLEANUP_REQUIRES_EXPLICIT_TEMP_DIR", "--temp-dir required")
+
+    in_paths = {lbl: _require_safe_source_file(getattr(ns, lbl), f"--{lbl}") for lbl in ("prod_prompt", "promote_prompt", "promote_reply", "remote_refs", "run_json", "jobs_json", "verify_log", "gateway_log")}
+    in_norms = {_norm_key(p) for p in in_paths.values()}
+
+    if getattr(ns, "json_out", None):
+        jp = Path(ns.json_out)
+        try:
+            if _has_reparse_or_symlink_ancestor(jp) or jp.is_dir():
+                raise PipelineError(EXIT_INVALID_ARGS, "INVALID_EXTERNAL_DIR", f"unsafe --json-out: {jp}")
+            if _norm_key(validate_external_dir(jp.parent, [repo_p], "--json-out") / jp.name) in in_norms:
+                raise PipelineError(EXIT_INVALID_ARGS, "OUT_CONFLICTS_WITH_INPUT", "collides with input")
+        except PipelineError:
+            ns.json_out = None
+            raise
+
+    out_dir_p = validate_external_dir(ns.out_dir, [repo_p], "--out-dir") if ns.out_dir else None
+    out_zip_p = (validate_external_dir(Path(ns.out_zip).parent, [repo_p], "--out-zip") / Path(ns.out_zip).name) if ns.out_zip else None
+    out_names = ("ci_postmain.json", "ci_extract.json", "audit_packet_postmain.json", "cap_count_postmain.json", "postmain_summary.json")
+    if out_dir_p and any(_norm_key(out_dir_p / fn) in in_norms for fn in out_names):
+        raise PipelineError(EXIT_INVALID_ARGS, "OUT_CONFLICTS_WITH_INPUT", "out-dir collides with input")
+    if out_zip_p and (_has_reparse_or_symlink_ancestor(Path(ns.out_zip)) or _norm_key(out_zip_p) in in_norms):
+        raise PipelineError(EXIT_INVALID_ARGS, "OUT_CONFLICTS_WITH_INPUT", "out-zip collides or traverses link")
+
+    td_path, _ = ensure_safe_temp_dir(ns.temp_dir, [repo_p], max_rel_len=EMX_PATCH_MAX_REL_LEN)
+    checks: list[dict[str, Any]] = []
+    base_oid: str | None = None
+    promoted_sha: str | None = None
+
+    def _run_step(name: str, fn: Any) -> Any:
+        st = time.monotonic()
+        try:
+            det = fn()
+        except PipelineError as exc:
+            checks.append({"name": name, "status": "ERROR" if exc.exit_code == EXIT_INTERNAL else "FAIL", "reason_code": exc.reason_code, "elapsed_sec": round(time.monotonic() - st, 3), "details": {"detail": exc.detail}})
+            raise
+        checks.append({"name": name, "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - st, 3), "details": det})
+        return det
+
+    try:
+        bind = _run_step("prompt_binding", lambda: _parse_and_bind_postmain_prompts(in_paths["prod_prompt"], in_paths["promote_prompt"]))
+        base_oid, promoted_sha = bind["base_oid"], bind["promoted_sha"]
+        with tempfile.TemporaryDirectory(prefix="hhai-postmain-", dir=str(td_path)) as run_td:
+            run_td_p = Path(run_td)
+            sub_env = _build_clean_subtool_env(run_td_p)
+
+            def _step2() -> dict[str, Any]:
+                rd = _run_postmain_reply_check(repo_p, in_paths["promote_prompt"], in_paths["promote_reply"], promote_task_id=bind["promote_task_id"], promoted_sha=promoted_sha, env=sub_env, cwd=run_td_p, timeout=tool_to)
+                rd["reply_ci"] = _extract_reply_postmain_ci(in_paths["promote_reply"].read_bytes().decode("utf-8", errors="replace"), promoted_sha=promoted_sha)
+                return rd
+
+            reply_det = _run_step("reply_check", _step2)
+
+            def _step3() -> dict[str, Any]:
+                if _run_git_bounded(repo_p, ["rev-parse", "--is-shallow-repository"]).decode("utf-8").strip() != "false":
+                    raise PipelineError(EXIT_CHECK_FAIL, "SHALLOW_REPO", "shallow repository")
+                try:
+                    for oid in (base_oid, promoted_sha):
+                        _run_git_bounded(repo_p, ["cat-file", "-t", f"{oid}^{{commit}}"])
+                except PipelineError as exc:
+                    if exc.exit_code == EXIT_INTERNAL:
+                        raise
+                    raise PipelineError(EXIT_CHECK_FAIL, "CANDIDATE_NOT_IN_REPO", "commit missing") from None
+                head = _run_git_bounded(repo_p, ["rev-parse", "HEAD"]).decode("utf-8").strip().lower()
+                dirty = bool(parse_git_status_z_paths(_run_git_bounded(repo_p, ["status", "--porcelain=v1", "--untracked-files=all", "-z"])))
+                if ns.require_repo_head and (head != promoted_sha or dirty):
+                    raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPO_DIRTY" if head == promoted_sha else "POSTMAIN_REPO_HEAD_MISMATCH", head)
+                return {"local_head": head, "dirty": dirty}
+
+            _run_step("repo_alignment", _step3)
+
+            raw_blobs = {lbl: p.read_bytes() for lbl, p in in_paths.items()}
+
+            def _step4() -> dict[str, Any]:
+                nvmrc = _run_git_bounded(repo_p, ["show", f"{promoted_sha}:.nvmrc"]).decode("utf-8").strip()
+                lts = _run_git_bounded(repo_p, ["show", f"{promoted_sha}:.node-lts-version"]).decode("utf-8").strip()
+                ci_in, ci_ex = _verify_postmain_ci_bindings(
+                    run_json_bytes=raw_blobs["run_json"], jobs_json_bytes=raw_blobs["jobs_json"],
+                    verify_log_bytes=raw_blobs["verify_log"], gateway_log_bytes=raw_blobs["gateway_log"],
+                    expected_nodes=(nvmrc, lts), promoted_sha=promoted_sha, reply_ci=reply_det["reply_ci"],
+                )
+                return {"ci_input": ci_in, "ci_extract": ci_ex}
+
+            ci_det = _run_step("ci_bindings", _step4)
+            ci_json_p = run_td_p / "ci_postmain.json"
+            _atomic_write_bytes(ci_json_p, _dump_json_bytes(ci_det["ci_input"]))
+
+            ap_det = _run_step("audit_packet", lambda: _run_postmain_audit_packet(
+                repo_p, in_paths["prod_prompt"], promoted_sha, in_paths["remote_refs"], ci_json_p,
+                run_td_p / "ap_wd", run_td_p / "ap_out.json", env=sub_env, cwd=run_td_p, timeout=audit_to,
+            ))
+            cap_doc = _run_step("cap_count", lambda: _run_postmain_cap_count(repo_p, promoted_sha, env=sub_env, cwd=run_td_p, timeout=tool_to))
+
+            cleanup_res = _cleanup_strict_prefix_dirs(td_path, active_dir=run_td_p, min_age_sec=ns.cleanup_min_age_sec) if ns.cleanup_stale_temp else None
+            summary_doc = {
+                "schema_version": SCHEMA_VERSION, "authority": "MECHANICAL_POSTMAIN_CHECK_NOT_SOLE_VERDICT",
+                "task_id": bind["task_id"], "promote_task_id": bind["promote_task_id"], "base_oid": base_oid, "promoted_sha": promoted_sha,
+                "inputs": {lbl: {"filename": p.name, "sha256": _sha256_bytes(raw_blobs[lbl]), "bytes": len(raw_blobs[lbl])} for lbl, p in in_paths.items()},
+                "ci_extract": ci_det["ci_extract"], "cap_count": cap_doc, "audit_packet_k_focused": ap_det["k_focused"], "cleanup": cleanup_res,
+            }
+            art_bytes = {
+                "ci_postmain.json": _dump_json_bytes(ci_det["ci_input"]), "ci_extract.json": _dump_json_bytes(ci_det["ci_extract"]),
+                "audit_packet_postmain.json": _dump_json_bytes(ap_det["packet"]), "cap_count_postmain.json": _dump_json_bytes(cap_doc),
+                "postmain_summary.json": _dump_json_bytes(summary_doc),
+            }
+            written = {fn: _atomic_write_bytes(out_dir_p / fn, blob) for fn, blob in art_bytes.items()} if out_dir_p else {}
+            zip_info = None
+            if out_zip_p:
+                pack_src = run_td_p / "pack_src"
+                for fn, blob in art_bytes.items():
+                    _atomic_write_bytes(pack_src / fn, blob)
+                man_b = _dump_json_bytes({"schema_version": SCHEMA_VERSION, "task_id": bind["promote_task_id"], "base_oid": base_oid, "promoted_sha": promoted_sha, "authority": "MECHANICAL_POSTMAIN_CHECK_NOT_SOLE_VERDICT", "files": {fn: {"sha256": _sha256_bytes(b), "bytes": len(b)} for fn, b in art_bytes.items()}})
+                _atomic_write_bytes(pack_src / "EVIDENCE_MANIFEST.json", man_b)
+                sums = sorted(f"{_sha256_bytes(b)}  {fn}" for fn, b in {**art_bytes, "EVIDENCE_MANIFEST.json": man_b}.items())
+                _atomic_write_bytes(pack_src / "SHA256SUMS.txt", ("\n".join(sums) + "\n").encode("utf-8"))
+                zip_info = build_reproducible_pack(pack_src, out_zip_p, zip_entry_time=ns.zip_entry_time)
+            checks.append({"name": "closeout_stage", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": {"written": written, "zip": zip_info, "cleanup": cleanup_res}})
+    except PipelineError as exc:
+        rep = _build_envelope(subcommand="postmain-verify", base_oid=base_oid, candidate_sha=promoted_sha, overall_status=exc.reason_code, exit_code=exc.exit_code, elapsed_sec=time.monotonic() - t0, checks=checks)
+    else:
+        rep = _build_envelope(subcommand="postmain-verify", base_oid=base_oid, candidate_sha=promoted_sha, overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks)
+    rep["authority"] = "MECHANICAL_POSTMAIN_CHECK_NOT_SOLE_VERDICT"
+    return rep
+
+
+_POSTMAIN_ARG_SPECS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
+    (("--repo",), {"default": "."}),
+    (("--prod-prompt",), {"required": True}), (("--promote-prompt",), {"required": True}),
+    (("--promote-reply",), {"required": True}), (("--remote-refs",), {"required": True}),
+    (("--run-json",), {"required": True}), (("--jobs-json",), {"required": True}),
+    (("--verify-log",), {"required": True}), (("--gateway-log",), {"required": True}),
+    (("--temp-dir",), {}), (("--out-dir",), {}), (("--out-zip",), {}),
+    (("--zip-entry-time",), {"choices": ["fixed", "taiwan"], "default": "fixed"}),
+    (("--require-repo-head",), {"action": "store_true"}),
+    (("--cleanup-stale-temp",), {"action": "store_true"}),
+    (("--cleanup-min-age-sec",), {"type": float, "default": DEFAULT_POSTMAIN_CLEANUP_MIN_AGE_SEC}),
+    (("--audit-packet-timeout",), {"type": float, "default": DEFAULT_POSTMAIN_AUDIT_TIMEOUT}),
+    (("--tool-timeout",), {"type": float, "default": DEFAULT_POSTMAIN_TOOL_TIMEOUT}),
+    (("--json-out",), {}),
+)
+
+
 _GATE1_ARG_SPECS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (("--mode",), {"choices": ["full", "linux-fast-screen"], "required": True}),
     (("--repo",), {"default": "."}), (("--base",), {"default": "HEAD"}),
@@ -2624,6 +3043,10 @@ def build_parser() -> argparse.ArgumentParser:
     for flags, kw in _GATE1_ARG_SPECS:
         p_g1.add_argument(*flags, **kw)
 
+    p_pm = sub.add_parser("postmain-verify", help="Offline single-command POST-MAIN verifier (TD-031)")
+    for flags, kw in _POSTMAIN_ARG_SPECS:
+        p_pm.add_argument(*flags, **kw)
+
     return ap
 
 
@@ -2643,6 +3066,7 @@ def main(argv: list[str] | None = None) -> int:
         "ci-parse": _ci_parse_exec,
         "template-init": _template_init_exec,
         "gate1": _gate1_exec,
+        "postmain-verify": _postmain_verify_exec,
     }
     try:
         report = handlers[ns.subcommand](ns)

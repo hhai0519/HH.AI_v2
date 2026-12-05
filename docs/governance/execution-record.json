@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-TD162-WARM-BASE-CACHE-R2-261205",
-  "base_oid": "39552e175013fcb87cbea59c4540951974135570",
+  "task_id": "B117-TD031-POSTMAIN-VERIFY-R1-261205",
+  "base_oid": "18bb5b821c786f38b3d7a86d4754ee80ce53101b",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
@@ -10,13 +10,14 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0035.md",
+      "docs/archive/TASKBOARD-RECORDS-0036.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/ops/q2-draft-precheck.md",
+      "docs/governance/s1-registry.json",
+      "docs/ops/aud-pipeline.md",
       "docs/refactor-backlog.md",
-      "scripts/draft_precheck.py",
-      "scripts/tests/test_draft_precheck.py"
+      "scripts/aud_pipeline.py",
+      "scripts/tests/test_postmain_verify.py"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
@@ -24,13 +25,14 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0035.md",
+      "docs/archive/TASKBOARD-RECORDS-0036.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/ops/q2-draft-precheck.md",
+      "docs/governance/s1-registry.json",
+      "docs/ops/aud-pipeline.md",
       "docs/refactor-backlog.md",
-      "scripts/draft_precheck.py",
-      "scripts/tests/test_draft_precheck.py"
+      "scripts/aud_pipeline.py",
+      "scripts/tests/test_postmain_verify.py"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -43,13 +45,14 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0035.md",
+      "docs/archive/TASKBOARD-RECORDS-0036.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/ops/q2-draft-precheck.md",
+      "docs/governance/s1-registry.json",
+      "docs/ops/aud-pipeline.md",
       "docs/refactor-backlog.md",
-      "scripts/draft_precheck.py",
-      "scripts/tests/test_draft_precheck.py"
+      "scripts/aud_pipeline.py",
+      "scripts/tests/test_postmain_verify.py"
     ]
   },
   "evidence": [

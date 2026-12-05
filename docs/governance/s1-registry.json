@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updated": "2026-12-03",
+  "updated": "2026-12-05",
   "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 27 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
@@ -68,9 +68,9 @@
       "plannedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
-        "date": "2026-11-27",
-        "basis": "封存紀錄 TASKBOARD-RECORDS-0014（B117-G7B3A2-RECORDS-MOVE2-R3-261118 第八、九點）；commit 5dc5105；看板 G6 列；TODO-LEDGER TD-081／TD-096"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "封存紀錄 TASKBOARD-RECORDS-0014（B117-G7B3A2-RECORDS-MOVE2-R3-261118 第八、九點）；commit 5dc5105；看板 G6 列；TODO-LEDGER TD-081／TD-096；2026-12-05 複核（main 18bb5b82）：無同症再發；TD-081／TD-096（G6 Windows 測試 lint）尚未落地，維持 fixed＋followUp"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -114,9 +114,9 @@
       "fixedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
-        "date": "2026-11-27",
-        "basis": "看板 B-115／B-118／B-123 列；B-115/G3 R2 S1 前向事故登錄；封存紀錄 TASKBOARD-RECORDS-0001（GOV012 R1）；ffba639／e2a9ac4；TODO-LEDGER TD-004"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "看板 B-115／B-118／B-123 列；B-115/G3 R2 S1 前向事故登錄；封存紀錄 TASKBOARD-RECORDS-0001（GOV012 R1）；ffba639／e2a9ac4；TODO-LEDGER TD-004；2026-12-05 複核（main 18bb5b82）：無同症再發；B-123（G6）repo 端寫檔檢查與 Windows CI scripts/tests（TD-004）尚未落地，維持 planned"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -184,9 +184,9 @@
       "fixedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
-        "date": "2026-11-27",
-        "basis": "看板 B-123 列（同類第一至五例）；封存紀錄 TASKBOARD-RECORDS-0001（R7／RECOVERY-TOOL R2／CHANGE-LEDGER R2）；e9a9e02／8320b0d／7936e0b／1948045；TODO-LEDGER TD-050"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "看板 B-123 列（同類第一至五例）；封存紀錄 TASKBOARD-RECORDS-0001（R7／RECOVERY-TOOL R2／CHANGE-LEDGER R2）；e9a9e02／8320b0d／7936e0b／1948045；TODO-LEDGER TD-050；2026-12-05 複核（main 18bb5b82）：無同症再發；B-123b（G6）Windows CI 跑 scripts/tests（TD-050）尚未落地，維持 planned"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -274,9 +274,9 @@
       "plannedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
-        "date": "2026-11-27",
-        "basis": "封存紀錄 TASKBOARD-RECORDS-0001（G5 R3 閘門逾時）；commit 56d40e3 閘門 3600 秒上限；TODO-LEDGER TD-048／TD-079／TD-083 與第 14 樣本觸發 TD-097"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "封存紀錄 TASKBOARD-RECORDS-0001（G5 R3 閘門逾時）；commit 56d40e3 閘門 3600 秒上限；TODO-LEDGER TD-048／TD-079／TD-083 與第 14 樣本觸發 TD-097；2026-12-05 複核（main 18bb5b82）：無同症再發；TD-048／TD-079／TD-083 與 TD-097 尚未結案，維持 fixed＋followUp"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -314,9 +314,9 @@
       "plannedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
-        "date": "2026-11-27",
-        "basis": "docs/refactor-backlog.md F R2 S1 前向事故；commit 239c909（test_timeout_is_failure 改 10 秒並加 AST 守衛）；TODO-LEDGER TD-081／TD-086"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "docs/refactor-backlog.md F R2 S1 前向事故；commit 239c909（test_timeout_is_failure 改 10 秒並加 AST 守衛）；TODO-LEDGER TD-081／TD-086；2026-12-05 複核（main 18bb5b82）：無同症再發；TD-081／TD-086（G6 逾時守衛殘餘寫法）尚未落地，維持 fixed＋followUp"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -545,9 +545,9 @@
       "fixedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
-        "date": "2026-11-27",
-        "basis": "看板 B-107／B-112 列與 AUDIT-LOG 流程事故列；docs/refactor-backlog.md §5.3 第 21 項過渡規則；排程（三）G3 D；TODO-LEDGER TD-001／TD-002（TD-142 3b 補齊 todoIds）"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "看板 B-107／B-112 列與 AUDIT-LOG 流程事故列；docs/refactor-backlog.md §5.3 第 21 項過渡規則；排程（三）G3 D；TODO-LEDGER TD-001／TD-002（TD-142 3b 補齊 todoIds）；2026-12-05 複核（main 18bb5b82）：無同症再發；TD-001／TD-002（G3 D 交付唯一性）尚未落地並已排入下一批交付工具批，維持 planned"
       },
       "confirmed": true,
       "todoIds": [
@@ -675,9 +675,9 @@
       "plannedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
-        "date": "2026-11-27",
-        "basis": "AUDIT-LOG 972acd82 列與看板 B-123 列（Run 44689384303／Hot-Switch 5813ms）；commits 45a2c80 與 1948045（TEST_TIMEOUT_MS=30000）；看板 G6 第六例"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "AUDIT-LOG 972acd82 列與看板 B-123 列（Run 44689384303／Hot-Switch 5813ms）；commits 45a2c80 與 1948045（TEST_TIMEOUT_MS=30000）；看板 G6 第六例；2026-12-05 複核（main 18bb5b82）：無同症再發；看板 G6 第六例其餘 gateway 測試每測試逾時盤點尚未完成，維持 fixed＋followUp"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -709,9 +709,9 @@
         "B117-G7B3B2-ONE-LINER-R2-261119": "B117-BACKUP-TEST-CLOCK-R2-261120（c3eb1fe；只修測試：第 15 項改注入時鐘，使本次 S1 不再偶發；production 同毫秒缺口未修，見 g6-clock-1）"
       },
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
-        "date": "2026-11-27",
-        "basis": "USER W2 唯讀紀錄 B117-G7B3B2-ONE-LINER-R2-261119-local-gates.txt（s1-evidence 08d6e687）；c3eb1fe 測試注入時鐘；TODO-LEDGER TD-095（g6-clock-1）／TD-096"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "USER W2 唯讀紀錄 B117-G7B3B2-ONE-LINER-R2-261119-local-gates.txt（s1-evidence 08d6e687）；c3eb1fe 測試注入時鐘；TODO-LEDGER TD-095（g6-clock-1）／TD-096；2026-12-05 複核（main 18bb5b82）：無同症再發；g6-clock-1（TD-095／TD-096）production backup-scheduler.js 同毫秒比較尚未修改，維持 planned"
       },
       "distinctFrom": [
         "S1C-001",
@@ -746,9 +746,9 @@
       "by": "第二意見 2026-11-20 登記；審查官 AUD-CLAUDE-261119 於 16:35 確認欄位、18:05 宣告 POST-MAIN VERIFIED 並提供 fixedCommit，同意 distinctFrom [\"S1C-009\",\"S1C-020\"]",
       "confirmed": true,
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
-        "date": "2026-11-27",
-        "basis": "Run 44689384303 attempt 1 gateway-windows（job 136131289643）；commit 7395fccfda68acee67684ee001342d99e8ad43c1（R1-INT-1 改上限 30 秒等待）；TODO-LEDGER TD-109／TD-111／TD-118"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "Run 44689384303 attempt 1 gateway-windows（job 136131289643）；commit 7395fccfda68acee67684ee001342d99e8ad43c1（R1-INT-1 改上限 30 秒等待）；TODO-LEDGER TD-109／TD-111／TD-118；2026-12-05 複核（main 18bb5b82）：無同症再發；TD-111／TD-118（G6 固定睡眠 lint 與觀察項）尚未落地，維持 fixed＋followUp"
       },
       "distinctFrom": [
         "S1C-009",
@@ -786,9 +786,9 @@
       "evidence": "Executor 回覆原文：GATE_BUDGET_WARN stage=PRECOMMIT gate=4 elapsed=3600.288 limit=3600；BOUNDED_EXIT PRECOMMIT code=86；S1 PRECOMMIT_GATE_TIMEOUT；focused 482 passed in 613.23s；全程 5223.7 秒；S1_FULL_CAPTURE_STATUS=INCOMPLETE_UNTRACKED_FILES。Dashboard runner 紀錄：第 3 關 60.056 秒（近 30 批 6.9–34.9 秒）；第 4 關近 30 批 1523–3176 秒。USER 14:42 提供：未插電、無重負載、未錄 Defender；HHAI_USER_S1-ENV_261121.txt 與 W2 閘門紀錄複本（HHAI_USER_GATELOG_*）",
       "by": "第二意見 2026-11-21 登記，14:4x 依 USER 證據更新根因；待審查官確認；17:2x 依審查官 AUD-CLAUDE-261121 意見修正標題（INFERENCE、UNKNOWN 標示）、distinctBy 與暫定類別欄位",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261125",
-        "date": "2026-11-27",
-        "basis": "D9 分組（608c1e61）後第 13 個第 4 關純電池樣本（B117-TD136A-MUTATE-QUALNAME-R1-261126，total_sec=1201.3s 零失敗）；USER 裁決 D-S1C023-261126=A 與 AUDIT-LOG 9d76f907／90a95955 列（main 6ed62c47697c953a5d74f8265b6076ed4d5bcc22）"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "D9 分組（608c1e61）後第 13 個第 4 關純電池樣本（B117-TD136A-MUTATE-QUALNAME-R1-261126，total_sec=1201.3s 零失敗）；USER 裁決 D-S1C023-261126=A 與 AUDIT-LOG 9d76f907／90a95955 列（main 6ed62c47697c953a5d74f8265b6076ed4d5bcc22）；2026-12-05 複核（main 18bb5b82）：已依 D-S1C023-261126=A 結案為 fixed 且無同症再發；後續 TD-097／TD-117 由 TODO-LEDGER 追蹤並保留歷史 followUp 紀錄"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -910,9 +910,9 @@
       "evidence": "Run 46112563633（run_number 589、push、attempt 1、branch batch/b117-td144a-td139-pipeline-r2-261127、head 72fa0464020c03ecd28b7648caeda7cfc2122353）verify job 140879131595（106,583 bytes，SHA-256 8f9fb6a5056516c78bc9c5d32ee9c0e98575645977931247e7da22432d072aab）failure：unit_tests 1 failed, 3831 passed, 16 skipped in 337.88s，FAILED scripts/tests/test_diff_ast_mutate.py::test_td144a_parallel_workers_windows_isolation_and_order（assert (2 == 0)，BASELINE_FAILED 後 workers=2 PASS）；gateway-windows job 140879131812（48,531 bytes，SHA-256 2a653d1a65d0132af1a58255f0376d36d3cfb6b8efe704ec3587f77fc04b960b）雙 Node 各 61 passed success；main 維持 16cc185d77a886d7c674552ff6980fd25c74b3ee；Executor 回覆 TIMING 2794.4s（第 4 關 total_sec=1319.9s）、S1_FULL_CAPTURE complete_capture=true，reply_check PASS；第二意見 M-261128-1340-SO-1／M-261128-1442-SO-1 於 Linux env -u TEMP -u TMP -u TMPDIR 重現全檔 1 failed／49 passed；Dashboard status/power-log.json 全程 ac 最低 82%",
       "by": "審查官 AUD-GEMINI-261125（2026-11-28 親讀 Run 46112563633 原始日誌與第二意見 M-261128-1340-SO-1／M-261128-1442-SO-1 核實）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261128",
-        "date": "2026-11-28",
-        "basis": "於 main=7203501631ec3b055dfc928f8b7c76a5d91ab4b0 獨立核對 R3 candidate Run 46152371526（verify 141001590403 [FE45E3FDCEE972E419497E5AB4847280C9FEE26C84920C4614EBB752602AFE28]、gateway-windows 141001590601 [35309B6A08F4BFD01F4EF9FADFA7FC765D7B0BAAEA29B916DD82335724950140]）與 post-main Run 46155041173（verify 141009724036 [FB2919A6B08D6C14F15F40804DD06CAA5CD3556DC71B333981B41C7E1EF2294F]、gateway-windows 141009723797 [5CFC6DDE41800B45F56010B04D667AD7AD98ACE7776DF83717DBEE80CF94868F]）雙 Node 全過，確認 scripts/diff_ast_mutate.py v1.2.0 循序與平行 TEMP／TMP／TMPDIR／PYTHONDONTWRITEBYTECODE=1 隔離修復與 D4 反向驗證三態輸出雜湊不變"
+        "by": "審查官 AUD-GEMINI-261204（2026-12-05 7 天複核）",
+        "date": "2026-12-05",
+        "basis": "於 main=7203501631ec3b055dfc928f8b7c76a5d91ab4b0 獨立核對 R3 candidate Run 46152371526（verify 141001590403 [FE45E3FDCEE972E419497E5AB4847280C9FEE26C84920C4614EBB752602AFE28]、gateway-windows 141001590601 [35309B6A08F4BFD01F4EF9FADFA7FC765D7B0BAAEA29B916DD82335724950140]）與 post-main Run 46155041173（verify 141009724036 [FB2919A6B08D6C14F15F40804DD06CAA5CD3556DC71B333981B41C7E1EF2294F]、gateway-windows 141009723797 [5CFC6DDE41800B45F56010B04D667AD7AD98ACE7776DF83717DBEE80CF94868F]）雙 Node 全過，確認 scripts/diff_ast_mutate.py v1.2.0 循序與平行 TEMP／TMP／TMPDIR／PYTHONDONTWRITEBYTECODE=1 隔離修復與 D4 反向驗證三態輸出雜湊不變；2026-12-05 複核（main 18bb5b82）：無同症再發；關聯 TD-121／TD-123／TD-124／TD-127／TD-144／TD-147 均已結案，保留歷史 followUp 紀錄"
       },
       "confirmed": true,
       "distinctFrom": [

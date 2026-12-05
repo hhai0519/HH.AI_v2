@@ -1451,6 +1451,22 @@
      "unit_bytes": 1742
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0036.md",
+   "batch": "B117-TD031-POSTMAIN-VERIFY-R1-261205",
+   "checkpoint_oid": "18bb5b821c786f38b3d7a86d4754ee80ce53101b",
+   "file_sha256": "528473772a494c5850cc318bf06eef23aff32e0b7863ddff704e30cd51321bc3",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD157-R1A-GUARDS-DOCKER-R1-261202",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "f9179c63e6b23bc86bcb1689d00f8183afa11d1a0a12421a0e7cc16c5c6113c3",
+     "unit_bytes": 1665
+    }
+   ]
   }
  ]
 }

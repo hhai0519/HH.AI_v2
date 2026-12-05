@@ -1,11 +1,11 @@
 # 審查官管線統一 CLI 規格與操作手冊（`scripts/aud_pipeline.py`）
 
-- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a/R2b`）
+- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a/R2b`＋`TD-031`）
 - 權威約束：對 `--repo` 嚴格唯讀；全部子行程一律透過 `scripts/bounded_process.py::run_bounded` 執行（禁止裸用 `subprocess.run`/`Popen`、`os.chdir`，亦絕不讀取或引用 `KILL_TREE_SIGNALLED`）。
 
 ---
 
-## 一、七個子命令與核心契約
+## 一、八個子命令與核心契約
 
 ### 1. `preflight-lint`
 - **最小成本優先（R2）**：依序先跑秒級唯讀與 AST 檢查，再進隔離複本狀態閘門：
@@ -62,6 +62,17 @@
 - **Linux 跳過守衛（`N2`＋`S3`＋`S6`）**：兩種模式皆預設禁止 Linux 輸出出現 `skipped > 0`（`LINUX_SKIPS_FORBIDDEN` exit `1`）；僅當顯式提供非空 `--allow-linux-skips-reason` 且未同時傳 `--forbid-linux-skips`（互斥回 exit `2` `CONFLICTING_LINUX_SKIP_FLAGS`；空白回 `INVALID_SKIP_ALLOW_REASON`）始放行，並於檢查信封 `details` 記錄 `allow_linux_skips_reason` 與 `skipped_count`。
 - **快取禁忌**：`store_stage_cache` 禁存 `"gate1"`，且 `NO_CACHE_STATUSES` 禁存 `"SCREEN_PASS_NOT_DELIVERY_READY"`。
 
+### 8. `postmain-verify`（`TD-031`：POST-MAIN 查證離線單一命令，禁寫快取）
+- **八件輸入唯一真實來源跨層綁定**：強制接收 `--prod-prompt`、`--promote-prompt`、`--promote-reply`、`--remote-refs`、`--run-json`、`--jobs-json`、`--verify-log`、`--gateway-log`（經 `_require_safe_source_file` 禁 symlink/`0x400`），嚴禁聯網或引用 repo 外腳本，對 `--repo` 嚴格唯讀。
+- **依序執行、遇第一個失敗即停（`exit_code` 由該失敗步決定）**：
+  1. `_parse_and_bind_postmain_prompts`：使用 `batch_runner.promotion_task_for_branch(prod.branch)` 與 `base_oid`/`branch` 雙提示詞綁定。
+  2. `_run_postmain_reply_check`＋`_extract_reply_postmain_ci`：不把 `rc==2`（區分 `POSTMAIN_REPLY_PENDING`／`POSTMAIN_REPLY_FAILED`）判 PASS，驗證 `OUTCOME=MAIN=<promoted_sha>` 與唯一 `CI_RUN phase=postmain` 行。
+  3. 唯讀 `--repo` 檢查：非淺層、`base_oid`／`promoted_sha` 存在；啟用 `--require-repo-head` 時強制 `HEAD == promoted_sha` 且工作樹乾淨。
+  4. `_verify_postmain_ci_bindings`：呼叫 `parse_ci_artifacts` 並驗證 `run_json`（`head_sha`、`head_branch=="main"`、`event=="push"`、`name=="Verify"` 且 `path==".github/workflows/verify.yml"`、`id`/`run_attempt`）、兩 job 必存在相等（`id`/`run_id`/`run_attempt`/`head_sha`/`head_branch`/`workflow_name`）與兩份原始日誌皆含完整 40 碼 SHA 三行 checkout 形式（`ref:`、`rev-parse --verify --quiet <sha40>^{object}`、`checkout --progress --force <sha40>`）。
+  5. `_run_postmain_audit_packet`：於隔離暫存執行 `audit_packet.py --checks --ci-branch main --expect-main candidate`，驗 `17/17 MATCH` 與 `R_MAIN`/`I_RUN` 明細。
+  6. `_run_postmain_cap_count`：執行 `cap_count.py --from-git --ref <promoted_sha> --json`，驗 `d6.match is True`。
+  7. 收尾產出與安全清理：`postmain_summary.json` 收錄 8 輸入檔 `sha256`/`bytes` 與 `authority="MECHANICAL_POSTMAIN_CHECK_NOT_SOLE_VERDICT"`；支援原子寫入 `--out-dir`、可重現 `--out-zip`（附 `EVIDENCE_MANIFEST.json`＋`SHA256SUMS.txt`）及需明確 `--temp-dir` 且以原子 `os.rename` 測忙之 `--cleanup-stale-temp`（僅清 `hhai-postmain-*`、預設 `3600s` 年齡與 `0x400`/symlink 拒刪）。
+
 ---
 
 ## 二、統一 4 態退出碼與 JSON Schema v1
@@ -82,6 +93,6 @@ JSON 報告強制包含 15 項頂層欄位（無值填 `null`）：
 
 - 複用 `scripts/draft_precheck.py` 之信封格式：`schema_version=1`、`cache_kind="aud_pipeline:<subcommand>"`、`cache_key`、`source_payload_sha256`、`created_at_utc`、`payload`（`mkstemp`＋`fsync`＋`os.replace` 原子寫入）。
 - **候選端強制綁定 `tested_tree_oid`（B-M3／B-M5）**：以 `git apply --index`（確保修改與新增檔案皆入 index）＋`git write-tree` 取得全樹 `tested_tree_oid` 並納入 `cache_key`，消除任何跨檔 import 假綠。
-- **禁快取規則**：`--cache-dir` 預設關閉且不得位於 `--repo`／`--workdir`／`W2`／`PACK` 內；`dso-pack`、`template-init`、`ablate`、`gate1`、任一 `exit_code != 0`、`NOT_RUN_PLATFORM`、`PASS_WITH_PARALLEL_INTERFERENCE` 或 `SCREEN_PASS_NOT_DELIVERY_READY` 一律禁寫快取。
+- **禁快取規則**：`--cache-dir` 預設關閉且不得位於 `--repo`／`--workdir`／`W2`／`PACK` 內；`dso-pack`、`template-init`、`ablate`、`gate1`、`postmain-verify`、任一 `exit_code != 0`、`NOT_RUN_PLATFORM`、`PASS_WITH_PARALLEL_INTERFERENCE` 或 `SCREEN_PASS_NOT_DELIVERY_READY` 一律禁寫快取。
 - **Windows `--work-parent`／`--temp-dir` 長度提醒**：Windows `MAX_PATH=240` 三層巢狀路徑守衛要求呼叫端提供短純 ASCII `--work-parent`／`--temp-dir`（建議 `<= 35` 字元，例如 `C:\tmp\work`）；`scripts/tests/test_aud_pipeline.py` 之相關測試改以獨立於呼叫端 `TEMP`/`TMP` 之自建短 ASCII 根目錄執行，即使環境 `TEMP`/`TMP` 長達 150 字元仍可穩定通過。
 - **`B3` 執行紀律**：長時驗證命令（如 `pytest`、雙環境 `dso_verify.py`）一律於審查官主對話直接透過背景任務＋完成通知執行，不使用 Swarm helper 輪詢，嚴守審查官與執行端資源隔離規範。
