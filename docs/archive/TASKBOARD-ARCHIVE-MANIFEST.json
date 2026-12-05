@@ -1467,6 +1467,22 @@
      "unit_bytes": 1665
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0037.md",
+   "batch": "B117-G3-DELIVERY-CORE-R1-261205",
+   "checkpoint_oid": "4ff6a782e3a56046ee6a22f03ee431565433229b",
+   "file_sha256": "7e16a08259d7146045452e66ddbfc92b5a772b4b3ca15be39dc49b4c1524d88a",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD157-R1B-ABLATE-ENV-R2-261203",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "311e87c30e278fae4fb366dc807eb6d6a0da3c6ed1a9b5191671a5ecdf5cadc9",
+     "unit_bytes": 2482
+    }
+   ]
   }
  ]
 }

@@ -2,49 +2,29 @@
 # -*- coding: utf-8 -*-
 """
 scripts/delivery_pack.py
-Macro-side delivery package generator and delivery-reply check (B-119 G1 Q1).
+Macro-side delivery package generator and delivery-reply check (B-119 G1 Q1, G3 R1).
 
 The Macro Auditor builds and checks a prompt with scripts/prompt_builder.py; this tool turns the finished prompt
 into what the USER receives, so no delivery block is hand-written or hand-copied:
 
   python scripts/delivery_pack.py build --prompt <dir>/<TASK_ID>-prompt.txt --role-code <CODE>
                                         --download-dir <C:\\...> --workspace <C:\\...> --out-dir <new dir>
-  python scripts/delivery_pack.py verify-reply --pack-dir <out dir> --reply <reply text file>
+                                        (--ledger <dir> | --no-ledger)
+  python scripts/delivery_pack.py verify-reply --pack-dir <out dir> --reply <reply text file> [--ledger <dir>]
 
-build writes, create-only, into an empty or new --out-dir three files, plus a fourth for a native_preview production:
+build enforces delivery uniqueness via per-TASK_ID exclusive-create ledger entries (<ledger>/<TASK_ID>.sha256,
+64 uppercase hex + LF) recorded BEFORE writing --out-dir files (or explicit --no-ledger opt-out), and writes
+create-only into an empty or new --out-dir:
   <TASK_ID>-prompt.txt                         the prompt bytes, unchanged (TXT backup)
   HHAI_<CODE>_<TASK_ID>_<YYMMDD-HHMM>.zip      the prompt plus SHA256SUMS.txt (primary file); the time is the
                                                Taiwan time (UTC+08:00) read from the clock at build time
   DELIVERY.txt                                 header (task, role, stamp, directories, file names and hashes),
                                                then block 1, block 2, block 3 and the hash command between markers
-  PRESTART.txt                                 only when the prompt is a production with native_preview true: the fixed
-                                               pre-execution sequence (blocks A, B and B-R, the IDE steps and the
-                                               new-chat rule), with the Base OID and the workspace taken from the prompt
-                                               and --workspace, never typed by hand
-
-Block 1 is one fixed PowerShell 5.1 template that never overwrites a file: it extracts only the prompt entry from
-the ZIP when the TXT is not already in the download directory, then prints PROMPT_READY only if the SHA-256 of the
-file there equals the prompt SHA-256, PROMPT_MISSING when neither file is usable, and MISMATCH <hash> otherwise.
-It runs no native command, so $ErrorActionPreference='Stop' covers every failure and no $LASTEXITCODE handling
-exists. lint_block1 enforces this with a token allowlist taken from the template itself: only its cmdlets,
-parameters, keywords, type names, members and variables, and single-quoted literals; the call operator outside the
-leading "& {", dot-invocation, redirection, pipelines, double-quoted strings, here-strings, backticks, comments and
-every other token fail (PS_TOKEN_NOT_ALLOWED, PS_CALL_OPERATOR_FORBIDDEN, PS_CONSTRUCT_UNSUPPORTED).
-Block 3 is scripts/prompt_builder.py startup output, byte for byte.
-PRESTART.txt is a pinned template, not linted like block 1: its blocks run git and the workspace Python, so the
-tests compare every byte of each block against the text proven in use and only the Base OID and the workspace vary.
-
-verify-reply first rebuilds the whole package from the prompt in --pack-dir and the header of its DELIVERY.txt;
-the directory must hold exactly the files of the rebuild (three, or four with PRESTART.txt) and each must equal the
-rebuild byte for byte (PACK_*). It then checks the reply text the Macro is about to send:
-  - no carriage return and no HTML comment (nothing can be hidden from the rendered reply);
-  - every fenced code block is closed; exactly one fenced block is block 1, exactly one is block 2 and exactly one
-    is block 3, each with exactly the delivered lines and nothing else, in that order; no other fenced block repeats
-    any delivered line;
-  - with PRESTART.txt, its lines appear once, as one contiguous run, after block 1 and before block 3, and no fenced
-    block outside that run repeats any line of its fenced blocks (REPLY_PRESTART_*);
-  - outside fenced blocks, a line naming only Executor and a line naming only 審查官 each give "<A> 至 <B> 分鐘"
-    with 0 < A <= B and a non-empty 依據 after it; a line naming both roles counts for neither.
+  EXECUTOR-START.txt                           exact Block 3 startup text (lines 1-3), byte-identical to DELIVERY.txt
+  PRESTART.txt                                 only when the prompt is a production with native_preview true: single
+                                               read-only PRESTART_READY PowerShell 5.1 block + IDE/TD-026/new-chat guide
+                                               (checks prompt extract/SHA, Antigravity closed, clean W2, HEAD == Base;
+                                               never executes git switch)
 
 Fails closed with "DELIVERY_PACK FAIL <CODE>" and exit 1; never prints prompt or reply content.
 """
@@ -53,7 +33,9 @@ import argparse
 import datetime
 import hashlib
 import io
+import os
 import re
+import stat
 import sys
 import zipfile
 from pathlib import Path
@@ -69,12 +51,17 @@ ROLE_RE = re.compile(r'^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*$')
 SAFE_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 STAMP_RE = re.compile(r'^\d{6}-\d{4}$')
 SHA_UPPER_RE = re.compile(r'^[0-9A-F]{64}$')
+SHA_LOWER_RE = re.compile(r'^[0-9a-f]{64}$')
 MARKERS = ('---BLOCK1---', '---BLOCK2---', '---BLOCK3---', '---HASHCMD---', '---END---')
 HEADER = ('PACK_SCHEMA', 'PACK_TASK', 'PACK_ROLE', 'PACK_STAMP', 'PACK_DOWNLOAD_DIR', 'PACK_WORKSPACE')
 SUMS_NAME = 'SHA256SUMS.txt'
 DELIVERY_NAME = 'DELIVERY.txt'
+EXECUTOR_START_NAME = 'EXECUTOR-START.txt'
 PRESTART_NAME = 'PRESTART.txt'
+LEDGER_EXT = '.sha256'
 BASE_RE = re.compile(r'^[0-9a-f]{40}$')
+_WINDOWS_REPARSE_ATTR = 0x400
+_BLOCK3_CMD_RE = re.compile(r'.*scripts/prompt_intake\.py --task-id (\S+) --source (\S+) --sha256 (\S+)$')
 
 
 class PackError(Exception):
@@ -150,8 +137,8 @@ def lint_block1(text):
 
 
 def block1_text(download_dir, prompt_name, zip_name, sha_upper):
-    _require(SAFE_NAME_RE.match(prompt_name) and SAFE_NAME_RE.match(zip_name), 'NAME_UNSAFE')
-    _require(SHA_UPPER_RE.match(sha_upper) is not None, 'SHA_INVALID')
+    _require(SAFE_NAME_RE.fullmatch(prompt_name) and SAFE_NAME_RE.fullmatch(zip_name), 'NAME_UNSAFE')
+    _require(SHA_UPPER_RE.fullmatch(sha_upper) is not None, 'SHA_INVALID')
     lit = prompt_builder.ps_literal
     text = ("& { $ErrorActionPreference='Stop'; $dl=" + lit(download_dir) + "; $n=" + lit(prompt_name)
             + "; $p=Join-Path $dl $n; $z=Join-Path $dl " + lit(zip_name)
@@ -176,49 +163,61 @@ STATUS_CHECK = ("$s=@(git -C $ws --no-optional-locks status --porcelain --untrac
                 "if ($s.Count -ne 0) { $s | Select-Object -First 20; throw 'W2_NOT_CLEAN' }; ")
 
 
-def prestart_blocks(base_oid, workspace):
-    """Blocks A (IDE closed), B (workspace at Base and clean) and B-R (switch to Base, only after W2_HEAD_MISMATCH)
-    as PowerShell 5.1 one-liners; only the Base OID and the workspace vary. The 210 s idle check of the source tree
-    (formerly block C) now runs inside the runner's own run command."""
-    _require(isinstance(base_oid, str) and BASE_RE.match(base_oid) is not None, 'BASE_INVALID')
+def prestart_ready_block(download_dir, prompt_name, zip_name, sha_upper, base_oid, workspace):
+    """Single read-only PowerShell 5.1 prestart check merging prompt extract/SHA, IDE closed, clean W2 and HEAD == Base.
+
+    Strictly read-only on git workspace: never executes git switch (M2 Option A).
+    """
+    _require(SAFE_NAME_RE.fullmatch(prompt_name) and SAFE_NAME_RE.fullmatch(zip_name), 'NAME_UNSAFE')
+    _require(SHA_UPPER_RE.fullmatch(sha_upper) is not None, 'SHA_INVALID')
+    _require(isinstance(base_oid, str) and BASE_RE.fullmatch(base_oid) is not None, 'BASE_INVALID')
+    dl = prompt_builder.windows_dir(download_dir, 'DOWNLOAD_DIR_INVALID')
     ws = prompt_builder.windows_dir(workspace, 'WORKSPACE_INVALID')
     lit = prompt_builder.ps_literal
-    head = "& { $ErrorActionPreference='Stop'; " + PS51_GUARD
-    a = (head + "$p=@(Get-Process | Where-Object { $_.ProcessName -like '*Antigravity*' }); if ($p.Count -ne 0) "
-         "{ $p | ForEach-Object { 'STILL_RUNNING ' + $_.ProcessName + ' ' + $_.Id }; throw 'ANTIGRAVITY_NOT_CLOSED' }; "
-         "'ANTIGRAVITY_CLOSED' }")
-    b = (head + "$ws=" + lit(ws) + "; $base=" + lit(base_oid) + "; $h=@(git -C $ws --no-optional-locks rev-parse HEAD); "
-         "if ($LASTEXITCODE -ne 0) { throw 'W2_REVPARSE_FAILED' }; "
-         "if ($h[0].Trim() -ne $base) { 'W2_HEAD=' + $h[0]; throw 'W2_HEAD_MISMATCH' }; "
-         + STATUS_CHECK + "'W2_READY_AT_BASE' }")
-    br = (head + "$ws=" + lit(ws) + "; $base=" + lit(base_oid) + "; git -C $ws --no-optional-locks cat-file -e "
-          "($base + '^{commit}'); if ($LASTEXITCODE -ne 0) { throw 'BASE_NOT_IN_W2' }; " + STATUS_CHECK
-          + "git -C $ws switch --detach $base; if ($LASTEXITCODE -ne 0) { throw 'W2_SWITCH_FAILED' }; "
-          "'W2_SWITCHED_TO_BASE_RERUN_B' }")
-    return {'A': a, 'B': b, 'B-R': br}
+    return (
+        "& { $ErrorActionPreference='Stop'; " + PS51_GUARD
+        + "$dl=" + lit(dl) + "; $n=" + lit(prompt_name) + "; $p=Join-Path $dl $n; $z=Join-Path $dl " + lit(zip_name)
+        + "; if (-not (Test-Path -LiteralPath $p) -and (Test-Path -LiteralPath $z -PathType Leaf)) "
+        "{ Add-Type -AssemblyName System.IO.Compression.FileSystem; $a=[IO.Compression.ZipFile]::OpenRead($z); "
+        "try { $e=$a.GetEntry($n); if ($e) { [IO.Compression.ZipFileExtensions]::ExtractToFile($e, $p, $false) } } "
+        "finally { $a.Dispose() } }; "
+        "if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { throw 'PROMPT_MISSING' }; "
+        "$h=(Get-FileHash -Algorithm SHA256 -LiteralPath $p).Hash; "
+        "if ($h -cne " + lit(sha_upper) + ") { 'MISMATCH ' + $h; throw 'PROMPT_SHA_MISMATCH' }; "
+        "$proc=@(Get-Process | Where-Object { $_.ProcessName -like '*Antigravity*' }); "
+        "if ($proc.Count -ne 0) { $proc | ForEach-Object { 'STILL_RUNNING ' + $_.ProcessName + ' ' + $_.Id }; "
+        "throw 'ANTIGRAVITY_NOT_CLOSED' }; "
+        "$ws=" + lit(ws) + "; $base=" + lit(base_oid) + "; " + STATUS_CHECK
+        + "$hd=@(git -C $ws --no-optional-locks rev-parse HEAD); "
+        "if ($LASTEXITCODE -ne 0) { throw 'W2_REVPARSE_FAILED' }; "
+        "if ($hd[0].Trim() -ne $base) { 'W2_HEAD_MISMATCH expected=' + $base + ' actual=' + $hd[0].Trim(); "
+        "throw 'W2_HEAD_MISMATCH' }; "
+        "'PRESTART_READY' }"
+    )
 
 
-def prestart_lines(base_oid, workspace):
-    """The fixed reply segment between block 1 and block 3: every line is delivered verbatim by the Macro."""
-    blocks = prestart_blocks(base_oid, workspace)
+def prestart_lines(download_dir, prompt_name, zip_name, sha_upper, base_oid, workspace):
+    """Fixed reply segment for native_preview productions: one PRESTART_READY block plus IDE/TD-026/new-chat guide."""
+    block = prestart_ready_block(download_dir, prompt_name, zip_name, sha_upper, base_oid, workspace)
     ws = prompt_builder.windows_dir(workspace, 'WORKSPACE_INVALID')
-    fence = lambda text: ['```powershell', text, '```']
-    return (['**執行前固定順序**：以下步驟依序執行，每個區塊只執行一次；任一區塊不是預期輸出就停止並回報。',
-             '本批 Base：`' + base_oid + '`（區塊 B 與 B-R 已代入）。',
-             '### 關閉 Antigravity IDE，再執行區塊 A（預期輸出 `ANTIGRAVITY_CLOSED`）'] + fence(blocks['A'])
-            + ['### 區塊 B（預期輸出 `W2_READY_AT_BASE`）'] + fence(blocks['B'])
-            + ['只有輸出 `W2_HEAD_MISMATCH`（並顯示 `W2_HEAD=…`）時，才執行下面的區塊 B-R（預期輸出 '
-               '`W2_SWITCHED_TO_BASE_RERUN_B`），然後重跑區塊 B。其他錯誤（`W2_NOT_CLEAN`、`W2_STATUS_FAILED` 等）'
-               '一律停止並回報，不要用 B-R。'] + fence(blocks['B-R'])
-            + ['### 開啟 IDE 並等待',
-               '1. 只以 `' + IDE_EXE + '` 開啟 Antigravity IDE，開啟 `' + ws + '` 工作區。',
-               '2. 確認使用者層級（不是工作區層級）的 Git 自動刷新（`git.autorefresh`）與自動 fetch（`git.autofetch`）仍為關閉。',
-               '3. 等約 1 分鐘讓 IDE 安定。Git 閒置檢查（原區塊 C）已併入 Executor 的 run 命令，由 runner 自己執行並回報；'
-               'Executor 啟動後約 4 分鐘內（閒置檢查期間）不要在 IDE 存檔、切換分支、開啟原始檔控制面板或執行任何 git 命令。',
-               '### 新的 Agent 對話',
-               '- 開新對話；**不要動分支選擇器**（runner 只檢查 HEAD＝Base 與工作區乾淨，不檢查分支）。',
-               '- 貼上區塊三的文字，一字不改。Executor 只會執行提示詞列出的 run 命令；它必須等到該命令真正結束，'
-               '並依其印出的固定行（`RUN_END` 或 `RUN_STOPPED`…）判斷，不看 exit code。'])
+    return [
+        '**執行前固定檢查（單一區塊）**：關閉 Antigravity IDE 後，執行一次下方區塊（預期輸出 `PRESTART_READY`）；'
+        '任何錯誤（含 `W2_HEAD_MISMATCH expected=… actual=…`、`W2_NOT_CLEAN` 等）一律停止並回報，切勿自行切換分支或覆寫檔案。',
+        '本批 Base：`' + base_oid + '`（已代入檢查）。',
+        '```powershell',
+        block,
+        '```',
+        '### 開啟 IDE 並等待',
+        '1. 只以 `' + IDE_EXE + '` 開啟 Antigravity IDE，開啟 `' + ws + '` 工作區。',
+        '2. 確認使用者層級（不是工作區層級）的 Git 自動刷新（`git.autorefresh`）與自動 fetch（`git.autofetch`）仍為關閉；'
+        '**提醒**：自動刷新關閉時 Source Control 面板不會自動更新屬預期，切勿手動按 Commit 或同步。',
+        '3. 等約 1 分鐘讓 IDE 安定。Git 閒置檢查已併入 Executor 的 run 命令，由 runner 自己執行並回報；'
+        'Executor 啟動後約 4 分鐘內（閒置檢查期間）不要在 IDE 存檔、切換分支、開啟原始檔控制面板或執行任何 git 命令。',
+        '### 新的 Agent 對話',
+        '- 開新對話；**不要動分支選擇器**（runner 只檢查 HEAD＝Base 與工作區乾淨，不檢查分支）。',
+        '- 貼上區塊三的文字，一字不改。Executor 只會執行提示詞列出的 run 命令；它必須等到該命令真正結束，'
+        '並依其印出的固定行（`RUN_END` 或 `RUN_STOPPED`…）判斷，不看 exit code。',
+    ]
 
 
 def prestart_spec(prompt_path):
@@ -229,6 +228,22 @@ def prestart_spec(prompt_path):
     except prompt_builder.batch_runner.Halt as h:
         raise PackError('PRESTART_SPEC_' + str(h))
     return spec.get('kind') == 'production' and spec.get('native_preview') is True, spec.get('base_oid')
+
+
+def validate_block3_binding(block3_lines, expected_task_id, expected_prompt_sha_lower,
+                            expected_download_dir, expected_workspace):
+    """Generator-side self-check inside assemble() ensuring Block 3 binds task, lowercase sha256, source and workspace."""
+    _require(isinstance(block3_lines, list) and len(block3_lines) == 3
+             and all(isinstance(line, str) and '\r' not in line for line in block3_lines),
+             'STARTUP_BLOCK3_BINDING_MISMATCH')
+    l0, l1, l2 = block3_lines
+    _require(expected_task_id in l0 and expected_workspace in l0, 'STARTUP_BLOCK3_BINDING_MISMATCH')
+    m = _BLOCK3_CMD_RE.fullmatch(l1)
+    expected_source = expected_download_dir + '\\' + expected_task_id + '-prompt.txt'
+    _require(m is not None and m.group(1) == expected_task_id and m.group(2) == expected_source
+             and SHA_LOWER_RE.fullmatch(m.group(3)) is not None and m.group(3) == expected_prompt_sha_lower,
+             'STARTUP_BLOCK3_BINDING_MISMATCH')
+    _require('.git/' + expected_task_id + '-prompt.txt' in l2, 'STARTUP_BLOCK3_BINDING_MISMATCH')
 
 
 # -- assembly (shared by build and verify-reply) ---------------------------------------------------------
@@ -249,8 +264,8 @@ def zip_bytes(prompt_name, data, stamp):
 
 def assemble(prompt_path, role_code, download_dir, workspace, stamp):
     """Every output file as bytes, from the prompt and the five parameters only."""
-    _require(ROLE_RE.match(role_code or '') is not None, 'ROLE_CODE_INVALID')
-    _require(isinstance(stamp, str) and STAMP_RE.match(stamp) is not None, 'STAMP_INVALID')
+    _require(ROLE_RE.fullmatch(role_code or '') is not None, 'ROLE_CODE_INVALID')
+    _require(isinstance(stamp, str) and STAMP_RE.fullmatch(stamp) is not None, 'STAMP_INVALID')
     try:
         datetime.datetime.strptime(stamp, '%y%m%d-%H%M')
     except ValueError:
@@ -261,23 +276,124 @@ def assemble(prompt_path, role_code, download_dir, workspace, stamp):
     ws = prompt_builder.windows_dir(workspace, 'WORKSPACE_INVALID')
     prompt_name = task + '-prompt.txt'
     zip_name = 'HHAI_' + role_code + '_' + task + '_' + stamp + '.zip'
-    prompt_sha = hashlib.sha256(data).hexdigest().upper()
+    prompt_sha_lower = hashlib.sha256(data).hexdigest()
+    prompt_sha = prompt_sha_lower.upper()
     zdata = zip_bytes(prompt_name, data, stamp)
     zip_sha = hashlib.sha256(zdata).hexdigest().upper()
     _require(len(startup) == 7 and startup[1] == '---STARTUP---' and startup[5] == '---HASHCMD---', 'STARTUP_SHAPE')
     _require(startup[0] == 'SHA256_UPPER=' + prompt_sha, 'STARTUP_SHA_MISMATCH')
+    block3 = startup[2:5]
+    validate_block3_binding(block3, task, prompt_sha_lower, dl, ws)
     lines = ['PACK_SCHEMA=1', 'PACK_TASK=' + task, 'PACK_ROLE=' + role_code, 'PACK_STAMP=' + stamp,
              'PACK_DOWNLOAD_DIR=' + dl, 'PACK_WORKSPACE=' + ws,
              'PACK_PROMPT=' + prompt_name + ' sha256=' + prompt_sha,
              'PACK_ZIP=' + zip_name + ' sha256=' + zip_sha,
              MARKERS[0], block1_text(dl, prompt_name, zip_name, prompt_sha),
              MARKERS[1], prompt_name + '  ' + prompt_sha, zip_name + '  ' + zip_sha,
-             MARKERS[2]] + startup[2:5] + [MARKERS[3], startup[6], MARKERS[4]]
-    files = {prompt_name: data, zip_name: zdata, DELIVERY_NAME: ('\n'.join(lines) + '\n').encode('utf-8')}
+             MARKERS[2]] + block3 + [MARKERS[3], startup[6], MARKERS[4]]
+    files = {
+        prompt_name: data,
+        zip_name: zdata,
+        DELIVERY_NAME: ('\n'.join(lines) + '\n').encode('utf-8'),
+        EXECUTOR_START_NAME: ('\n'.join(block3) + '\n').encode('utf-8'),
+    }
     needed, base_oid = prestart_spec(prompt_path)
     if needed:
-        files[PRESTART_NAME] = ('\n'.join(prestart_lines(base_oid, ws)) + '\n').encode('utf-8')
+        files[PRESTART_NAME] = ('\n'.join(prestart_lines(dl, prompt_name, zip_name, prompt_sha, base_oid, ws))
+                                + '\n').encode('utf-8')
     return files
+
+
+# -- G3 D exclusive-create per-TASK_ID ledger (S1 + M3) --------------------------------------------------
+
+def _is_reparse_stat(st):
+    attrs = getattr(st, 'st_file_attributes', None)
+    return attrs is not None and bool(attrs & _WINDOWS_REPARSE_ATTR)
+
+
+def _has_reparse_or_symlink(path):
+    cur = Path(os.path.abspath(str(path)))
+    for anc in (cur, *cur.parents):
+        try:
+            st = anc.lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+        if stat.S_ISLNK(st.st_mode) or _is_reparse_stat(st):
+            return True
+    return False
+
+
+def _norm_key(path):
+    return os.path.normcase(os.path.realpath(os.path.abspath(str(path))))
+
+
+def _paths_overlap(a, b):
+    na, nb = _norm_key(a), _norm_key(b)
+    na_sep = na.rstrip(os.sep) + os.sep
+    nb_sep = nb.rstrip(os.sep) + os.sep
+    return na == nb or na.startswith(nb_sep) or nb.startswith(na_sep)
+
+
+def _validate_ledger_dir(ledger_dir, out_dir=None, prompt_path=None):
+    _require(isinstance(ledger_dir, str) and ledger_dir.strip() == ledger_dir and bool(ledger_dir)
+             and not any(ord(c) < 32 for c in ledger_dir), 'LEDGER_PATH_INVALID')
+    p = Path(os.path.abspath(ledger_dir))
+    _require(not _has_reparse_or_symlink(p), 'LEDGER_UNSAFE_PATH')
+    if p.exists():
+        _require(p.is_dir(), 'LEDGER_NOT_DIR')
+    for anc in (p, *p.parents):
+        git_entry = anc / '.git'
+        _require(not (git_entry.exists() or git_entry.is_symlink()), 'LEDGER_INSIDE_GIT_REPO')
+    if out_dir is not None:
+        _require(not _paths_overlap(p, Path(os.path.abspath(str(out_dir)))), 'LEDGER_INSIDE_OUT_DIR')
+    if prompt_path is not None:
+        _require(not _paths_overlap(p, Path(os.path.abspath(str(prompt_path)))), 'LEDGER_PATH_COLLISION')
+    return p
+
+
+def _read_ledger_entry(entry_path, missing_code='LEDGER_CORRUPT'):
+    _require(not _has_reparse_or_symlink(entry_path), 'LEDGER_UNSAFE_PATH')
+    try:
+        st = entry_path.lstat()
+        _require(stat.S_ISREG(st.st_mode), 'LEDGER_CORRUPT')
+        raw = entry_path.read_bytes()
+    except FileNotFoundError:
+        raise PackError(missing_code) from None
+    except OSError:
+        raise PackError('LEDGER_CORRUPT') from None
+    _require(raw.endswith(b'\n'), 'LEDGER_CORRUPT')
+    try:
+        sha = raw[:-1].decode('ascii')
+    except UnicodeDecodeError:
+        raise PackError('LEDGER_CORRUPT') from None
+    _require(SHA_UPPER_RE.fullmatch(sha) is not None, 'LEDGER_CORRUPT')
+    return sha
+
+
+def record_delivery_ledger(ledger_dir, task_id, prompt_sha_upper, out_dir=None, prompt_path=None):
+    """Record <TASK_ID>.sha256 atomically via O_CREAT|O_EXCL before writing any pack file (S1 + M3)."""
+    ldir = _validate_ledger_dir(ledger_dir, out_dir=out_dir, prompt_path=prompt_path)
+    ldir.mkdir(parents=True, exist_ok=True)
+    _require(not _has_reparse_or_symlink(ldir), 'LEDGER_UNSAFE_PATH')
+    entry_path = ldir / (task_id + LEDGER_EXT)
+    try:
+        with open(entry_path, 'xb') as f:
+            f.write((prompt_sha_upper + '\n').encode('ascii'))
+            f.flush()
+            os.fsync(f.fileno())
+    except FileExistsError:
+        existing = _read_ledger_entry(entry_path)
+        _require(existing == prompt_sha_upper, 'TASK_ID_SHA_CONFLICT')
+    return entry_path
+
+
+def verify_delivery_ledger(ledger_dir, task_id, prompt_sha_upper):
+    ldir = _validate_ledger_dir(ledger_dir)
+    existing = _read_ledger_entry(ldir / (task_id + LEDGER_EXT), missing_code='LEDGER_TASK_MISSING')
+    _require(existing == prompt_sha_upper, 'TASK_ID_SHA_CONFLICT')
+    return True
 
 
 def _write_new(path, data):
@@ -285,20 +401,26 @@ def _write_new(path, data):
         f.write(data)
 
 
-def build(prompt_path, role_code, download_dir, workspace, out_dir, now=None):
+def build(prompt_path, role_code, download_dir, workspace, out_dir, now=None,
+          ledger_dir=None, allow_no_ledger=False):
+    _require(not (ledger_dir is not None and allow_no_ledger), 'LEDGER_FLAGS_CONFLICT')
+    _require(ledger_dir is not None or allow_no_ledger, 'LEDGER_REQUIRED')
     files = assemble(prompt_path, role_code, download_dir, workspace, taiwan_stamp(now))
     out = Path(out_dir)
     _require(not out.exists() or (out.is_dir() and not any(out.iterdir())), 'OUT_DIR_NOT_EMPTY')
+    prompt_name = next(n for n in files if n.endswith('-prompt.txt'))
+    zip_name = next(n for n in files if n.endswith('.zip'))
+    task = prompt_name[:-len('-prompt.txt')]
+    prompt_sha = hashlib.sha256(files[prompt_name]).hexdigest().upper()
+    if ledger_dir is not None:
+        record_delivery_ledger(ledger_dir, task, prompt_sha, out_dir=out, prompt_path=prompt_path)
     out.mkdir(parents=True, exist_ok=True)
     try:
         for name, data in files.items():
             _write_new(out / name, data)
     except FileExistsError:
         raise PackError('OUTPUT_EXISTS')
-    zip_name = next(n for n in files if n.endswith('.zip'))
-    prompt_name = next(n for n in files if n.endswith('-prompt.txt'))
-    return (out / DELIVERY_NAME, zip_name, hashlib.sha256(files[zip_name]).hexdigest().upper(),
-            hashlib.sha256(files[prompt_name]).hexdigest().upper())
+    return (out / DELIVERY_NAME, zip_name, hashlib.sha256(files[zip_name]).hexdigest().upper(), prompt_sha)
 
 
 # -- verify-reply ---------------------------------------------------------------------------------------
@@ -328,7 +450,7 @@ def rebuild_pack(pack_dir):
         raise PackError('PACK_UNREADABLE')
     header, b1, b2, b3 = parse_delivery(text)
     task = header['PACK_TASK']
-    _require(prompt_builder.batch_runner.TASK_RE.match(task) is not None, 'DELIVERY_SHAPE')
+    _require(prompt_builder.batch_runner.TASK_RE.fullmatch(task) is not None, 'DELIVERY_SHAPE')
     prompt_path = pack / (task + '-prompt.txt')
     expected = assemble(str(prompt_path), header['PACK_ROLE'], header['PACK_DOWNLOAD_DIR'],
                         header['PACK_WORKSPACE'], header['PACK_STAMP'])
@@ -384,17 +506,24 @@ def verify_reply_blocks(blocks3, reply_text, prestart=None):
     blocks, outside = fenced_blocks(lines)
     delivered = set(b1) | set(b2) | set(b3)
     positions = []
-    for want, code in ((b1, 'REPLY_BLOCK1'), (b2, 'REPLY_BLOCK2'), (b3, 'REPLY_BLOCK3')):
+    if prestart is None:
+        required = ((b1, 'REPLY_BLOCK1'), (b2, 'REPLY_BLOCK2'), (b3, 'REPLY_BLOCK3'))
+    else:
+        b1_hits = [start for start, content in blocks if content == b1]
+        _require(not b1_hits, 'REPLY_BLOCK1_REDUNDANT_WITH_PRESTART')
+        required = ((b2, 'REPLY_BLOCK2'), (b3, 'REPLY_BLOCK3'))
+    for want, code in required:
         hits = [start for start, content in blocks if content == want]
         _require(len(hits) == 1, code + ('_MISSING' if not hits else '_DUPLICATED'))
         positions.append(hits[0])
     _require(positions == sorted(positions), 'REPLY_BLOCK_ORDER')
+    b3_pos = positions[-1]
     run_start, run_end = len(lines), len(lines)                  # an empty range when there is no PRESTART.txt
     if prestart is not None:
         hits = _runs(lines, prestart)
         _require(len(hits) == 1, 'REPLY_PRESTART_' + ('MISSING' if not hits else 'DUPLICATED'))
         run_start, run_end = hits[0], hits[0] + len(prestart)
-        _require(run_start > positions[0] + len(b1) + 1 and run_end <= positions[2], 'REPLY_PRESTART_ORDER')
+        _require(run_end <= b3_pos, 'REPLY_PRESTART_ORDER')
         for _, content in fenced_blocks(prestart)[0]:
             delivered |= set(content)
     for start, content in blocks:
@@ -407,8 +536,13 @@ def verify_reply_blocks(blocks3, reply_text, prestart=None):
     return True
 
 
-def verify_reply(pack_dir, reply_text):
+def verify_reply(pack_dir, reply_text, ledger_dir=None):
     blocks3 = rebuild_pack(pack_dir)                 # the pack equals its rebuild, so PRESTART.txt is the template
+    if ledger_dir is not None:
+        header, *_ = parse_delivery((Path(pack_dir) / DELIVERY_NAME).read_bytes().decode('utf-8'))
+        task = header['PACK_TASK']
+        prompt_sha = hashlib.sha256((Path(pack_dir) / (task + '-prompt.txt')).read_bytes()).hexdigest().upper()
+        verify_delivery_ledger(ledger_dir, task, prompt_sha)
     path = Path(pack_dir) / PRESTART_NAME
     prestart = path.read_bytes().decode('utf-8')[:-1].split('\n') if path.exists() else None
     return verify_reply_blocks(blocks3, reply_text, prestart)
@@ -423,17 +557,24 @@ def main(argv=None):
     b.add_argument('--download-dir', required=True)
     b.add_argument('--workspace', required=True)
     b.add_argument('--out-dir', required=True)
+    b.add_argument('--ledger', default=None)
+    b.add_argument('--no-ledger', action='store_true')
     v = sub.add_parser('verify-reply')
     v.add_argument('--pack-dir', required=True)
     v.add_argument('--reply', required=True)
+    v.add_argument('--ledger', default=None)
     args = parser.parse_args(argv)
     try:
         if args.cmd == 'build':
             path, zip_name, zip_sha, prompt_sha = build(args.prompt, args.role_code, args.download_dir,
-                                                        args.workspace, args.out_dir)
+                                                        args.workspace, args.out_dir,
+                                                        ledger_dir=args.ledger, allow_no_ledger=args.no_ledger)
             print('DELIVERY_PACK BUILT ' + str(path))
             print('PACK_PROMPT_SHA256=' + prompt_sha)
             print('PACK_ZIP=' + zip_name + ' sha256=' + zip_sha)
+            exec_start = Path(path).parent / EXECUTOR_START_NAME
+            print('PACK_EXECUTOR_START=' + EXECUTOR_START_NAME + ' sha256='
+                  + hashlib.sha256(exec_start.read_bytes()).hexdigest().upper())
             pre = Path(path).parent / PRESTART_NAME
             if pre.exists():
                 print('PACK_PRESTART=' + PRESTART_NAME + ' sha256=' + hashlib.sha256(pre.read_bytes()).hexdigest().upper())
@@ -442,7 +583,7 @@ def main(argv=None):
                 reply = Path(args.reply).read_bytes().decode('utf-8')
             except (OSError, UnicodeDecodeError):
                 raise PackError('REPLY_UNREADABLE')
-            verify_reply(args.pack_dir, reply)
+            verify_reply(args.pack_dir, reply, ledger_dir=args.ledger)
             print('DELIVERY_REPLY PASS')
     except (PackError, prompt_builder.BuildError) as e:
         print('DELIVERY_PACK FAIL ' + str(e))

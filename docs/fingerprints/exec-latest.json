@@ -1,5 +1,5 @@
 {
-  "base_head": "18bb5b8",
+  "base_head": "4ff6a78",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 459,
-      "sha256": "5fb179cec2a7a408cb1be9a9428cbf964b62fb875f5c09b85c3148affd3e0670"
+      "lines": 460,
+      "sha256": "9cc3e810577da52ef3f3a337c2129da7fc29a0ebdb1c0b9c88b31a75f99e9473"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 429,
-      "sha256": "42913504df84098000e16a653ec1a02064c20ba8c5debb18bd93b5d1c144ea4b"
+      "lines": 430,
+      "sha256": "495a8c6d856c2fef670fc417b823b5be62dd6e1085ffbad537e51b8eb07083b8"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "86b845a955af6821786a9a950d3a3163ecb93aff07272633b1075a4399f0dbac"
+      "sha256": "50d080a53224b980494c682888734024a94c825574146b6975bdf5475481470b"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 230,
-      "sha256": "d772003dcd211e65c63709d4afebd70434b8bfd361b1fc4e18e427c87beba9df"
+      "lines": 232,
+      "sha256": "45152031d599381b7ccb6aa40d84838f9d6fa5a205fdb8de7f1b4a1064dd9b42"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6520,
-      "sha256": "43828151a5d8d79457270783856a55b2376199617129b156db2485efc8844fe9"
+      "lines": 6521,
+      "sha256": "c55c5ab55026b91f3cb2a71cad9acd16b1a31698491b10ae27fefd0726a307fc"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1349,10 +1349,11 @@
         "# -- pre-execution sequence of a native_preview production ------------------------------------------------",
         "# Standing USER constraint: Antigravity IDE is opened only through this executable.",
         "# -- assembly (shared by build and verify-reply) ---------------------------------------------------------",
+        "# -- G3 D exclusive-create per-TASK_ID ledger (S1 + M3) --------------------------------------------------",
         "# -- verify-reply ---------------------------------------------------------------------------------------"
       ],
-      "lines": 454,
-      "sha256": "5f3a9ab48ebe31e9efac596c603ad27d7bc7bd4adb33106a29cf21e5737ceb2f"
+      "lines": 595,
+      "sha256": "07740fc24b5c304b37c650f3c0e4cb08502e1bfd318c9d97ec8bdd8a3e491b19"
     },
     "scripts/diff_ast_mutate.py": {
       "fences": 0,
@@ -2063,11 +2064,23 @@
         "# ---- block 1 token allowlist (Q1 $LASTEXITCODE: block 1 runs no native command) ----------------------------",
         "# ---- verify-reply ------------------------------------------------------------------------------------------",
         "# ---- block 1 in a real PowerShell (Windows PowerShell 5.1 on Windows) ----------------------------------------",
-        "# ---- pre-execution sequence of a native_preview production (PRESTART.txt) ------------------------------------",
-        "# The three blocks exactly as delivered (the fourth, block C, is now part of the runner's run command) and run before this tool generated them; only Base and workspace vary."
+        "# ---- pre-execution sequence of a native_preview production (PRESTART.txt, TD-131 M2A + TD-026) --------------"
       ],
-      "lines": 612,
-      "sha256": "4868a734a9c29523772c32b13d447b6ff7b0df741100f8157c19895f70f1a544"
+      "lines": 661,
+      "sha256": "02ef240bc76a5a6aa5227ee9cdf83c4b94806809c43a7bfe6ce6c48adaa41606"
+    },
+    "scripts/tests/test_delivery_pack_r1.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-",
+        "# ---- D1 / D2 / D3 / M3 / S1: exclusive-create ledger ------------------------------------------------------",
+        "# ---- TD-084 & M1: EXECUTOR-START.txt and assemble() self-check ------------------------------------------",
+        "# ---- TD-131 M2A / TD-026 / verify_reply / .fullmatch() --------------------------------------------------",
+        "# ---- TD-133 288-case deterministic matrices ---------------------------------------------------------------",
+        "# ---- Exhaustive unit coverage for DSO mutation parity (Windows & Linux, 0 skips) ------------------------"
+      ],
+      "lines": 836,
+      "sha256": "d3a06a766924a380f93e88d4ab577cab3c292f970b1f160016a27ba248846f06"
     },
     "scripts/tests/test_diff_ast_mutate.py": {
       "fences": 0,
@@ -2783,7 +2796,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-05T12:33:46Z",
+  "generated_at": "2026-12-05T21:14:12Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

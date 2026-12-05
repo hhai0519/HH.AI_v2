@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-TD031-POSTMAIN-VERIFY-R1-261205",
-  "base_oid": "18bb5b821c786f38b3d7a86d4754ee80ce53101b",
+  "task_id": "B117-G3-DELIVERY-CORE-R1-261205",
+  "base_oid": "4ff6a782e3a56046ee6a22f03ee431565433229b",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
@@ -10,14 +10,14 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0036.md",
+      "docs/archive/TASKBOARD-RECORDS-0037.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/governance/s1-registry.json",
-      "docs/ops/aud-pipeline.md",
+      "docs/ops/g5-native-preview.md",
       "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
-      "scripts/tests/test_postmain_verify.py"
+      "scripts/delivery_pack.py",
+      "scripts/tests/test_delivery_pack.py",
+      "scripts/tests/test_delivery_pack_r1.py"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
@@ -25,14 +25,14 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0036.md",
+      "docs/archive/TASKBOARD-RECORDS-0037.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/governance/s1-registry.json",
-      "docs/ops/aud-pipeline.md",
+      "docs/ops/g5-native-preview.md",
       "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
-      "scripts/tests/test_postmain_verify.py"
+      "scripts/delivery_pack.py",
+      "scripts/tests/test_delivery_pack.py",
+      "scripts/tests/test_delivery_pack_r1.py"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -45,14 +45,14 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0036.md",
+      "docs/archive/TASKBOARD-RECORDS-0037.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/governance/s1-registry.json",
-      "docs/ops/aud-pipeline.md",
+      "docs/ops/g5-native-preview.md",
       "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
-      "scripts/tests/test_postmain_verify.py"
+      "scripts/delivery_pack.py",
+      "scripts/tests/test_delivery_pack.py",
+      "scripts/tests/test_delivery_pack_r1.py"
     ]
   },
   "evidence": [

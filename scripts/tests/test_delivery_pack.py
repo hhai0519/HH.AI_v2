@@ -34,8 +34,11 @@ def prompt(tmp_path, repo):  # noqa: F811
 
 def _build(prompt, out, now=NOW, **kw):
     args = dict(role_code=ROLE, download_dir=DL, workspace=WS)
+    if 'ledger_dir' not in kw and not kw.get('allow_no_ledger'):
+        args['ledger_dir'] = str(Path(out).parent / (Path(out).name + '_ledger'))
     args.update(kw)
-    return dp.build(str(prompt), args['role_code'], args['download_dir'], args['workspace'], str(out), now=now)
+    return dp.build(str(prompt), args['role_code'], args['download_dir'], args['workspace'], str(out), now=now,
+                    ledger_dir=args.get('ledger_dir'), allow_no_ledger=args.get('allow_no_ledger', False))
 
 
 def _code(fn, *a, **kw):
@@ -50,7 +53,8 @@ def test_build_writes_prompt_zip_and_delivery_bound_to_the_prompt_bytes(tmp_path
     out = tmp_path / 'pack'
     delivery, zip_name, zip_sha, prompt_sha = _build(prompt, out)
     data = prompt.read_bytes()
-    assert sorted(p.name for p in out.iterdir()) == sorted([TASK + '-prompt.txt', zip_name, 'DELIVERY.txt'])
+    assert sorted(p.name for p in out.iterdir()) == sorted([TASK + '-prompt.txt', zip_name, 'DELIVERY.txt',
+                                                             'EXECUTOR-START.txt'])
     assert zip_name == 'HHAI_' + ROLE + '_' + TASK + '_261024-1728.zip'
     assert (out / (TASK + '-prompt.txt')).read_bytes() == data
     assert prompt_sha == hashlib.sha256(data).hexdigest().upper()
@@ -365,16 +369,10 @@ def test_block1_stops_on_an_unreadable_zip_without_a_verdict_or_a_file(tmp_path,
     assert sorted(p.name for p in dl.iterdir()) == [zip_name]
 
 
-# ---- pre-execution sequence of a native_preview production (PRESTART.txt) ------------------------------------
+# ---- pre-execution sequence of a native_preview production (PRESTART.txt, TD-131 M2A + TD-026) --------------
 
-REAL_WS = 'C:\\Users\\HH.AI_260806\\Desktop\\HH.AI_v2_W2'
+SAMPLE_WS = 'C:\\Users\\U\\Desktop\\W'
 REAL_BASE = '87734aba2619244032c65199686e9dbfe5fe2004'
-# The three blocks exactly as delivered (the fourth, block C, is now part of the runner's run command) and run before this tool generated them; only Base and workspace vary.
-PROVEN = {
-    'A': "& { $ErrorActionPreference='Stop'; if (-not ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -eq 1)) { throw 'POWERSHELL_51_REQUIRED' }; $p=@(Get-Process | Where-Object { $_.ProcessName -like '*Antigravity*' }); if ($p.Count -ne 0) { $p | ForEach-Object { 'STILL_RUNNING ' + $_.ProcessName + ' ' + $_.Id }; throw 'ANTIGRAVITY_NOT_CLOSED' }; 'ANTIGRAVITY_CLOSED' }",
-    'B': "& { $ErrorActionPreference='Stop'; if (-not ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -eq 1)) { throw 'POWERSHELL_51_REQUIRED' }; $ws='C:\\Users\\HH.AI_260806\\Desktop\\HH.AI_v2_W2'; $base='87734aba2619244032c65199686e9dbfe5fe2004'; $h=@(git -C $ws --no-optional-locks rev-parse HEAD); if ($LASTEXITCODE -ne 0) { throw 'W2_REVPARSE_FAILED' }; if ($h[0].Trim() -ne $base) { 'W2_HEAD=' + $h[0]; throw 'W2_HEAD_MISMATCH' }; $s=@(git -C $ws --no-optional-locks status --porcelain --untracked-files=all); if ($LASTEXITCODE -ne 0) { throw 'W2_STATUS_FAILED' }; if ($s.Count -ne 0) { $s | Select-Object -First 20; throw 'W2_NOT_CLEAN' }; 'W2_READY_AT_BASE' }",
-    'B-R': "& { $ErrorActionPreference='Stop'; if (-not ($PSVersionTable.PSVersion.Major -eq 5 -and $PSVersionTable.PSVersion.Minor -eq 1)) { throw 'POWERSHELL_51_REQUIRED' }; $ws='C:\\Users\\HH.AI_260806\\Desktop\\HH.AI_v2_W2'; $base='87734aba2619244032c65199686e9dbfe5fe2004'; git -C $ws --no-optional-locks cat-file -e ($base + '^{commit}'); if ($LASTEXITCODE -ne 0) { throw 'BASE_NOT_IN_W2' }; $s=@(git -C $ws --no-optional-locks status --porcelain --untracked-files=all); if ($LASTEXITCODE -ne 0) { throw 'W2_STATUS_FAILED' }; if ($s.Count -ne 0) { $s | Select-Object -First 20; throw 'W2_NOT_CLEAN' }; git -C $ws switch --detach $base; if ($LASTEXITCODE -ne 0) { throw 'W2_SWITCH_FAILED' }; 'W2_SWITCHED_TO_BASE_RERUN_B' }",
-}
 OTHER_BASE = '0123456789abcdef0123456789abcdef01234567'
 
 
@@ -400,40 +398,35 @@ def _pre(pack):
     return (pack / 'PRESTART.txt').read_bytes().decode('utf-8')[:-1].split('\n')
 
 
-def test_prestart_blocks_equal_the_proven_text_byte_for_byte():
-    assert dp.prestart_blocks(REAL_BASE, REAL_WS) == PROVEN
-
-
-def test_prestart_base_and_workspace_are_the_only_variable_parts():
-    other = dp.prestart_blocks(OTHER_BASE, 'C:\\Users\\U\\Desktop\\W')
-    for name, text in PROVEN.items():
-        expect = text.replace(REAL_BASE, OTHER_BASE).replace(REAL_WS, 'C:\\Users\\U\\Desktop\\W')
-        assert other[name] == expect, name
-    assert REAL_BASE not in dp.prestart_blocks(OTHER_BASE, REAL_WS)['A']
-    assert set(dp.prestart_blocks(OTHER_BASE, REAL_WS)) == {'A', 'B', 'B-R'}
-    assert dp.prestart_blocks(OTHER_BASE, REAL_WS)['B'].count(OTHER_BASE) == 1
-    assert dp.prestart_blocks(OTHER_BASE, REAL_WS)['B-R'].count(OTHER_BASE) == 1
+def test_prestart_ready_block_is_read_only_and_deterministic():
+    b1 = dp.prestart_ready_block(DL, 'T-prompt.txt', 'Z.zip', 'A' * 64, REAL_BASE, SAMPLE_WS)
+    b2 = dp.prestart_ready_block(DL, 'T-prompt.txt', 'Z.zip', 'A' * 64, OTHER_BASE, 'C:\\Users\\V\\Desktop\\W2')
+    assert b1 == dp.prestart_ready_block(DL, 'T-prompt.txt', 'Z.zip', 'A' * 64, REAL_BASE, SAMPLE_WS)
+    assert REAL_BASE in b1 and REAL_BASE not in b2 and OTHER_BASE in b2
+    assert 'git' in b1 and 'switch' not in b1
+    assert 'W2_HEAD_MISMATCH expected=' in b1 and "'PRESTART_READY'" in b1
 
 
 @pytest.mark.parametrize('base', ['', 'abc', REAL_BASE.upper(), REAL_BASE[:39], REAL_BASE + '0', REAL_BASE[:39] + "'",
                                   REAL_BASE[:39] + 'g', None])
 def test_prestart_rejects_a_base_that_is_not_a_full_lowercase_oid(base):
-    assert _code(dp.prestart_blocks, base, REAL_WS) == 'BASE_INVALID'
+    assert _code(dp.prestart_ready_block, DL, 'T-prompt.txt', 'Z.zip', 'A' * 64, base, SAMPLE_WS) == 'BASE_INVALID'
 
 
 @pytest.mark.parametrize('ws', ['Users\\U', "C:\\Users\\U'x", 'C:\\Users\\U V', 'C:/Users/U', 'C:\\Users\\$x'])
 def test_prestart_rejects_a_workspace_that_is_not_one_literal_token(ws):
-    assert _code(dp.prestart_blocks, REAL_BASE, ws) == 'WORKSPACE_INVALID'
+    assert _code(dp.prestart_ready_block, DL, 'T-prompt.txt', 'Z.zip', 'A' * 64, REAL_BASE, ws) == 'WORKSPACE_INVALID'
 
 
 def test_prestart_lines_hold_the_whole_sequence_in_order():
-    text = '\n'.join(dp.prestart_lines(REAL_BASE, REAL_WS))
-    order = [PROVEN['A'], PROVEN['B'], 'W2_HEAD_MISMATCH', PROVEN['B-R'], 'Antigravity IDE.exe', 'git.autorefresh',
-             'git.autofetch', '不要動分支選擇器', 'RUN_END']
+    block = dp.prestart_ready_block(DL, 'T-prompt.txt', 'Z.zip', 'A' * 64, REAL_BASE, SAMPLE_WS)
+    text = '\n'.join(dp.prestart_lines(DL, 'T-prompt.txt', 'Z.zip', 'A' * 64, REAL_BASE, SAMPLE_WS))
+    order = [block, 'Antigravity IDE.exe', 'git.autorefresh', 'git.autofetch',
+             'Source Control 面板不會自動更新屬預期', '不要動分支選擇器', 'RUN_END']
     at = [text.index(x) for x in order]
     assert at == sorted(at) and len(set(at)) == len(at)
-    assert text.count('```powershell') == 3 and text.count('\n```\n') == 3
-    assert '區塊 C' in text and 'GIT_IDLE' not in text and 'IDLE' not in text.replace('區塊 C', '')
+    assert text.count('```powershell') == 1 and text.count('\n```\n') == 1
+    assert 'switch' not in text and 'B-R' not in text
     assert 'C:\\Users\\HH.AI_260806\\AppData\\Local\\Programs\\Antigravity IDE\\Antigravity IDE.exe' in text
     assert '本批 Base：`' + REAL_BASE + '`' in text
 
@@ -442,7 +435,7 @@ def test_a_production_without_native_preview_gets_no_prestart_file(tmp_path, pro
     out = tmp_path / 'plain-native-false'
     _native(monkeypatch, native=False)
     _build(prompt, out)
-    assert sorted(p.name for p in out.iterdir()) == sorted([TASK + '-prompt.txt', 'DELIVERY.txt',
+    assert sorted(p.name for p in out.iterdir()) == sorted([TASK + '-prompt.txt', 'DELIVERY.txt', 'EXECUTOR-START.txt',
                                                              next(out.glob('*.zip')).name])
 
 
@@ -466,23 +459,31 @@ def test_an_unreadable_spec_fails_the_build_closed(tmp_path, prompt, monkeypatch
     assert _code(dp.prestart_spec, str(prompt)) == 'PRESTART_SPEC_SPEC_X'
 
 
-def test_a_native_preview_production_gets_a_fourth_file_bound_to_the_prompt_base_and_workspace(native_pack):
+def test_a_native_preview_production_gets_prestart_and_executor_start_bound_to_the_pack(native_pack):
     names = sorted(p.name for p in native_pack.iterdir())
-    assert names == sorted([TASK + '-prompt.txt', 'DELIVERY.txt', 'PRESTART.txt', next(native_pack.glob('*.zip')).name])
-    assert _pre(native_pack) == dp.prestart_lines(OTHER_BASE, WS)
-    assert dp.rebuild_pack(str(native_pack))                              # the extra file is part of the rebuild
+    assert names == sorted([TASK + '-prompt.txt', 'DELIVERY.txt', 'EXECUTOR-START.txt',
+                            'PRESTART.txt', next(native_pack.glob('*.zip')).name])
+    header, _, _, _ = dp.parse_delivery((native_pack / 'DELIVERY.txt').read_bytes().decode('utf-8'))
+    zip_name = next(native_pack.glob('*.zip')).name
+    prompt_sha = hashlib.sha256((native_pack / (TASK + '-prompt.txt')).read_bytes()).hexdigest().upper()
+    assert _pre(native_pack) == dp.prestart_lines(
+        header['PACK_DOWNLOAD_DIR'], TASK + '-prompt.txt', zip_name, prompt_sha, OTHER_BASE, WS
+    )
+    assert dp.rebuild_pack(str(native_pack))
 
 
-def test_build_prints_the_prestart_hash_only_when_the_file_exists(tmp_path, prompt, monkeypatch, capsys):
+def test_build_prints_the_prestart_and_executor_start_hashes(tmp_path, prompt, monkeypatch, capsys):
     _native(monkeypatch)
     assert dp.main(['build', '--prompt', str(prompt), '--role-code', ROLE, '--download-dir', DL, '--workspace', WS,
-                    '--out-dir', str(tmp_path / 'cli1')]) == 0
+                    '--out-dir', str(tmp_path / 'cli1'), '--ledger', str(tmp_path / 'cli_l1')]) == 0
     out = capsys.readouterr().out
     pre = (tmp_path / 'cli1' / 'PRESTART.txt').read_bytes()
+    es = (tmp_path / 'cli1' / 'EXECUTOR-START.txt').read_bytes()
     assert 'PACK_PRESTART=PRESTART.txt sha256=' + hashlib.sha256(pre).hexdigest().upper() in out
+    assert 'PACK_EXECUTOR_START=EXECUTOR-START.txt sha256=' + hashlib.sha256(es).hexdigest().upper() in out
     _native(monkeypatch, native=False)
     assert dp.main(['build', '--prompt', str(prompt), '--role-code', ROLE, '--download-dir', DL, '--workspace', WS,
-                    '--out-dir', str(tmp_path / 'cli2')]) == 0
+                    '--out-dir', str(tmp_path / 'cli2'), '--ledger', str(tmp_path / 'cli_l2')]) == 0
     assert 'PACK_PRESTART' not in capsys.readouterr().out
 
 
@@ -492,7 +493,7 @@ def _native_reply(pack, mutate=None, **kw):
     times = ['  - Executor 30 至 40 分鐘。依據：同類批實測。', '  - 審查官 25 至 45 分鐘。依據：候選 diff 與 raw log 審查。']
     parts = {'b1': ['**區塊一**', '```powershell'] + b1 + ['```'], 'b2': ['**區塊二**', '```text'] + b2 + ['```'],
              'pre': list(pre), 'b3': ['**區塊三**', '```text'] + b3 + ['```'], 'time': ['- **預估時間**：'] + times}
-    order = kw.get('order', ['b1', 'b2', 'pre', 'b3', 'time'])
+    order = kw.get('order', ['b2', 'pre', 'b3', 'time'])
     if mutate:
         mutate(parts)
     lines = ['## 交付']
@@ -501,18 +502,20 @@ def _native_reply(pack, mutate=None, **kw):
     return '\n'.join(lines + [kw.get('after', '')]) + '\n'
 
 
-def test_verify_reply_accepts_the_prestart_between_block1_and_block3_with_block2_on_either_side(native_pack):
+def test_verify_reply_accepts_the_prestart_and_rejects_redundant_block1(native_pack):
     assert dp.verify_reply(str(native_pack), _native_reply(native_pack)) is True
-    assert dp.verify_reply(str(native_pack), _native_reply(native_pack, order=['b1', 'pre', 'b2', 'b3', 'time'])) is True
+    assert dp.verify_reply(str(native_pack), _native_reply(native_pack, order=['pre', 'b2', 'b3', 'time'])) is True
+    assert _code(dp.verify_reply, str(native_pack),
+                 _native_reply(native_pack, order=['b1', 'b2', 'pre', 'b3', 'time'])) == 'REPLY_BLOCK1_REDUNDANT_WITH_PRESTART'
 
 
 def _drop(parts):
-    del parts['pre'][3:6]
+    del parts['pre'][2:5]
 
 
 def _alter_block(parts):
-    i = next(i for i, l in enumerate(parts['pre']) if "W2_READY_AT_BASE'" in l)
-    parts['pre'][i] = parts['pre'][i].replace("W2_READY_AT_BASE'", "W2_READY_AT_BASE.'")
+    i = next(i for i, l in enumerate(parts['pre']) if "'PRESTART_READY'" in l)
+    parts['pre'][i] = parts['pre'][i].replace("'PRESTART_READY'", "'PRESTART_READY.'")
 
 
 def _alter_prose(parts):
@@ -520,7 +523,7 @@ def _alter_prose(parts):
 
 
 def _split(parts):
-    parts['pre'] = parts['pre'][:10] + ['補充一行'] + parts['pre'][10:]
+    parts['pre'] = parts['pre'][:4] + ['補充一行'] + parts['pre'][4:]
 
 
 def test_verify_reply_fails_closed_on_a_missing_altered_split_duplicated_or_misplaced_prestart(native_pack):
@@ -531,22 +534,14 @@ def test_verify_reply_fails_closed_on_a_missing_altered_split_duplicated_or_misp
     assert run(_native_reply(native_pack, _alter_prose)) == 'REPLY_PRESTART_MISSING'
     assert run(_native_reply(native_pack, _split)) == 'REPLY_PRESTART_MISSING'
     assert run(_native_reply(native_pack, after='\n'.join(_pre(native_pack)))) == 'REPLY_PRESTART_DUPLICATED'
-    assert run(_native_reply(native_pack, order=['pre', 'b1', 'b2', 'b3', 'time'])) == 'REPLY_PRESTART_ORDER'
-    assert run(_native_reply(native_pack, order=['b1', 'b2', 'b3', 'pre', 'time'])) == 'REPLY_PRESTART_ORDER'
+    assert run(_native_reply(native_pack, order=['b2', 'b3', 'pre', 'time'])) == 'REPLY_PRESTART_ORDER'
 
 
-def test_verify_reply_rejects_a_copy_of_a_prestart_block_in_another_fence(native_pack):
-    block_b = next(l for l in _pre(native_pack) if "W2_READY_AT_BASE'" in l)
-    text = _native_reply(native_pack, after='```text\n' + block_b + '\n```')
-    assert _code(dp.verify_reply, str(native_pack), text) == 'REPLY_BLOCK_DUPLICATED'
-    text = _native_reply(native_pack, after='```text\n' + block_b + '\nRemove-Item x\n```')
-    assert _code(dp.verify_reply, str(native_pack), text) == 'REPLY_BLOCK_DUPLICATED'
-
-
-@pytest.mark.parametrize('marker', ["'ANTIGRAVITY_CLOSED'", "'W2_READY_AT_BASE'", "'W2_SWITCHED_TO_BASE_RERUN_B'"])
-def test_verify_reply_rejects_a_copy_of_any_prestart_block_in_another_fence(native_pack, marker):
-    block = next(l for l in _pre(native_pack) if l.startswith('& {') and marker in l)
+def test_verify_reply_rejects_a_copy_of_the_prestart_block_in_another_fence(native_pack):
+    block = next(l for l in _pre(native_pack) if l.startswith('& {') and "'PRESTART_READY'" in l)
     text = _native_reply(native_pack, after='```text\n' + block + '\n```')
+    assert _code(dp.verify_reply, str(native_pack), text) == 'REPLY_BLOCK_DUPLICATED'
+    text = _native_reply(native_pack, after='```text\n' + block + '\nRemove-Item x\n```')
     assert _code(dp.verify_reply, str(native_pack), text) == 'REPLY_BLOCK_DUPLICATED'
 
 
@@ -590,23 +585,77 @@ def test_verify_reply_cli_checks_the_prestart_without_printing_content(tmp_path,
     assert capsys.readouterr().out.strip() == 'DELIVERY_PACK FAIL REPLY_PRESTART_MISSING'
 
 
-def test_prestart_text_is_pinned_line_by_line():
-    fence = lambda text: ['```powershell', text, '```']
-    expect = (['**執行前固定順序**：以下步驟依序執行，每個區塊只執行一次；任一區塊不是預期輸出就停止並回報。',
-               '本批 Base：`' + REAL_BASE + '`（區塊 B 與 B-R 已代入）。',
-               '### 關閉 Antigravity IDE，再執行區塊 A（預期輸出 `ANTIGRAVITY_CLOSED`）'] + fence(PROVEN['A'])
-              + ['### 區塊 B（預期輸出 `W2_READY_AT_BASE`）'] + fence(PROVEN['B'])
-              + ['只有輸出 `W2_HEAD_MISMATCH`（並顯示 `W2_HEAD=…`）時，才執行下面的區塊 B-R（預期輸出 '
-                 '`W2_SWITCHED_TO_BASE_RERUN_B`），然後重跑區塊 B。其他錯誤（`W2_NOT_CLEAN`、`W2_STATUS_FAILED` 等）'
-                 '一律停止並回報，不要用 B-R。'] + fence(PROVEN['B-R'])
-              + ['### 開啟 IDE 並等待',
-                 '1. 只以 `C:\\Users\\HH.AI_260806\\AppData\\Local\\Programs\\Antigravity IDE\\Antigravity IDE.exe` 開啟 '
-                 'Antigravity IDE，開啟 `' + REAL_WS + '` 工作區。',
-                 '2. 確認使用者層級（不是工作區層級）的 Git 自動刷新（`git.autorefresh`）與自動 fetch（`git.autofetch`）仍為關閉。',
-                 '3. 等約 1 分鐘讓 IDE 安定。Git 閒置檢查（原區塊 C）已併入 Executor 的 run 命令，由 runner 自己執行並回報；'
-                 'Executor 啟動後約 4 分鐘內（閒置檢查期間）不要在 IDE 存檔、切換分支、開啟原始檔控制面板或執行任何 git 命令。',
-                 '### 新的 Agent 對話',
-                 '- 開新對話；**不要動分支選擇器**（runner 只檢查 HEAD＝Base 與工作區乾淨，不檢查分支）。',
-                 '- 貼上區塊三的文字，一字不改。Executor 只會執行提示詞列出的 run 命令；它必須等到該命令真正結束，'
-                 '並依其印出的固定行（`RUN_END` 或 `RUN_STOPPED`…）判斷，不看 exit code。'])
-    assert dp.prestart_lines(REAL_BASE, REAL_WS) == expect
+def _temp_git_commit(ws, filename, text):
+    (ws / filename).write_bytes(text.encode('utf-8'))
+    subprocess.run(['git', '-C', str(ws), 'add', filename], check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(ws), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                    'commit', '-q', '-m', filename], check=True, capture_output=True)
+    return subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], check=True, capture_output=True).stdout.decode().strip()
+
+
+@pytest.mark.parametrize('scenario', [
+    'ready_zip',
+    'prompt_missing',
+    'prompt_mismatch',
+    'ide_running',
+    'dirty_w2',
+    'head_child_of_base',
+    'head_unrelated_to_base',
+    'head_ancestor_of_base',
+])
+def test_prestart_ready_in_powershell_never_switches_branch_and_uses_temp_repo(tmp_path, prompt, scenario):
+    exe = _powershell()
+    ws = tmp_path / 'temp_ws'
+    ws.mkdir()
+    subprocess.run(['git', '-C', str(ws), 'init', '-q'], check=True, capture_output=True)
+    anc_oid = _temp_git_commit(ws, 'f0.txt', 'anc\n')
+    base_oid = _temp_git_commit(ws, 'f1.txt', 'base\n')
+    child_oid = _temp_git_commit(ws, 'f2.txt', 'child\n')
+    # Create unrelated orphan commit.
+    subprocess.run(['git', '-C', str(ws), 'checkout', '-q', '--orphan', 'unrel'], check=True, capture_output=True)
+    subprocess.run(['git', '-C', str(ws), 'rm', '-rfq', '.'], check=True, capture_output=True)
+    unrel_oid = _temp_git_commit(ws, 'u.txt', 'unrelated\n')
+
+    head_by_scenario = {
+        'head_child_of_base': child_oid,
+        'head_unrelated_to_base': unrel_oid,
+        'head_ancestor_of_base': anc_oid,
+    }
+    target_oid = head_by_scenario.get(scenario, base_oid)
+    subprocess.run(['git', '-C', str(ws), 'checkout', '-q', '--detach', target_oid], check=True, capture_output=True)
+
+    pack = tmp_path / 'pack'
+    _, zip_name, _, prompt_sha = _build(prompt, pack)
+    dl = tmp_path / 'dl'
+    dl.mkdir()
+    pname = TASK + '-prompt.txt'
+    if scenario == 'prompt_mismatch':
+        (dl / pname).write_bytes(b'wrong prompt\n')
+    elif scenario != 'prompt_missing':
+        shutil.copy(pack / zip_name, dl / zip_name)
+    if scenario == 'dirty_w2':
+        (ws / 'dirty.txt').write_bytes(b'dirty\n')
+
+    block = dp.prestart_ready_block(str(dl), pname, zip_name, prompt_sha, base_oid, str(ws))
+    assert 'HH.AI_v2_W2' not in block and 'switch' not in block
+
+    if scenario == 'ide_running':
+        prelude = 'function Get-Process { @([pscustomobject]@{ ProcessName="Antigravity IDE"; Id=999 }) }; '
+    else:
+        prelude = 'function Get-Process { @() }; '
+
+    code, lines = _run_block(exe, prelude + block)
+    after_head = subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], check=True, capture_output=True).stdout.decode().strip()
+    assert after_head == target_oid
+
+    if scenario == 'ready_zip':
+        assert code == 0 and lines == ['PRESTART_READY']
+    elif scenario == 'prompt_mismatch':
+        assert code != 0 and (dl / pname).read_bytes() == b'wrong prompt\n'
+        assert any(l.startswith('MISMATCH ') for l in lines)
+    elif scenario == 'ide_running':
+        assert code != 0 and lines == ['STILL_RUNNING Antigravity IDE 999']
+    elif scenario in head_by_scenario:
+        assert code != 0 and lines == [f'W2_HEAD_MISMATCH expected={base_oid} actual={target_oid}']
+    else:
+        assert code != 0 and 'PRESTART_READY' not in lines
