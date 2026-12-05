@@ -2,17 +2,899 @@
 """Q2 deterministic checks, cache integrity and mutation canaries."""
 import builtins
 import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import sys
+import threading
+import time
 from types import SimpleNamespace
 
 import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import draft_precheck as q2
+
+
+# --- TD-162 fast unit tests (must stay above L932 slow/integration tests) ---
+
+def _make_td162_git_source(tmp_path):
+    case_dir = tmp_path / 'inputs'
+    case_dir.mkdir(parents=True, exist_ok=True)
+    return _build_simulated_source(case_dir)
+
+
+def test_fast_unit_td162_validate_source_and_work_all_guards(tmp_path, monkeypatch):
+    missing = tmp_path / 'missing'
+    work = tmp_path / 'work'
+    with pytest.raises(q2.DraftError, match='INPUT_MISSING'):
+        q2._validate_source_and_work(missing, work)
+    no_git = tmp_path / 'no_git'
+    no_git.mkdir()
+    with pytest.raises(q2.DraftError, match='INPUT_MISSING'):
+        q2._validate_source_and_work(no_git, work)
+    reg_file = tmp_path / 'reg_file'
+    reg_file.write_bytes(b'x')
+    with pytest.raises(q2.DraftError, match='INPUT_MISSING'):
+        q2._validate_source_and_work(reg_file, work)
+    src = tmp_path / 'src'
+    (src / '.git').mkdir(parents=True)
+    for bad_work in (src, src.parent, src / 'nested_work'):
+        with pytest.raises(q2.DraftError, match='WORKDIR_OVERLAP'):
+            q2._validate_source_and_work(src, bad_work)
+
+    oid = 'a' * 40
+    monkeypatch.setattr(q2, 'git', lambda r, *a: 'not_an_oid' if a == ('rev-parse', 'HEAD') else 'false')
+    with pytest.raises(q2.DraftError, match='BASE_OID_INVALID'):
+        q2._validate_source_and_work(src, work)
+    monkeypatch.setattr(q2, 'git', lambda r, *a: oid if a == ('rev-parse', 'HEAD') else ('true' if a[0] == 'rev-parse' else ''))
+    with pytest.raises(q2.DraftError, match='SHALLOW_BASE'):
+        q2._validate_source_and_work(src, work)
+    monkeypatch.setattr(q2, 'git', lambda r, *a: oid if a == ('rev-parse', 'HEAD') else ('false' if a[0] == 'rev-parse' else ' M dirty.py'))
+    with pytest.raises(q2.DraftError, match='BASE_DIRTY'):
+        q2._validate_source_and_work(src, work)
+    monkeypatch.setattr(q2, 'git', lambda r, *a: oid if a == ('rev-parse', 'HEAD') else ('false' if a[0] == 'rev-parse' else ''))
+    assert q2._validate_source_and_work(src, work) == oid
+
+
+def test_fast_unit_td162_diagnose_miss_and_lock_edge_cases(tmp_path, monkeypatch, capsys):
+    assert q2._diagnose_base_cache_miss(tmp_path / 'no_dir', 'a' * 40, {'tool_shas': '1'}) == 'CACHE_EMPTY'
+    cdir = tmp_path / 'miss_diag_cache'
+    cdir.mkdir()
+    (cdir / 'not_a_key.json').write_bytes(b'{}')
+    real_target = tmp_path / 'real_entry.json'
+    real_target.write_bytes(json.dumps({'payload': {'base_tree_oid': 'a' * 40, 'key_component_shas': {'tool_shas': 'old'}}}).encode('utf-8'))
+    sym_entry = cdir / f'{"c" * 64}.json'
+    orig_is_file = Path.is_file
+    monkeypatch.setattr(Path, 'is_file', lambda self, follow_symlinks=True: False if (self == sym_entry and follow_symlinks is False) else orig_is_file(self))
+    sym_entry.write_bytes(b'{}')
+    assert q2._diagnose_base_cache_miss(cdir, 'a' * 40, {'tool_shas': '1'}) == 'CACHE_EMPTY'
+    monkeypatch.undo()
+    assert q2._diagnose_base_cache_miss(cdir, 'a' * 40, {'tool_shas': '1'}) == 'CORRUPT_OR_MODE_MISMATCH'
+    sym_entry.unlink()
+
+    # Order by mtime descending and test exact MAX_BASE_CACHE_BYTES boundary
+    older = cdir / f'{"1" * 64}.json'
+    newer = cdir / f'{"2" * 64}.json'
+    older.write_bytes(json.dumps({'payload': {'base_tree_oid': 'a' * 40, 'key_component_shas': {'old_only': 'x'}}}).encode('utf-8'))
+    newer.write_bytes(json.dumps({'payload': {'base_tree_oid': 'a' * 40, 'key_component_shas': {'new_only': 'y'}}}).encode('utf-8'))
+    os.utime(older, (1000, 1000))
+    os.utime(newer, (2000, 2000))
+    assert q2._diagnose_base_cache_miss(cdir, 'a' * 40, {'new_only': 'z'}) == 'DIFF_COMPONENTS:new_only'
+    assert q2._diagnose_base_cache_miss(cdir, 'a' * 40, {'new_only': 'y'}) == 'CORRUPT_OR_MODE_MISMATCH'
+    assert q2._diagnose_base_cache_miss(cdir, 'b' * 40, {'new_only': 'z'}) == 'NO_MATCHING_BASE_TREE'
+
+    # Non-dict key_component_shas skips entry instead of crashing -> NO_MATCHING_BASE_TREE
+    newer.write_bytes(json.dumps({'payload': {'base_tree_oid': 'a' * 40, 'key_component_shas': 'bad'}}).encode('utf-8'))
+    older.unlink()
+    assert q2._diagnose_base_cache_miss(cdir, 'a' * 40, {'x': '1'}) == 'NO_MATCHING_BASE_TREE'
+
+    # Exact size boundary (<= MAX_BASE_CACHE_BYTES allowed; +1 fails)
+    valid_bytes = json.dumps({'payload': {'base_tree_oid': 'a' * 40, 'key_component_shas': {'x': '2'}}}).encode('utf-8')
+    newer.write_bytes(valid_bytes)
+    with monkeypatch.context() as mp:
+        mp.setattr(q2, 'MAX_BASE_CACHE_BYTES', len(valid_bytes))
+        assert q2._diagnose_base_cache_miss(cdir, 'a' * 40, {'x': '1'}) == 'DIFF_COMPONENTS:x'
+        mp.setattr(q2, 'MAX_BASE_CACHE_BYTES', len(valid_bytes) - 1)
+        assert q2._diagnose_base_cache_miss(cdir, 'a' * 40, {'x': '1'}) == 'CORRUPT_OR_MODE_MISMATCH'
+
+    # acquire_base_cache_lock waited_sec precision + os.close on LOCK_BUSY & error
+    times = iter([10.0, 10.12349, 10.12349, 10.12349])
+    monkeypatch.setattr(q2.time, 'monotonic', lambda: next(times, 10.12349))
+    monkeypatch.setattr(q2, '_try_lock_fd', lambda fd: None)
+    r_ok = q2.acquire_base_cache_lock(cdir, 'd' * 64, wait_sec=0)
+    assert r_ok['waited_sec'] == 0.123
+    q2.release_base_cache_lock(r_ok['lock_fd'])
+
+    closed_fds = []
+    real_close = os.close
+    monkeypatch.setattr(q2.os, 'close', lambda fd: (closed_fds.append(fd), real_close(fd)))
+    monkeypatch.setattr(q2, '_try_lock_fd', lambda fd: (_ for _ in ()).throw(OSError('busy')))
+    r_busy = q2.acquire_base_cache_lock(cdir, 'd' * 64, wait_sec=0)
+    assert r_busy['outcome'] == 'LOCK_BUSY' and len(closed_fds) == 1
+    monkeypatch.setattr(q2, '_try_lock_fd', lambda fd: (_ for _ in ()).throw(RuntimeError('boom')))
+    with pytest.raises(RuntimeError, match='boom'):
+        q2.acquire_base_cache_lock(cdir, 'd' * 64, wait_sec=0)
+    assert len(closed_fds) == 2
+
+    # CLI parser error when not --warm-base-cache and --patch or --plan missing
+    for bad_argv in (
+        ['--source', str(tmp_path), '--workdir', str(tmp_path / 'wd'), '--patch', 'p'],
+        ['--source', str(tmp_path), '--workdir', str(tmp_path / 'wd'), '--plan', 'pl'],
+        ['--source', str(tmp_path), '--workdir', str(tmp_path / 'wd')],
+    ):
+        with pytest.raises(SystemExit) as se:
+            q2.main(bad_argv)
+        assert se.value.code == 2
+    # Blank --base-cache-dir on --warm-base-cache fails closed
+    rc_blank = q2.main(['--source', str(tmp_path), '--workdir', str(tmp_path / 'wd2'), '--warm-base-cache', '--base-cache-dir', '   '])
+    assert rc_blank == 1 and 'BASE_WARM FAIL WARM_CACHE_DIR_REQUIRED' in capsys.readouterr().out
+
+
+def test_fast_unit_td162_warm_and_helper_edge_guards(tmp_path, monkeypatch, capsys):
+    # Minimal SimpleNamespace omitting fast/resume/no_cache/patch/plan/definition/prompt must succeed
+    src = tmp_path / 's_min'
+    (src / '.git').mkdir(parents=True)
+    oid = 'a' * 40
+    toid = 'b' * 40
+    cdir = tmp_path / 'c_min'
+    w_min = tmp_path / 'w_min'
+    git_seq = [oid, '']
+    monkeypatch.setattr(q2, '_validate_source_and_work', lambda s, w: oid)
+    monkeypatch.setattr(q2, '_clone_isolated_clones', lambda s, w, b, names: (w / 'baseclone').mkdir(parents=True, exist_ok=True))
+    monkeypatch.setattr(q2, 'assert_baseclone', lambda *a, **kw: toid)
+    monkeypatch.setattr(q2, '_build_verify_all_env', lambda env, **kw: {})
+    seen_fast_flag = []
+    monkeypatch.setattr(q2, 'resolve_effective_timeout', lambda raw, **kw: (seen_fast_flag.append(kw.get('fast')), (1800, 'AUTO'))[1])
+    monkeypatch.setattr(q2, '_run_or_load_base_verify', lambda *a, **kw: (0, {'PASS': True}, {'hit': False, 'stored': True, 'cache_key': 'c' * 64, 'lock_outcome': 'ACQUIRED', 'miss_reason': 'CACHE_EMPTY', 'waited_sec': 0.0}))
+    monkeypatch.setattr(q2, 'git', lambda r, *a: git_seq.pop(0) if a == ('rev-parse', 'HEAD') else '')
+    m_times = iter([100.0, 100.12349])
+    monkeypatch.setattr(q2.time, 'monotonic', lambda: next(m_times, 100.12349))
+    min_ns = SimpleNamespace(source=str(src), workdir=str(w_min), base_cache_dir=str(cdir))
+    assert q2.execute_warm_base_cache(min_ns) == 0
+    assert seen_fast_flag == [False]
+    warm_doc = json.loads((w_min / 'base-warm-result.json').read_bytes())
+    assert warm_doc['elapsed_sec'] == 0.123
+    assert 'BASE_WARM_MISS_REASON=CACHE_EMPTY' in capsys.readouterr().out
+
+    # Post-run SOURCE_MODIFIED when HEAD changed OR status dirty
+    monkeypatch.setattr(q2, 'git', lambda r, *a: 'f' * 40 if a == ('rev-parse', 'HEAD') else '')
+    with pytest.raises(q2.DraftError, match='SOURCE_MODIFIED'):
+        q2.execute_warm_base_cache(SimpleNamespace(source=str(src), workdir=str(tmp_path / 'w_m1'), base_cache_dir=str(cdir)))
+    monkeypatch.setattr(q2, 'git', lambda r, *a: oid if a == ('rev-parse', 'HEAD') else ' M modified.py')
+    with pytest.raises(q2.DraftError, match='SOURCE_MODIFIED'):
+        q2.execute_warm_base_cache(SimpleNamespace(source=str(src), workdir=str(tmp_path / 'w_m2'), base_cache_dir=str(cdir)))
+
+    # _run_or_load_base_verify: base_rc != 0 fails even when gate says pass; store_base_cache (None, None) -> BASE_WARM_STORE_FAILED
+    monkeypatch.undo()
+    w_rv = tmp_path / 'w_rv'
+    (w_rv / 'baseclone').mkdir(parents=True)
+    log_p = w_rv / 'base_diff_verify_all-baseclone.log'
+    log_p.write_bytes(b'ALL 5 GATES PASSED\n')
+    g_pass = {'FAIL_IDS': [], 'FAILED_GATES': [], 'LOG_SHA256': '0' * 64, 'EXIT_REASON': 'ALL_5_PASS', 'GROUPED_MARKER': True}
+    monkeypatch.setattr(q2, '_base_cache_key_parts', lambda **kw: {
+        'schema_version': 1, 'base_oid': oid, 'tool_shas': {}, 'lockfiles_sha256': {},
+        'installed_packages_sha256': '0' * 64, 'runtime_env': {}, 'kind_specific': {},
+    })
+    monkeypatch.setattr(q2, 'try_load_base_cache', lambda *a, **kw: None)
+    monkeypatch.setattr(q2, '_diagnose_base_cache_miss', lambda *a, **kw: 'CACHE_EMPTY')
+    monkeypatch.setattr(q2, 'acquire_base_cache_lock', lambda *a, **kw: {'acquired': True, 'lock_fd': 1, 'lock_path': tmp_path / 'x.lock', 'outcome': 'ACQUIRED', 'cached': None, 'waited_sec': 0.0})
+    monkeypatch.setattr(q2, 'release_base_cache_lock', lambda fd: True)
+    monkeypatch.setattr(q2, '_run_verify_clone', lambda *a, **kw: (1, g_pass, log_p))
+    with pytest.raises(q2.DraftError, match='BASE_WARM_VERIFY_FAILED'):
+        q2._run_or_load_base_verify(w_rv, oid, toid, {}, gate4_mode='grouped', groups_n=1, eff_timeout=120, cache_dir=tmp_path, lock_wait_sec=0, caller='warm')
+
+    monkeypatch.setattr(q2, '_run_verify_clone', lambda *a, **kw: (0, g_pass, log_p))
+    monkeypatch.setattr(q2, 'store_base_cache', lambda *a, **kw: (None, None))
+    with pytest.raises(q2.DraftError, match='BASE_WARM_STORE_FAILED'):
+        q2._run_or_load_base_verify(w_rv, oid, toid, {}, gate4_mode='grouped', groups_n=1, eff_timeout=120, cache_dir=tmp_path, lock_wait_sec=0, caller='warm')
+
+    # _run_base_diff_verify_all lock_wait_sec=None defaults to min(eff_timeout, DEFAULT_PRECHECK_LOCK_WAIT_SEC) vs explicit
+    waits = []
+    monkeypatch.setattr(q2, 'assert_baseclone', lambda *a, **kw: toid)
+    monkeypatch.setattr(q2, '_build_verify_all_env', lambda *a, **kw: {})
+    monkeypatch.setattr(q2, '_run_or_load_base_verify', lambda *a, **kw: (waits.append(kw['lock_wait_sec']), (0, g_pass, {'hit': False, 'stored': False}))[1])
+    monkeypatch.setattr(q2, '_run_verify_clone', lambda *a, **kw: (0, g_pass, log_p))
+    q2._run_base_diff_verify_all(w_rv, oid, {'BASECLONE_TREE_OID': toid}, gate4_mode='sequential', groups_n=1, eff_timeout=120, cache_dir=tmp_path)
+    q2._run_base_diff_verify_all(w_rv, oid, {'BASECLONE_TREE_OID': toid}, gate4_mode='sequential', groups_n=1, eff_timeout=120, cache_dir=tmp_path, lock_wait_sec=7)
+    assert waits == [120, 7]
+
+
+
+
+def test_fast_unit_td162_os_lock_dual_platform_branches(monkeypatch):
+    calls = []
+    fake_msvcrt = SimpleNamespace(
+        LK_NBLCK=10,
+        LK_UNLCK=20,
+        locking=lambda fd, mode, nbytes: calls.append(('nt_lock', fd, mode, nbytes)),
+    )
+    fake_fcntl = SimpleNamespace(
+        LOCK_EX=2,
+        LOCK_NB=4,
+        LOCK_UN=8,
+        flock=lambda fd, op: calls.append(('posix_lock', fd, op)),
+    )
+    monkeypatch.setattr(q2.os, 'lseek', lambda fd, pos, how: calls.append(('lseek', fd, pos, how)))
+    with monkeypatch.context() as mp:
+        mp.setitem(sys.modules, 'msvcrt', fake_msvcrt)
+        mp.setattr(q2.os, 'name', 'nt')
+        q2._try_lock_fd(77)
+        q2._unlock_fd(77)
+    with monkeypatch.context() as mp:
+        mp.setitem(sys.modules, 'fcntl', fake_fcntl)
+        mp.setattr(q2.os, 'name', 'posix')
+        q2._try_lock_fd(88)
+        q2._unlock_fd(88)
+    assert calls == [
+        ('lseek', 77, 0, os.SEEK_SET), ('nt_lock', 77, 10, 1),
+        ('lseek', 77, 0, os.SEEK_SET), ('nt_lock', 77, 20, 1),
+        ('posix_lock', 88, 6),
+        ('posix_lock', 88, 8),
+    ]
+
+
+def test_fast_unit_td162_lock_rejects_symlink_and_invalid_key(tmp_path, monkeypatch):
+    assert q2._NO_EXTRA_OPEN_FLAGS == 0
+    assert q2._LOCK_OPEN_FLAGS == (os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0))
+    for bad in ('short', 'g' * 64, '../escape', ''):
+        with pytest.raises(q2.DraftError, match='BASE_CACHE_KEY_INVALID'):
+            q2.acquire_base_cache_lock(tmp_path, bad)
+    key = 'a' * 64
+    cdir = tmp_path / 'sym_cache'
+    cdir.mkdir()
+    orig_is_sym = Path.is_symlink
+    monkeypatch.setattr(Path, 'is_symlink', lambda self: True if self.name == f'{key}.lock' else orig_is_sym(self))
+    with pytest.raises(q2.DraftError, match='BASE_CACHE_UNSAFE_PATH'):
+        q2.acquire_base_cache_lock(cdir, key)
+
+
+def test_fast_unit_td162_release_lock_allows_reacquire(tmp_path, monkeypatch):
+    assert q2.release_base_cache_lock(None) is False
+    assert q2.DEFAULT_PRECHECK_LOCK_WAIT_SEC == 1800
+    assert q2.DEFAULT_WARM_LOCK_WAIT_SEC == 0
+    assert q2.BASE_CACHE_LOCK_POLL_SEC == 0.25
+    assert q2._validate_lock_wait(None, default=42) == 42
+    assert q2._validate_lock_wait(0, default=42) == 0
+    assert q2._validate_lock_wait(14400, default=42) == 14400
+    for bad in (-1, 14401, True, '5'):
+        with pytest.raises(q2.DraftError, match='INVALID_LOCK_WAIT'):
+            q2._validate_lock_wait(bad, default=0)
+
+    cdir = tmp_path / 'rel_cache'
+    key = 'b' * 64
+    open_modes = []
+    real_open = os.open
+    with monkeypatch.context() as mp:
+        mp.setattr(q2.os, 'open', lambda path, flags, mode=0o777: (open_modes.append(mode), real_open(path, flags, mode))[1])
+        res = q2.acquire_base_cache_lock(cdir, key, wait_sec=0)
+    assert open_modes == [0o644]
+    if os.name != 'nt':
+        cur_umask = os.umask(0o022)
+        os.umask(cur_umask)
+        assert stat.S_IMODE(res['lock_path'].stat().st_mode) == (0o644 & ~cur_umask)
+    assert res['acquired'] is True and res['outcome'] == 'ACQUIRED'
+    fd = res['lock_fd']
+    assert q2.acquire_base_cache_lock(cdir, key, wait_sec=0)['outcome'] == 'LOCK_BUSY'
+    unlock_calls = []
+    real_unlock = q2._unlock_fd
+    monkeypatch.setattr(q2, '_unlock_fd', lambda x: (unlock_calls.append(x), real_unlock(x)))
+    assert q2.release_base_cache_lock(fd) is True
+    assert unlock_calls == [fd]
+    monkeypatch.undo()
+    with pytest.raises(OSError):
+        os.fstat(fd)
+    res2 = q2.acquire_base_cache_lock(cdir, key, wait_sec=0)
+    assert res2['acquired'] is True
+    assert q2.release_base_cache_lock(res2['lock_fd']) is True
+    # Error resilience in release_base_cache_lock
+    closed = []
+    monkeypatch.setattr(q2, '_unlock_fd', lambda x: (_ for _ in ()).throw(OSError('unlock_err')))
+    monkeypatch.setattr(q2.os, 'close', lambda x: closed.append(x))
+    assert q2.release_base_cache_lock(99) is True and closed == [99]
+    monkeypatch.setattr(q2.os, 'close', lambda x: (_ for _ in ()).throw(OSError('close_err')))
+    assert q2.release_base_cache_lock(99) is True
+
+
+def test_fast_unit_td162_concurrent_store_same_key_never_yields_invalid_hit(tmp_path, monkeypatch):
+    import base64
+    cdir = tmp_path / 'race_cache'
+    key = 'c' * 64
+    raw1 = b'GATE4_GROUPS_RESULT status=PASS run=1\nALL 5 GATES PASSED\n'
+    raw2 = b'GATE4_GROUPS_RESULT status=PASS run=2\nALL 5 GATES PASSED\n'
+
+    def _pl(raw):
+        g = q2._parse_gate_bytes(raw)
+        return {'base_oid': 'a' * 40, 'base_tree_oid': 'b' * 40, 'gate4_mode': 'grouped', 'gate4_groups_n': 2,
+                'base_rc': 0, 'base_gate': g, 'base_log_sha256': g['LOG_SHA256'],
+                'base_log_b64': base64.b64encode(raw).decode('ascii')}
+
+    p1, p2 = _pl(raw1), _pl(raw2)
+    entered = threading.Event()
+    proceed = threading.Event()
+    orig_replace = q2._replace_with_retry
+    observed = []
+
+    def interleaved_replace(src, dst, **kw):
+        observed.append(q2.try_load_base_cache(cdir, key, gate4_mode='grouped'))
+        if threading.current_thread().name == 'writer1':
+            entered.set()
+            assert proceed.wait(timeout=5)
+        return orig_replace(src, dst, **kw)
+
+    monkeypatch.setattr(q2, '_replace_with_retry', interleaved_replace)
+    errors = []
+
+    def run_w(pl):
+        try:
+            res = q2.store_base_cache(cdir, key, payload=pl)
+            observed.append(res)
+        except Exception as exc:  # pragma: no cover
+            errors.append(exc)
+
+    t1 = threading.Thread(target=run_w, args=(p1,), name='writer1')
+    t2 = threading.Thread(target=run_w, args=(p2,), name='writer2')
+    t1.start()
+    assert entered.wait(timeout=5)
+    t2.start()
+    t2.join(timeout=5)
+    hit_mid = q2.try_load_base_cache(cdir, key, gate4_mode='grouped')
+    assert hit_mid is None or hit_mid['log_bytes'] in (raw1, raw2)
+    proceed.set()
+    t1.join(timeout=5)
+    assert not errors
+    hit_end = q2.try_load_base_cache(cdir, key, gate4_mode='grouped')
+    assert hit_end is not None and hit_end['log_bytes'] in (raw1, raw2)
+    for item in observed:
+        if isinstance(item, dict):
+            assert item['log_bytes'] in (raw1, raw2)
+
+
+def test_fast_unit_td162_store_replace_retries_permission_error(tmp_path, monkeypatch):
+    import base64
+    assert q2.REPLACE_RETRY_ATTEMPTS == 5 and q2.REPLACE_RETRY_DELAY_SEC == 0.05
+    cdir = tmp_path / 'perm_cache'
+    key = 'd' * 64
+    raw = b'ALL 5 GATES PASSED\n'
+    g = q2._parse_gate_bytes(raw)
+    pl = {'base_oid': 'a' * 40, 'base_tree_oid': 'b' * 40, 'gate4_mode': 'sequential', 'gate4_groups_n': 1,
+          'base_rc': 0, 'base_gate': g, 'base_log_sha256': g['LOG_SHA256'],
+          'base_log_b64': base64.b64encode(raw).decode('ascii')}
+    sleeps = []
+    monkeypatch.setattr(q2.time, 'sleep', lambda s: sleeps.append(s))
+    orig_os_replace = os.replace
+    attempts_seen = [0]
+
+    def flaky_replace(src, dst):
+        attempts_seen[0] += 1
+        if attempts_seen[0] < 5:
+            raise PermissionError('win32 sharing violation')
+        return orig_os_replace(src, dst)
+
+    monkeypatch.setattr(q2.os, 'replace', flaky_replace)
+    sha_ok, warn = q2.store_base_cache(cdir, key, payload=pl)
+    assert sha_ok and warn is None and attempts_seen[0] == 5 and sleeps == [0.05] * 4
+    assert q2.try_load_base_cache(cdir, key, gate4_mode='sequential') is not None
+
+    # Exhausting 5 attempts cleans temp file and emits warning; non-Permission OSError does NOT sleep/retry
+    attempts_seen[0] = 0
+    sleeps.clear()
+    monkeypatch.setattr(q2.os, 'replace', lambda s, d: (attempts_seen.__setitem__(0, attempts_seen[0] + 1), (_ for _ in ()).throw(PermissionError('busy')))[1])
+    assert q2.store_base_cache(cdir, key, payload=pl) == (None, 'BASE_CACHE_WRITE_WARN:PermissionError')
+    assert attempts_seen[0] == 5 and len(sleeps) == 4 and not list(cdir.glob('tmp-*.tmp'))
+
+    attempts_seen[0] = 0
+    sleeps.clear()
+    monkeypatch.setattr(q2.os, 'replace', lambda s, d: (attempts_seen.__setitem__(0, attempts_seen[0] + 1), (_ for _ in ()).throw(OSError('disk full')))[1])
+    assert q2.store_base_cache(cdir, key, payload=pl) == (None, 'BASE_CACHE_WRITE_WARN:OSError')
+    assert attempts_seen[0] == 1 and sleeps == []
+
+
+def test_fast_unit_td162_warm_rejects_conflicting_flags(tmp_path, capsys):
+    src = tmp_path / 's'
+    w = tmp_path / 'w'
+    cdir = tmp_path / 'c'
+    for extra in (['--fast'], ['--resume'], ['--no-cache'], ['--patch', 'p'], ['--plan', 'pl'],
+                  ['--definition', 'd'], ['--prompt', 'pr']):
+        rc = q2.main(['--source', str(src), '--workdir', str(w), '--warm-base-cache', '--base-cache-dir', str(cdir), *extra])
+        assert rc == 1 and 'BASE_WARM FAIL WARM_MODE_CONFLICT' in capsys.readouterr().out
+    rc_nocache = q2.main(['--source', str(src), '--workdir', str(w), '--warm-base-cache'])
+    assert rc_nocache == 1 and 'BASE_WARM FAIL WARM_CACHE_DIR_REQUIRED' in capsys.readouterr().out
+    rc_blank = q2.main(['--source', str(src), '--workdir', str(w), '--warm-base-cache', '--base-cache-dir', '   '])
+    assert rc_blank == 1 and 'BASE_WARM FAIL WARM_CACHE_DIR_REQUIRED' in capsys.readouterr().out
+    with pytest.raises(SystemExit) as sysexc:
+        q2.main(['--source', str(src), '--workdir', str(w)])
+    assert sysexc.value.code == 2
+
+
+def test_fast_unit_td162_state_transitions_exhaustive_td133(tmp_path, monkeypatch):
+    import base64
+    pass_raw = b'ALL 5 GATES PASSED\n'
+    fail_raw = b'FAILED gates (1): unit_tests\n'
+    nomk_raw = b'DONE\n'
+    g_pass = q2._parse_gate_bytes(pass_raw)
+    g_fail = q2._parse_gate_bytes(fail_raw)
+    g_nomk = q2._parse_gate_bytes(nomk_raw)
+
+    base_oid = 'a' * 40
+    tree_oid = 'b' * 40
+    monkeypatch.setattr(q2, '_base_cache_key_parts', lambda **kw: {
+        'schema_version': 1, 'cache_kind': 'base_verify_all', 'base_oid': base_oid,
+        'tool_shas': {}, 'lockfiles_sha256': {}, 'installed_packages_sha256': '0' * 64,
+        'runtime_env': {}, 'kind_specific': {'base_tree_oid': tree_oid},
+    })
+    count = 0
+    for caller, initial_cache, lock_state, base_verify, store_result in itertools.product(
+        ('precheck', 'warm'),
+        ('miss', 'hit', 'tampered'),
+        ('free', 'active_completes_hit', 'active_timeout_busy', 'stale_terminated_holder'),
+        ('pass', 'nonzero', 'missing_marker'),
+        ('ok', 'write_warn'),
+    ):
+        count += 1
+        cdir = tmp_path / f'c_{count}'
+        wdir = tmp_path / f'w_{count}'
+        cdir.mkdir()
+        (wdir / 'baseclone').mkdir(parents=True)
+        cache_entry = {'log_bytes': pass_raw, 'base_gate': g_pass, 'source_payload_sha256': '1' * 64}
+        stores, acquires, releases, verifies = [], [], [], []
+        lock_wait = 10
+
+        monkeypatch.setattr(
+            q2, 'try_load_base_cache',
+            lambda *a, ic=initial_cache, ce=cache_entry, **kw: ce if ic == 'hit' else None,
+        )
+
+        def fake_acq(cd, ck, *, gate4_mode=None, wait_sec=0, ls=lock_state, ce=cache_entry):
+            acquires.append(ls)
+            if ls == 'active_completes_hit':
+                return {'acquired': False, 'lock_fd': None, 'lock_path': cd / 'k.lock',
+                        'outcome': 'WAITED_CACHE_HIT', 'cached': ce, 'waited_sec': min(wait_sec, 1.0)}
+            if ls == 'active_timeout_busy':
+                return {'acquired': False, 'lock_fd': None, 'lock_path': cd / 'k.lock',
+                        'outcome': 'LOCK_BUSY', 'cached': None, 'waited_sec': float(wait_sec)}
+            # free or stale_terminated_holder: zero wait!
+            return {'acquired': True, 'lock_fd': 555, 'lock_path': cd / 'k.lock',
+                    'outcome': 'ACQUIRED', 'cached': None, 'waited_sec': 0.0}
+
+        def fake_rel(fd):
+            if fd is not None:
+                releases.append(fd)
+            return fd is not None
+
+        def fake_run_v(work, name, **kw):
+            verifies.append(base_verify)
+            blog = work / f'base_diff_verify_all-{name}.log'
+            if base_verify == 'pass':
+                blog.write_bytes(pass_raw)
+                return 0, g_pass, blog
+            if base_verify == 'nonzero':
+                blog.write_bytes(fail_raw)
+                return 1, g_fail, blog
+            blog.write_bytes(nomk_raw)
+            return 0, g_nomk, blog
+
+        def fake_store(cd, ck, *, payload, sr=store_result):
+            stores.append(sr)
+            return ('2' * 64, None) if sr == 'ok' else (None, 'BASE_CACHE_WRITE_WARN:OSError')
+
+        monkeypatch.setattr(q2, 'acquire_base_cache_lock', fake_acq)
+        monkeypatch.setattr(q2, 'release_base_cache_lock', fake_rel)
+        monkeypatch.setattr(q2, '_run_verify_clone', fake_run_v)
+        monkeypatch.setattr(q2, 'store_base_cache', fake_store)
+
+        expect_warm_fail = (
+            caller == 'warm'
+            and initial_cache != 'hit'
+            and lock_state != 'active_completes_hit'
+            and (lock_state == 'active_timeout_busy' or base_verify != 'pass' or store_result == 'write_warn')
+        )
+        if expect_warm_fail:
+            with pytest.raises(q2.DraftError):
+                q2._run_or_load_base_verify(
+                    wdir, base_oid, tree_oid, {}, gate4_mode='sequential', groups_n=1,
+                    eff_timeout=120, cache_dir=cdir, lock_wait_sec=lock_wait, caller=caller,
+                )
+        else:
+            rc, _, info = q2._run_or_load_base_verify(
+                wdir, base_oid, tree_oid, {}, gate4_mode='sequential', groups_n=1,
+                eff_timeout=120, cache_dir=cdir, lock_wait_sec=lock_wait, caller=caller,
+            )
+            # Invariant 4: hit=True only when genuinely cached
+            assert info['hit'] is (initial_cache == 'hit' or lock_state == 'active_completes_hit')
+            # Invariant 5 (M2): actual wait <= lock_wait and stale holder never waits
+            assert info['waited_sec'] <= lock_wait
+            if lock_state == 'stale_terminated_holder':
+                assert info['waited_sec'] == 0.0
+            if caller == 'warm':
+                assert rc == 0 and (info['hit'] or info['stored'])
+        # Invariant 1: store_base_cache only called when acquired lock + pass verify
+        if stores:
+            assert base_verify == 'pass' and lock_state in ('free', 'stale_terminated_holder') and initial_cache != 'hit'
+        # Invariant 3: acquired lock always released even on exception
+        assert len(releases) == (1 if (initial_cache != 'hit' and lock_state in ('free', 'stale_terminated_holder')) else 0)
+    assert count == 144
+
+
+def test_fast_unit_td162_warm_isolated_outputs_and_no_precheck_markers(tmp_path, capsys):
+    src, _, _ = _make_td162_git_source(tmp_path)
+    cdir = tmp_path / 'iso_cache'
+    w = tmp_path / 'iso_w'
+    rc = q2.main(['--source', str(src), '--workdir', str(w), '--warm-base-cache',
+                  '--base-cache-dir', str(cdir), '--gate4-mode', 'sequential', '--timeout', '120'])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert 'BASE_WARM RESULT PASS' in out
+    for forbidden in ('SIX_STEPS_PASS', 'DRAFT_PRECHECK RESULT', 'FAST_PRECHECK PASS'):
+        assert forbidden not in out
+    for fname in ('draft-state.json', 'draft-result.json', 'fast-result.json'):
+        assert not (w / fname).exists()
+    assert not (w / 'candclone').exists()
+    res = json.loads((w / 'base-warm-result.json').read_bytes())
+    assert res['schema_version'] == 1
+    assert res['mode'] == 'BASE_WARM_ONLY_NOT_PRECHECK'
+    assert res['replaces_full_precheck'] is False
+    assert res['overall'] == 'BASE_WARM_PASS'
+    assert res['BASE_RC'] == 0
+    assert res['BASE_CACHE']['stored'] is True and res['BASE_CACHE']['lock_outcome'] == 'ACQUIRED'
+    assert f'BASE_WARM_RESULT_JSON_SHA256={q2.sha_file(w / "base-warm-result.json")}' in out
+
+
+def test_fast_unit_td162_waiter_reuses_newly_stored_cache_hit(tmp_path, monkeypatch):
+    import base64
+    cdir = tmp_path / 'wait_cache'
+    src, _, _ = _make_td162_git_source(tmp_path)
+    base_oid = subprocess.check_output(['git', '-C', str(src), 'rev-parse', 'HEAD'], text=True).strip()
+    tree_oid = subprocess.check_output(['git', '-C', str(src), 'rev-parse', 'HEAD^{tree}'], text=True).strip()
+    work = tmp_path / 'w_wait'
+    (work / 'baseclone').mkdir(parents=True)
+    for k in ('user.name', 'user.email'):
+        subprocess.run(['git', '-C', str(src), 'config', k, 'Q2'], check=True)
+    subprocess.run(['git', 'clone', '-q', '--no-local', str(src), str(work / 'baseclone')], check=True)
+    env = q2._build_verify_all_env({}, work=work, clone_name='baseclone', gate4_mode='sequential')
+    key = q2.compute_base_cache_key(base_oid=base_oid, base_tree_oid=tree_oid, baseclone=work / 'baseclone',
+                                    gate4_mode='sequential', groups_n=1, effective_timeout=120, verify_env=env)
+    holder = q2.acquire_base_cache_lock(cdir, key, wait_sec=0)
+    assert holder['acquired'] is True
+    raw = b'ALL 5 GATES PASSED\n'
+    g = q2._parse_gate_bytes(raw)
+    pl = {'base_oid': base_oid, 'base_tree_oid': tree_oid, 'gate4_mode': 'sequential', 'gate4_groups_n': 1,
+          'base_rc': 0, 'base_gate': g, 'base_log_sha256': g['LOG_SHA256'],
+          'base_log_b64': base64.b64encode(raw).decode('ascii')}
+
+    entered_acquire = threading.Event()
+    stored_done = threading.Event()
+    orig_acq = q2.acquire_base_cache_lock
+
+    def spy_acq(*a, **kw):
+        entered_acquire.set()
+        return orig_acq(*a, **kw)
+
+    def _finish_soon():
+        assert entered_acquire.wait(timeout=5)
+        time.sleep(0.1)
+        q2.store_base_cache(cdir, key, payload=pl)
+        stored_done.set()
+        time.sleep(0.5)
+        q2.release_base_cache_lock(holder['lock_fd'])
+
+    t = threading.Thread(target=_finish_soon)
+    t.start()
+    try:
+        verify_calls = []
+        with monkeypatch.context() as mp:
+            mp.setattr(q2, 'acquire_base_cache_lock', spy_acq)
+            mp.setattr(q2, '_run_verify_clone', lambda *a, **kw: (verify_calls.append(1), (0, g, None))[1])
+            rc, gate, info = q2._run_or_load_base_verify(
+                work, base_oid, tree_oid, env, gate4_mode='sequential', groups_n=1,
+                eff_timeout=120, cache_dir=cdir, lock_wait_sec=10, caller='precheck',
+            )
+        assert stored_done.is_set()
+        assert rc == 0 and info['hit'] is True and info['lock_outcome'] == 'WAITED_CACHE_HIT'
+        assert verify_calls == []
+        assert (work / 'base_diff_verify_all-baseclone.log').read_bytes() == raw
+    finally:
+        t.join(timeout=5)
+
+    # Also test double-check cache hit under newly acquired lock (ACQUIRED_CACHE_HIT)
+    w_dc = tmp_path / 'w_dc'
+    (w_dc / 'baseclone').mkdir(parents=True)
+    subprocess.run(['git', 'clone', '-q', '--no-local', str(src), str(w_dc / 'baseclone')], check=True)
+    load_count = [0]
+    orig_load = q2.try_load_base_cache
+    monkeypatch.setattr(q2, 'try_load_base_cache', lambda *a, **kw: (
+        load_count.__setitem__(0, load_count[0] + 1),
+        None if load_count[0] == 1 else orig_load(*a, **kw),
+    )[1])
+    dc_calls = []
+    monkeypatch.setattr(q2, '_run_verify_clone', lambda *a, **kw: (dc_calls.append(1), (0, g, None))[1])
+    rc2, _, info2 = q2._run_or_load_base_verify(
+        w_dc, base_oid, tree_oid, env, gate4_mode='sequential', groups_n=1,
+        eff_timeout=120, cache_dir=cdir, lock_wait_sec=5, caller='precheck',
+    )
+    assert rc2 == 0 and info2['hit'] is True and info2['lock_outcome'] == 'ACQUIRED_CACHE_HIT' and dc_calls == []
+
+
+def test_fast_unit_td162_warm_lock_busy_fails_closed(tmp_path, monkeypatch, capsys):
+    src, _, _ = _make_td162_git_source(tmp_path)
+    cdir = tmp_path / 'warm_busy_cache'
+    w1 = tmp_path / 'w_probe'
+    # Compute key via first warm, remove .json, hold OS lock for key A while checking key A fails & key B succeeds
+    assert q2.main(['--source', str(src), '--workdir', str(w1), '--warm-base-cache',
+                    '--base-cache-dir', str(cdir), '--gate4-mode', 'sequential', '--timeout', '120']) == 0
+    key_a = json.loads((w1 / 'base-warm-result.json').read_bytes())['BASE_CACHE']['cache_key']
+    (cdir / f'{key_a}.json').unlink()
+    capsys.readouterr()
+
+    lock_a = q2.acquire_base_cache_lock(cdir, key_a, wait_sec=0)
+    assert lock_a['acquired'] is True
+    try:
+        w_dup = tmp_path / 'w_dup'
+        rc = q2.main(['--source', str(src), '--workdir', str(w_dup), '--warm-base-cache',
+                      '--base-cache-dir', str(cdir), '--gate4-mode', 'sequential', '--timeout', '120', '--lock-wait', '0'])
+        assert rc == 1 and 'BASE_WARM FAIL BASE_CACHE_LOCKED' in capsys.readouterr().out
+        # Different config key (timeout=121 -> key_b) is completely unblocked
+        w_other = tmp_path / 'w_other'
+        rc_b = q2.main(['--source', str(src), '--workdir', str(w_other), '--warm-base-cache',
+                        '--base-cache-dir', str(cdir), '--gate4-mode', 'sequential', '--timeout', '121'])
+        assert rc_b == 0
+    finally:
+        q2.release_base_cache_lock(lock_a['lock_fd'])
+
+
+def test_fast_unit_td162_warm_fails_closed_on_nonzero_base(tmp_path, monkeypatch, capsys):
+    src, _, _ = _make_td162_git_source(tmp_path)
+    (src / 'scripts' / 'verify_all.py').write_bytes(
+        b'import sys\nprint("FAILED scripts/tests/test_x.py::test_a - err")\n'
+        b'print("FAILED gates (1): unit_tests")\nsys.exit(1)\n'
+    )
+    subprocess.run(['git', '-C', str(src), 'add', 'scripts/verify_all.py'], check=True)
+    subprocess.run(['git', '-C', str(src), 'commit', '-qm', 'nz_warm'], check=True)
+    cdir = tmp_path / 'nz_warm_cache'
+    w = tmp_path / 'w_nz_warm'
+    rc = q2.main(['--source', str(src), '--workdir', str(w), '--warm-base-cache', '--base-cache-dir', str(cdir)])
+    out = capsys.readouterr().out
+    assert rc == 1 and 'BASE_WARM FAIL BASE_WARM_VERIFY_FAILED' in out
+    assert not list(cdir.glob('*.json')) and not (w / 'base-warm-result.json').exists()
+
+    # Store failure during warm also fails closed
+    src2, _, _ = _make_td162_git_source(tmp_path / 'ok_src')
+    monkeypatch.setattr(q2, 'store_base_cache', lambda *a, **kw: (None, 'BASE_CACHE_WRITE_WARN:OSError'))
+    w2 = tmp_path / 'w_store_fail'
+    rc2 = q2.main(['--source', str(src2), '--workdir', str(w2), '--warm-base-cache', '--base-cache-dir', str(tmp_path / 'c2')])
+    assert rc2 == 1 and 'BASE_WARM FAIL BASE_CACHE_WRITE_WARN:OSError' in capsys.readouterr().out
+
+
+def test_fast_unit_td162_precheck_lock_busy_never_writes_cache(tmp_path, monkeypatch, capsys):
+    src, patch, plan = _make_td162_git_source(tmp_path)
+    cdir = tmp_path / 'busy_pre_cache'
+    w = tmp_path / 'busy_pre_w'
+    stores = []
+    monkeypatch.setattr(q2, 'store_base_cache', lambda *a, **kw: (stores.append(a), ('s' * 64, None))[1])
+    monkeypatch.setattr(q2, 'acquire_base_cache_lock', lambda *a, **kw: {
+        'acquired': False, 'lock_fd': None, 'lock_path': cdir / 'x.lock',
+        'outcome': 'LOCK_BUSY', 'cached': None, 'waited_sec': 2.5,
+    })
+    rc = q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan), '--workdir', str(w),
+                  '--base-cache-dir', str(cdir), '--gate4-mode', 'sequential', '--timeout', '120'])
+    out = capsys.readouterr().out
+    assert rc == 0 and stores == []
+    assert 'BASE_CACHE_WARNING=BASE_CACHE_LOCK_BUSY waited_sec=2.5' in out
+    doc = json.loads((w / 'draft-result.json').read_bytes())
+    assert doc['overall'] == 'SIX_STEPS_PASS'
+    assert doc['BASE_CACHE']['hit'] is False and doc['BASE_CACHE']['stored'] is False
+    assert doc['BASE_CACHE']['lock_outcome'] == 'LOCK_BUSY'
+
+
+def test_fast_unit_td162_warm_cache_key_matches_formal_precheck(tmp_path, monkeypatch, capsys):
+    for _k in ('CI', 'GITHUB_ACTIONS'):
+        monkeypatch.delenv(_k, raising=False)
+    src, patch, plan = _make_td162_git_source(tmp_path)
+    cdir = tmp_path / 'shared_cache'
+    w_warm = tmp_path / 'w_warm'
+    assert q2.main(['--source', str(src), '--workdir', str(w_warm), '--warm-base-cache',
+                    '--base-cache-dir', str(cdir), '--gate4-mode', 'grouped', '--timeout', '120']) == 0
+    warm_doc = json.loads((w_warm / 'base-warm-result.json').read_bytes())
+    capsys.readouterr()
+
+    # Warm second time with identical args hits without running verify_all
+    verify_calls = []
+    orig_rv = q2._run_verify_clone
+    monkeypatch.setattr(q2, '_run_verify_clone', lambda *a, **kw: (verify_calls.append(a[1]), orig_rv(*a, **kw))[1])
+    w_warm2 = tmp_path / 'w_warm2'
+    assert q2.main(['--source', str(src), '--workdir', str(w_warm2), '--warm-base-cache',
+                    '--base-cache-dir', str(cdir), '--gate4-mode', 'grouped', '--timeout', '120']) == 0
+    assert verify_calls == []
+    assert json.loads((w_warm2 / 'base-warm-result.json').read_bytes())['BASE_CACHE']['lock_outcome'] == 'CACHE_HIT_NO_LOCK'
+    capsys.readouterr()
+
+    # Formal 6-step precheck computes the exact same cache_key and skips baseclone
+    w_pre = tmp_path / 'w_pre'
+    assert q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan), '--workdir', str(w_pre),
+                    '--base-cache-dir', str(cdir), '--gate4-mode', 'grouped', '--timeout', '120']) == 0
+    pre_doc = json.loads((w_pre / 'draft-result.json').read_bytes())
+    assert pre_doc['overall'] == 'SIX_STEPS_PASS'
+    assert verify_calls == ['candclone']
+    assert pre_doc['BASE_CACHE']['hit'] is True
+    assert pre_doc['BASE_CACHE']['cache_key'] == warm_doc['BASE_CACHE']['cache_key']
+
+    # Unsafe --base-cache-dir inside --source is still rejected by validate_base_cache_dir
+    rc_bad = q2.main(['--source', str(src), '--workdir', str(tmp_path / 'w_bad'), '--warm-base-cache',
+                      '--base-cache-dir', str(src / 'bad_cache')])
+    assert rc_bad == 1 and 'BASE_WARM FAIL BASE_CACHE_UNSAFE_PATH' in capsys.readouterr().out
+
+
+def test_fast_unit_td162_stale_lock_never_blocks_precheck(tmp_path, capsys):
+    src, patch, plan = _make_td162_git_source(tmp_path)
+    cache_dir = tmp_path / 'stale_cache'
+    lock_helper = (
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "sys.path.insert(0, %r)\n"
+        "import draft_precheck as q2\n"
+        "res = q2.acquire_base_cache_lock(%r, %r, wait_sec=0)\n"
+        "assert res['acquired']\n"
+        "print('LOCKED', flush=True)\n"
+        "sys.stdin.read()\n"
+    )
+    # Determine exact cache_key via a clean warm run first, then delete the .json while leaving .lock
+    warm_w = tmp_path / 'warm_once'
+    assert q2.main(['--source', str(src), '--workdir', str(warm_w), '--warm-base-cache',
+                    '--base-cache-dir', str(cache_dir), '--gate4-mode', 'sequential', '--timeout', '120']) == 0
+    warm_doc = json.loads((warm_w / 'base-warm-result.json').read_bytes())
+    cache_key = warm_doc['BASE_CACHE']['cache_key']
+    (cache_dir / f'{cache_key}.json').unlink()
+    capsys.readouterr()
+
+    child = subprocess.Popen(
+        [sys.executable, '-c', lock_helper % (str(Path(q2.__file__).parent), str(cache_dir), cache_key)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+    )
+    try:
+        assert child.stdout.readline().strip() == 'LOCKED'
+        # While child holds OS lock, zero-wait probe MUST report LOCK_BUSY
+        busy = q2.acquire_base_cache_lock(cache_dir, cache_key, wait_sec=0)
+        assert busy['outcome'] == 'LOCK_BUSY'
+        child.kill()
+        child.wait(timeout=10)
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=10)
+        if child.stdin:
+            child.stdin.close()
+
+    # After holder crashes, .lock file still exists on disk, yet formal precheck does NOT wait at all
+    assert (cache_dir / f'{cache_key}.lock').is_file()
+    w_pre = tmp_path / 'pre_after_crash'
+    t0 = time.monotonic()
+    assert q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan), '--workdir', str(w_pre),
+                    '--base-cache-dir', str(cache_dir), '--gate4-mode', 'sequential', '--timeout', '120',
+                    '--lock-wait', '120']) == 0
+    elapsed = time.monotonic() - t0
+    assert elapsed < 30.0
+    doc = json.loads((w_pre / 'draft-result.json').read_bytes())
+    assert doc['overall'] == 'SIX_STEPS_PASS'
+    assert 0.0 <= doc['BASE_CACHE']['waited_sec'] < q2.BASE_CACHE_LOCK_POLL_SEC
+    assert doc['BASE_CACHE']['stored'] is True
+    assert q2.try_load_base_cache(cache_dir, cache_key, gate4_mode='sequential') is not None
+
+
+def test_fast_unit_td162_miss_reason_and_lock_busy_waited_sec(tmp_path, monkeypatch, capsys):
+    src, patch, plan = _make_td162_git_source(tmp_path)
+    cache_dir = tmp_path / 'diag_cache'
+    w1 = tmp_path / 'w_warm_diag'
+    assert q2.main(['--source', str(src), '--workdir', str(w1), '--warm-base-cache',
+                    '--base-cache-dir', str(cache_dir), '--gate4-mode', 'sequential', '--timeout', '120']) == 0
+    out_w = capsys.readouterr().out
+    assert 'BASE_WARM_MISS_REASON=CACHE_EMPTY' in out_w
+
+    # Re-run precheck with different timeout -> same base_tree_oid, DIFF_COMPONENTS:kind_specific
+    w2 = tmp_path / 'w_pre_diff'
+    assert q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan), '--workdir', str(w2),
+                    '--base-cache-dir', str(cache_dir), '--gate4-mode', 'sequential', '--timeout', '121']) == 0
+    out_p = capsys.readouterr().out
+    assert 'BASE_CACHE_MISS_REASON=DIFF_COMPONENTS:kind_specific' in out_p
+
+    # Tampered latest entry reports CORRUPT_OR_MODE_MISMATCH
+    latest_json = sorted(cache_dir.glob('*.json'), key=lambda p: p.stat().st_mtime_ns)[-1]
+    latest_json.write_bytes(b'{bad json')
+    assert q2._diagnose_base_cache_miss(cache_dir, 'x' * 40, {}) == 'CORRUPT_OR_MODE_MISMATCH'
+    # Removed directory -> CACHE_EMPTY
+    assert q2._diagnose_base_cache_miss(tmp_path / 'missing_dir', 'x' * 40, {}) == 'CACHE_EMPTY'
+
+    # Lock busy warning includes waited_sec=<X.X> (ensure cache MISS first)
+    for jf in cache_dir.glob('*.json'):
+        jf.unlink()
+    monkeypatch.setattr(q2, 'acquire_base_cache_lock', lambda *a, **kw: {
+        'acquired': False, 'lock_fd': None, 'lock_path': cache_dir / 'x.lock',
+        'outcome': 'LOCK_BUSY', 'cached': None, 'waited_sec': 1.2,
+    })
+    w3 = tmp_path / 'w_pre_busy'
+    assert q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan), '--workdir', str(w3),
+                    '--base-cache-dir', str(cache_dir), '--gate4-mode', 'sequential', '--timeout', '120']) == 0
+    out_busy = capsys.readouterr().out
+    assert 'BASE_CACHE_WARNING=BASE_CACHE_LOCK_BUSY waited_sec=1.2' in out_busy
+
+
+def test_fast_unit_td162_neg1_to_neg5_base_tool_env_tamper_interrupted_must_miss(tmp_path, monkeypatch, capsys):
+    for _k in ('CI', 'GITHUB_ACTIONS'):
+        monkeypatch.delenv(_k, raising=False)
+    src, patch, plan = _make_td162_git_source(tmp_path)
+    cdir = tmp_path / 'neg_cache'
+    w0 = tmp_path / 'w_neg_warm'
+    assert q2.main(['--source', str(src), '--workdir', str(w0), '--warm-base-cache',
+                    '--base-cache-dir', str(cdir), '--gate4-mode', 'sequential', '--timeout', '120']) == 0
+    k0 = json.loads((w0 / 'base-warm-result.json').read_bytes())['BASE_CACHE']['cache_key']
+    capsys.readouterr()
+
+    verify_calls = []
+    orig_rv = q2._run_verify_clone
+    monkeypatch.setattr(q2, '_run_verify_clone', lambda *a, **kw: (verify_calls.append(a[1]), orig_rv(*a, **kw))[1])
+
+    # Neg 2: Tool hash different -> MUST MISS
+    orig_lf = q2._lf_sha_file
+    with monkeypatch.context() as mp:
+        mp.setattr(q2, '_lf_sha_file', lambda p: ('f' * 64) if Path(p).name == 'draft_precheck.py' else orig_lf(p))
+        verify_calls.clear()
+        w_n2 = tmp_path / 'w_n2'
+        assert q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan), '--workdir', str(w_n2),
+                        '--base-cache-dir', str(cdir), '--gate4-mode', 'sequential', '--timeout', '120']) == 0
+        assert verify_calls == ['baseclone', 'candclone']
+        assert json.loads((w_n2 / 'draft-result.json').read_bytes())['BASE_CACHE']['hit'] is False
+    capsys.readouterr()
+
+    # Neg 3: Env different (grouped vs sequential) -> MUST MISS
+    verify_calls.clear()
+    w_n3 = tmp_path / 'w_n3'
+    assert q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan), '--workdir', str(w_n3),
+                    '--base-cache-dir', str(cdir), '--gate4-mode', 'grouped', '--timeout', '120']) == 0
+    assert verify_calls == ['baseclone', 'candclone']
+    assert json.loads((w_n3 / 'draft-result.json').read_bytes())['BASE_CACHE']['hit'] is False
+    capsys.readouterr()
+
+    # Neg 4: Cache file tampered -> MUST MISS & atomically overwrite valid entry
+    entry = cdir / f'{k0}.json'
+    entry.write_bytes(b'{"tampered": true}')
+    verify_calls.clear()
+    w_n4 = tmp_path / 'w_n4'
+    assert q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan), '--workdir', str(w_n4),
+                    '--base-cache-dir', str(cdir), '--gate4-mode', 'sequential', '--timeout', '120']) == 0
+    assert verify_calls == ['baseclone', 'candclone']
+    assert json.loads((w_n4 / 'draft-result.json').read_bytes())['BASE_CACHE']['hit'] is False
+    assert q2.try_load_base_cache(cdir, k0, gate4_mode='sequential') is not None
+    capsys.readouterr()
+
+    # Neg 5: Interrupted warm-up orphan tmp-*.tmp + missing .json with .lock present -> MUST MISS
+    entry.unlink()
+    (cdir / 'tmp-aborted.tmp').write_bytes(b'partial')
+    verify_calls.clear()
+    w_n5 = tmp_path / 'w_n5'
+    assert q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan), '--workdir', str(w_n5),
+                    '--base-cache-dir', str(cdir), '--gate4-mode', 'sequential', '--timeout', '120']) == 0
+    assert verify_calls == ['baseclone', 'candclone']
+    assert json.loads((w_n5 / 'draft-result.json').read_bytes())['BASE_CACHE']['hit'] is False
+    capsys.readouterr()
+
+    # Neg 1: Base different (new commit) -> MUST MISS
+    (src / 'notes_base2.txt').write_bytes(b'base2\n')
+    subprocess.run(['git', '-C', str(src), 'add', 'notes_base2.txt'], check=True)
+    subprocess.run(['git', '-C', str(src), 'commit', '-qm', 'base2'], check=True)
+    base2 = subprocess.check_output(['git', '-C', str(src), 'rev-parse', 'HEAD'], text=True).strip()
+    pj2 = json.loads(plan.read_bytes())
+    pj2['base_oid'] = base2
+    plan2 = tmp_path / 'plan2.json'
+    plan2.write_text(json.dumps(pj2, sort_keys=True) + '\n', encoding='utf-8', newline='\n')
+    verify_calls.clear()
+    w_n1 = tmp_path / 'w_n1'
+    assert q2.main(['--source', str(src), '--patch', str(patch), '--plan', str(plan2), '--workdir', str(w_n1),
+                    '--base-cache-dir', str(cdir), '--gate4-mode', 'sequential', '--timeout', '120']) == 0
+    assert verify_calls == ['baseclone', 'candclone']
+    d_n1 = json.loads((w_n1 / 'draft-result.json').read_bytes())
+    assert d_n1['BASE_CACHE']['hit'] is False and d_n1['BASE_CACHE']['miss_reason'] == 'NO_MATCHING_BASE_TREE'
 
 
 def test_bad_sha256_62_hex_detected_on_added_state_line():
@@ -613,7 +1495,7 @@ def test_td151_nonzero_base_never_cached_and_grouped_record_checked(tmp_path, mo
     work_nz = tmp_path / 'work_nz'
     assert q2.main(['--source', str(source), '--patch', str(patch), '--plan', str(plan),
                     '--workdir', str(work_nz), '--base-cache-dir', str(nz_cache)]) == 0
-    assert not nz_cache.exists()
+    assert not list(nz_cache.glob('*.json'))
     assert json.loads((work_nz / 'draft-result.json').read_bytes())['overall'] == 'BASE_EQUIVALENT_NONZERO'
 
     # Grouped .gate4-groups.json record check (valid PASS vs FAIL/corrupt)

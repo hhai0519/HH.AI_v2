@@ -50,6 +50,13 @@ CLI_MAX_TIMEOUT = MAX_TIMEOUT * MIN_GROUPS
 MAX_BASE_CACHE_BYTES = 33554432
 MAX_BASE_CACHE_LOG_BYTES = MAX_BASE_CACHE_BYTES // MIN_GROUPS
 MAX_BASE_CACHE_ENTRIES = 32
+BASE_CACHE_LOCK_POLL_SEC = 0.25
+DEFAULT_PRECHECK_LOCK_WAIT_SEC = FAST_TIMEOUT
+DEFAULT_WARM_LOCK_WAIT_SEC = PASS_RC
+REPLACE_RETRY_ATTEMPTS = 5
+REPLACE_RETRY_DELAY_SEC = 0.05
+_NO_EXTRA_OPEN_FLAGS = 0
+_LOCK_OPEN_FLAGS = os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', _NO_EXTRA_OPEN_FLAGS)
 SEQ_MODE = ('sequential', CACHE_SCHEMA)
 BASE_CACHE_ENTRY_RX = re.compile(r'^[0-9a-f]{64}\.json$')
 GROUPED_MARKER_RX = re.compile(r'(?m)^(?:GATE4_GROUPS_RESULT status=PASS\b|GATE4_GROUPS mode=SEQUENTIAL reason=)')
@@ -288,8 +295,8 @@ def _build_verify_all_env(base_env, *, work, clone_name, gate4_mode):
     return env
 
 
-def compute_base_cache_key(*, base_oid, base_tree_oid, baseclone, gate4_mode, groups_n, effective_timeout, verify_env):
-    """Compute Unified Cache Contract v1 SHA-256 key for base_verify_all."""
+def _base_cache_key_parts(*, base_oid, base_tree_oid, baseclone, gate4_mode, groups_n, effective_timeout, verify_env):
+    """Build Unified Cache Contract v1 key structure for base_verify_all."""
     self_path = Path(__file__).resolve()
     tool_shas = {
         'draft_precheck.py': _lf_sha_file(self_path),
@@ -330,7 +337,7 @@ def compute_base_cache_key(*, base_oid, base_tree_oid, baseclone, gate4_mode, gr
         },
         'clone_git_config': git_cfg,
     }
-    return _canonical_sha256({
+    return {
         'schema_version': CACHE_SCHEMA,
         'cache_kind': 'base_verify_all',
         'base_oid': base_oid,
@@ -344,7 +351,22 @@ def compute_base_cache_key(*, base_oid, base_tree_oid, baseclone, gate4_mode, gr
             'gate4_groups_n': groups_n,
             'effective_timeout_sec': effective_timeout,
         },
-    })
+    }
+
+
+def _key_component_shas(parts):
+    return {
+        k: _canonical_sha256(parts[k])
+        for k in ('base_oid', 'tool_shas', 'lockfiles_sha256', 'installed_packages_sha256', 'runtime_env', 'kind_specific')
+    }
+
+
+def compute_base_cache_key(*, base_oid, base_tree_oid, baseclone, gate4_mode, groups_n, effective_timeout, verify_env):
+    """Compute Unified Cache Contract v1 SHA-256 key for base_verify_all."""
+    return _canonical_sha256(_base_cache_key_parts(
+        base_oid=base_oid, base_tree_oid=base_tree_oid, baseclone=baseclone,
+        gate4_mode=gate4_mode, groups_n=groups_n, effective_timeout=effective_timeout, verify_env=verify_env,
+    ))
 
 
 def _parse_gate_bytes(raw):
@@ -396,6 +418,131 @@ def try_load_base_cache(cache_dir, cache_key, *, gate4_mode):
         return None
 
 
+def _replace_with_retry(src, dst, *, attempts=REPLACE_RETRY_ATTEMPTS, delay_sec=REPLACE_RETRY_DELAY_SEC):
+    for attempt in range(attempts):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(delay_sec)
+
+
+def _lock_fd_op(fd, *, lock):
+    if os.name == 'nt':
+        import msvcrt
+        os.lseek(fd, PASS_RC, os.SEEK_SET)
+        msvcrt.locking(fd, msvcrt.LK_NBLCK if lock else msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fd, (fcntl.LOCK_EX | fcntl.LOCK_NB) if lock else fcntl.LOCK_UN)
+
+
+def _try_lock_fd(fd):
+    _lock_fd_op(fd, lock=True)
+
+
+def _unlock_fd(fd):
+    _lock_fd_op(fd, lock=False)
+
+
+def _validate_lock_wait(raw, *, default):
+    if raw is None:
+        return default
+    require(type(raw) is int and PASS_RC <= raw <= CLI_MAX_TIMEOUT, 'INVALID_LOCK_WAIT')
+    return raw
+
+
+def acquire_base_cache_lock(cache_dir, cache_key, *, gate4_mode=None, wait_sec=PASS_RC, poll_sec=BASE_CACHE_LOCK_POLL_SEC):
+    """Acquire non-blocking OS-level per-key lock (for deduplication only); auto-released by OS on process exit."""
+    require(HEX64.fullmatch(str(cache_key)) is not None, 'BASE_CACHE_KEY_INVALID')
+    cdir = Path(cache_dir)
+    lock_path = cdir / f'{cache_key}.lock'
+    os.makedirs(cdir, exist_ok=True)
+    require(not lock_path.is_symlink(), 'BASE_CACHE_UNSAFE_PATH')
+    started = time.monotonic()
+    deadline = started + max(0.0, float(wait_sec))
+    fd = os.open(str(lock_path), _LOCK_OPEN_FLAGS, 0o644)
+    try:
+        while True:
+            try:
+                _try_lock_fd(fd)
+            except OSError:
+                if gate4_mode is not None:
+                    cached = try_load_base_cache(cdir, cache_key, gate4_mode=gate4_mode)
+                    if cached is not None:
+                        return {
+                            'acquired': False, 'lock_fd': None, 'lock_path': lock_path,
+                            'outcome': 'WAITED_CACHE_HIT', 'cached': cached,
+                            'waited_sec': round(time.monotonic() - started, 3),
+                        }
+                now_m = time.monotonic()
+                if now_m >= deadline:
+                    return {
+                        'acquired': False, 'lock_fd': None, 'lock_path': lock_path,
+                        'outcome': 'LOCK_BUSY', 'cached': None,
+                        'waited_sec': round(now_m - started, 3),
+                    }
+                time.sleep(min(float(poll_sec), deadline - now_m))
+            else:
+                taken_fd = fd
+                fd = None
+                return {
+                    'acquired': True, 'lock_fd': taken_fd, 'lock_path': lock_path,
+                    'outcome': 'ACQUIRED', 'cached': None,
+                    'waited_sec': round(time.monotonic() - started, 3),
+                }
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+
+
+def release_base_cache_lock(lock_fd):
+    """Unlock and close OS-level lock descriptor without unlinking the lock file."""
+    if lock_fd is None:
+        return False
+    try:
+        _unlock_fd(lock_fd)
+    except OSError:
+        pass
+    finally:
+        try:
+            os.close(lock_fd)
+        except OSError:
+            pass
+    return True
+
+
+def _diagnose_base_cache_miss(cache_dir, base_tree_oid, key_component_shas):
+    cdir = Path(cache_dir)
+    if not cdir.is_dir():
+        return 'CACHE_EMPTY'
+    candidates = sorted(
+        (p for p in cdir.iterdir() if p.is_file(follow_symlinks=False) and BASE_CACHE_ENTRY_RX.fullmatch(p.name)),
+        key=lambda p: (p.stat().st_mtime_ns, p.name),
+        reverse=True,
+    )
+    if not candidates:
+        return 'CACHE_EMPTY'
+    for p in candidates:
+        try:
+            require(p.stat().st_size <= MAX_BASE_CACHE_BYTES, 'C')
+            doc = json.loads(p.read_bytes().decode('utf-8'))
+            payload = doc['payload']
+            other_shas = payload.get('key_component_shas')
+            if payload.get('base_tree_oid') == base_tree_oid and isinstance(other_shas, dict):
+                diffs = sorted(k for k in (set(key_component_shas) | set(other_shas))
+                               if key_component_shas.get(k) != other_shas.get(k))
+                return ('DIFF_COMPONENTS:' + ','.join(diffs)) if diffs else 'CORRUPT_OR_MODE_MISMATCH'
+        except (DraftError, OSError, UnicodeDecodeError, ValueError, TypeError, KeyError, AttributeError):
+            return 'CORRUPT_OR_MODE_MISMATCH'
+    return 'NO_MATCHING_BASE_TREE'
+
+
 def store_base_cache(cache_dir, cache_key, *, payload):
     """Atomically store base_verify_all cache entry and evict oldest entries > 32; never raises."""
     cdir = Path(cache_dir)
@@ -419,7 +566,7 @@ def store_base_cache(cache_dir, cache_key, *, payload):
             handle.write(raw)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp_name, cdir / f'{cache_key}.json')
+        _replace_with_retry(tmp_name, cdir / f'{cache_key}.json')
         tmp_name = None
     except (OSError, ValueError) as exc:
         if tmp_name:
@@ -902,6 +1049,16 @@ def fast_validate_stage(work, definition, prompt, plan, base, *, synthetic, time
     }
 
 
+def _validate_source_and_work(source, work):
+    require((source / '.git').exists(), 'INPUT_MISSING')
+    require(not (work == source or work in source.parents or source in work.parents), 'WORKDIR_OVERLAP')
+    base = git(source, 'rev-parse', 'HEAD')
+    require(HEX40.fullmatch(base) is not None, 'BASE_OID_INVALID')
+    require(git(source, 'rev-parse', '--is-shallow-repository') == 'false', 'SHALLOW_BASE')
+    require(not git(source, 'status', '--porcelain=v1', '--untracked-files=all'), 'BASE_DIRTY')
+    return base
+
+
 def _validate_inputs(ns):
     source = Path(ns.source).resolve()
     patch = Path(ns.patch).resolve()
@@ -916,11 +1073,7 @@ def _validate_inputs(ns):
     require(synthetic or (definition is not None and prompt is not None and
                           definition.is_file() and prompt.is_file()), 'WINEMU_BINDING_REQUIRED')
     require(not any(source == p or source in p.parents for p in (patch, plan, work)), 'SOURCE_OVERLAP')
-    require(not (work == source or work in source.parents or source in work.parents), 'WORKDIR_OVERLAP')
-    base = git(source, 'rev-parse', 'HEAD')
-    require(HEX40.fullmatch(base) is not None, 'BASE_OID_INVALID')
-    require(git(source, 'rev-parse', '--is-shallow-repository') == 'false', 'SHALLOW_BASE')
-    require(not git(source, 'status', '--porcelain=v1', '--untracked-files=all'), 'BASE_DIRTY')
+    base = _validate_source_and_work(source, work)
     pj = json.loads(plan.read_bytes())
     allowed = validate_plan(pj, base)
     require(patch.stat().st_size <= 20 * 1024 * 1024, 'PATCH_OVERSIZED')
@@ -946,36 +1099,92 @@ def _run_verify_clone(work, name, *, eff_timeout, env, gate4_mode):
     return rc, gate, logfile
 
 
-def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_timeout, cache_dir):
-    base_tree_oid = assert_baseclone(work / 'baseclone', base, state.get('BASECLONE_TREE_OID'))
-    base_env = _build_verify_all_env(os.environ, work=work, clone_name='baseclone', gate4_mode=gate4_mode)
-    cand_env = _build_verify_all_env(os.environ, work=work, clone_name='candclone', gate4_mode=gate4_mode)
-    cache_key = compute_base_cache_key(
+def _run_or_load_base_verify(work, base, base_tree_oid, base_env, *, gate4_mode, groups_n,
+                             eff_timeout, cache_dir, lock_wait_sec, caller):
+    def _use_cached_entry(entry):
+        (work / 'base_diff_verify_all-baseclone.log').write_bytes(entry['log_bytes'])
+        return PASS_RC, entry['base_gate'], entry['source_payload_sha256']
+
+    parts = _base_cache_key_parts(
         base_oid=base, base_tree_oid=base_tree_oid, baseclone=work / 'baseclone',
         gate4_mode=gate4_mode, groups_n=groups_n, effective_timeout=eff_timeout, verify_env=base_env,
     )
+    cache_key = _canonical_sha256(parts)
+    comp_shas = _key_component_shas(parts)
+    stored_sha, warn, miss_reason, waited_sec = None, None, None, 0.0
     cached = try_load_base_cache(cache_dir, cache_key, gate4_mode=gate4_mode) if cache_dir else None
-    stored_sha, warn = None, None
     if cached is not None:
-        (work / 'base_diff_verify_all-baseclone.log').write_bytes(cached['log_bytes'])
-        base_rc, base_gate = PASS_RC, cached['base_gate']
-        src_sha = cached['source_payload_sha256']
-    else:
-        base_rc, base_gate, base_log = _run_verify_clone(
+        lock_outcome = 'CACHE_HIT_NO_LOCK'
+        base_rc, base_gate, src_sha = _use_cached_entry(cached)
+    elif cache_dir is None:
+        lock_outcome = 'CACHE_DISABLED'
+        base_rc, base_gate, _ = _run_verify_clone(
             work, 'baseclone', eff_timeout=eff_timeout, env=base_env, gate4_mode=gate4_mode
         )
         src_sha = None
-        if all((cache_dir, base_rc == PASS_RC, _is_pass_gate(base_gate, gate4_mode))):
-            stored_sha, warn = store_base_cache(cache_dir, cache_key, payload={
-                'base_oid': base, 'base_tree_oid': base_tree_oid,
-                'gate4_mode': gate4_mode, 'gate4_groups_n': groups_n,
-                'base_rc': PASS_RC, 'base_gate': base_gate,
-                'base_log_sha256': base_gate['LOG_SHA256'],
-                'base_log_b64': base64.b64encode(base_log.read_bytes()).decode('ascii'),
-            })
-            src_sha = stored_sha
-    cache_info = {'enabled': bool(cache_dir), 'hit': bool(cached), 'stored': bool(stored_sha),
-                  'cache_key': cache_key, 'warning': warn, 'source_payload_sha256': src_sha}
+    else:
+        miss_reason = _diagnose_base_cache_miss(cache_dir, base_tree_oid, comp_shas)
+        lock_res = acquire_base_cache_lock(
+            cache_dir, cache_key, gate4_mode=gate4_mode, wait_sec=lock_wait_sec
+        )
+        waited_sec = lock_res['waited_sec']
+        lock_outcome = lock_res['outcome']
+        if lock_outcome == 'WAITED_CACHE_HIT':
+            cached = lock_res['cached']
+            base_rc, base_gate, src_sha = _use_cached_entry(cached)
+        elif lock_outcome == 'LOCK_BUSY':
+            require(caller != 'warm', 'BASE_CACHE_LOCKED')
+            warn = f'BASE_CACHE_LOCK_BUSY waited_sec={waited_sec:.1f}'
+            base_rc, base_gate, _ = _run_verify_clone(
+                work, 'baseclone', eff_timeout=eff_timeout, env=base_env, gate4_mode=gate4_mode
+            )
+            src_sha = None
+        else:
+            try:
+                cached = try_load_base_cache(cache_dir, cache_key, gate4_mode=gate4_mode)
+                if cached is not None:
+                    lock_outcome = 'ACQUIRED_CACHE_HIT'
+                    base_rc, base_gate, src_sha = _use_cached_entry(cached)
+                else:
+                    base_rc, base_gate, base_log = _run_verify_clone(
+                        work, 'baseclone', eff_timeout=eff_timeout, env=base_env, gate4_mode=gate4_mode
+                    )
+                    src_sha = None
+                    base_passed = base_rc == PASS_RC and _is_pass_gate(base_gate, gate4_mode)
+                    if caller == 'warm':
+                        require(base_passed, 'BASE_WARM_VERIFY_FAILED')
+                    if base_passed:
+                        stored_sha, warn = store_base_cache(cache_dir, cache_key, payload={
+                            'base_oid': base, 'base_tree_oid': base_tree_oid,
+                            'gate4_mode': gate4_mode, 'gate4_groups_n': groups_n,
+                            'key_component_shas': comp_shas,
+                            'base_rc': PASS_RC, 'base_gate': base_gate,
+                            'base_log_sha256': base_gate['LOG_SHA256'],
+                            'base_log_b64': base64.b64encode(base_log.read_bytes()).decode('ascii'),
+                        })
+                        src_sha = stored_sha
+                        if caller == 'warm':
+                            require(stored_sha is not None, warn or 'BASE_WARM_STORE_FAILED')
+            finally:
+                release_base_cache_lock(lock_res['lock_fd'])
+    cache_info = {
+        'enabled': bool(cache_dir), 'hit': bool(cached), 'stored': bool(stored_sha),
+        'cache_key': cache_key, 'warning': warn, 'source_payload_sha256': src_sha,
+        'lock_outcome': lock_outcome, 'waited_sec': waited_sec, 'miss_reason': miss_reason,
+    }
+    return base_rc, base_gate, cache_info
+
+
+def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_timeout, cache_dir, lock_wait_sec=None):
+    base_tree_oid = assert_baseclone(work / 'baseclone', base, state.get('BASECLONE_TREE_OID'))
+    base_env = _build_verify_all_env(os.environ, work=work, clone_name='baseclone', gate4_mode=gate4_mode)
+    cand_env = _build_verify_all_env(os.environ, work=work, clone_name='candclone', gate4_mode=gate4_mode)
+    effective_wait = min(eff_timeout, DEFAULT_PRECHECK_LOCK_WAIT_SEC) if lock_wait_sec is None else lock_wait_sec
+    base_rc, base_gate, cache_info = _run_or_load_base_verify(
+        work, base, base_tree_oid, base_env,
+        gate4_mode=gate4_mode, groups_n=groups_n, eff_timeout=eff_timeout,
+        cache_dir=cache_dir, lock_wait_sec=effective_wait, caller='precheck',
+    )
     cand_rc, cand_gate, _ = _run_verify_clone(
         work, 'candclone', eff_timeout=eff_timeout, env=cand_env, gate4_mode=gate4_mode
     )
@@ -995,8 +1204,7 @@ def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_ti
     return details, cache_info
 
 
-def _prepare_clones(source, patch, plan, work, definition, prompt, *, base, pj, allowed,
-                    synthetic, clone_names):
+def _clone_isolated_clones(source, work, base, clone_names):
     require(not work.exists() or (work.is_dir() and not any(work.iterdir())), 'WORKDIR_NOT_EMPTY')
     work.mkdir(parents=True, exist_ok=True)
     # Clone names have identical length (9 chars) to preserve long-path test parity.
@@ -1010,6 +1218,12 @@ def _prepare_clones(source, patch, plan, work, definition, prompt, *, base, pj, 
                     work, timeout=300, env=env)
         require(rc == 0, 'CLONE_NONZERO')
         require(git(work / name, 'rev-parse', 'HEAD') == base, 'CLONE_HEAD_DRIFT')
+    return env
+
+
+def _prepare_clones(source, patch, plan, work, definition, prompt, *, base, pj, allowed,
+                    synthetic, clone_names):
+    env = _clone_isolated_clones(source, work, base, clone_names)
     (work / 'plan.json').write_bytes(plan.read_bytes())
     if 'baseclone' in clone_names:
         assert_baseclone(work / 'baseclone', base)
@@ -1114,13 +1328,83 @@ def execute_fast(ns):
     return 0
 
 
+def execute_warm_base_cache(ns):
+    """TD-162 Base-only warm-up mode; never relaxes or substitutes for the 6-step precheck."""
+    started = time.monotonic()
+    require(not any((
+        getattr(ns, 'fast', False), getattr(ns, 'resume', False), getattr(ns, 'no_cache', False),
+        getattr(ns, 'patch', None) is not None, getattr(ns, 'plan', None) is not None,
+        getattr(ns, 'definition', None) is not None, getattr(ns, 'prompt', None) is not None,
+    )), 'WARM_MODE_CONFLICT')
+    raw_cache = getattr(ns, 'base_cache_dir', None)
+    require(isinstance(raw_cache, str) and bool(raw_cache.strip()), 'WARM_CACHE_DIR_REQUIRED')
+    lock_wait = _validate_lock_wait(getattr(ns, 'lock_wait', None), default=DEFAULT_WARM_LOCK_WAIT_SEC)
+    source = Path(ns.source).resolve()
+    work = Path(ns.workdir).resolve()
+    base = _validate_source_and_work(source, work)
+    cache_dir = validate_base_cache_dir(raw_cache, source=source, work=work)
+    gate4_mode, groups_n = resolve_gate4_mode(getattr(ns, 'gate4_mode', None))
+    eff_timeout, timeout_source = resolve_effective_timeout(
+        getattr(ns, 'timeout', None), source=source, gate4_mode=gate4_mode, groups_n=groups_n, fast=False
+    )
+    _clone_isolated_clones(source, work, base, ('baseclone',))
+    base_tree_oid = assert_baseclone(work / 'baseclone', base)
+    base_env = _build_verify_all_env(os.environ, work=work, clone_name='baseclone', gate4_mode=gate4_mode)
+    base_rc, base_gate, cache_info = _run_or_load_base_verify(
+        work, base, base_tree_oid, base_env,
+        gate4_mode=gate4_mode, groups_n=groups_n, eff_timeout=eff_timeout,
+        cache_dir=cache_dir, lock_wait_sec=lock_wait, caller='warm',
+    )
+    require(git(source, 'rev-parse', 'HEAD') == base and
+            not git(source, 'status', '--porcelain=v1', '--untracked-files=all'), 'SOURCE_MODIFIED')
+    elapsed_sec = round(time.monotonic() - started, 3)
+    warm_result = {
+        'schema_version': CACHE_SCHEMA,
+        'mode': 'BASE_WARM_ONLY_NOT_PRECHECK',
+        'replaces_full_precheck': False,
+        'overall': 'BASE_WARM_PASS',
+        'BASE_OID': base,
+        'BASECLONE_TREE_OID': base_tree_oid,
+        'GATE4_MODE': gate4_mode,
+        'GATE4_GROUPS_N': groups_n,
+        'EFFECTIVE_TIMEOUT_SEC': eff_timeout,
+        'TIMEOUT_SOURCE': timeout_source,
+        'BASE_RC': base_rc,
+        'BASE_GATE': base_gate,
+        'BASE_CACHE': cache_info,
+        'elapsed_sec': elapsed_sec,
+    }
+    final = work / 'base-warm-result.json'
+    atomic_json(final, warm_result)
+    print('BASE_WARM RESULT PASS')
+    print('BASE_OID=' + base)
+    print('BASECLONE_TREE_OID=' + base_tree_oid)
+    print('GATE4_MODE=' + gate4_mode)
+    print('EFFECTIVE_TIMEOUT_SEC=' + str(eff_timeout))
+    print('TIMEOUT_SOURCE=' + timeout_source)
+    print(f'BASE_CACHE=enabled:true hit:{str(bool(cache_info.get("hit"))).lower()} '
+          f'stored:{str(bool(cache_info.get("stored"))).lower()}')
+    print('BASE_CACHE_KEY=' + cache_info['cache_key'])
+    print('BASE_WARM_LOCK=' + str(cache_info['lock_outcome']))
+    if cache_info.get('miss_reason'):
+        print('BASE_WARM_MISS_REASON=' + str(cache_info['miss_reason']))
+    print('BASE_WARM_RESULT_JSON_SHA256=' + sha_file(final))
+    print('BASE_WARM_ELAPSED_SEC=' + f'{elapsed_sec:.3f}')
+    return PASS_RC
+
+
 def execute(ns):
+    if getattr(ns, 'warm_base_cache', False):
+        return execute_warm_base_cache(ns)
     if getattr(ns, 'fast', False):
         return execute_fast(ns)
     source, patch, plan, work, definition, prompt, synthetic, base, pj, allowed, hashes = _validate_inputs(ns)
     gate4_mode, groups_n = resolve_gate4_mode(getattr(ns, 'gate4_mode', None))
     eff_timeout, timeout_source = resolve_effective_timeout(
         getattr(ns, 'timeout', None), source=source, gate4_mode=gate4_mode, groups_n=groups_n
+    )
+    lock_wait = _validate_lock_wait(
+        getattr(ns, 'lock_wait', None), default=min(eff_timeout, DEFAULT_PRECHECK_LOCK_WAIT_SEC)
     )
     raw_cache = None if getattr(ns, 'no_cache', None) else getattr(ns, 'base_cache_dir', None)
     pack_dirs = [
@@ -1162,7 +1446,7 @@ def execute(ns):
         if stage == 'base_diff_verify_all':
             details, cache_info = _run_base_diff_verify_all(
                 work, base, state, gate4_mode=gate4_mode, groups_n=groups_n,
-                eff_timeout=eff_timeout, cache_dir=cache_dir,
+                eff_timeout=eff_timeout, cache_dir=cache_dir, lock_wait_sec=lock_wait,
             )
             state['BASE_CACHE'] = cache_info
         elif stage == 'winemu_base_diff':
@@ -1221,6 +1505,8 @@ def execute(ns):
     print(f'BASE_CACHE=enabled:{str(bool(bc_info.get("enabled"))).lower()} '
           f'hit:{str(bool(bc_info.get("hit"))).lower()} '
           f'stored:{str(bool(bc_info.get("stored"))).lower()}')
+    if bc_info.get('miss_reason'):
+        print('BASE_CACHE_MISS_REASON=' + str(bc_info['miss_reason']))
     if bc_info.get('warning'):
         print('BASE_CACHE_WARNING=' + str(bc_info['warning']))
     for key in ('BASE_OID', 'AUTHOR_SHA256', 'PLAN_SHA256', 'TOOL_SHA256', 'ENV_SHA256', 'CACHE_KEY_SHA256'):
@@ -1232,25 +1518,29 @@ def execute(ns):
 def main(argv=None):
     p = argparse.ArgumentParser(description='Q2 auditor-only draft precheck; never commits or pushes')
     p.add_argument('--source', required=True)
-    p.add_argument('--patch', required=True)
-    p.add_argument('--plan', required=True)
+    p.add_argument('--patch')
+    p.add_argument('--plan')
     p.add_argument('--workdir', required=True)
     p.add_argument('--resume', action='store_true')
     p.add_argument('--fast', action='store_true')
     p.add_argument('--definition')
     p.add_argument('--prompt')
     for opts, kw in (
+        (('--warm-base-cache',), {'action': 'store_true'}),
         (('--base-cache-dir',), {}),
         (('--no-cache',), {'action': 'store_true'}),
         (('--gate4-mode',), {'choices': ('grouped', 'sequential')}),
         (('--timeout',), {'type': int}),
+        (('--lock-wait',), {'type': int}),
     ):
         p.add_argument(*opts, **kw)
     args = p.parse_args(argv)
+    if not args.warm_base_cache and (args.patch is None or args.plan is None):
+        p.error('the following arguments are required: --patch, --plan')
     try:
         return execute(args)
     except (DraftError, OSError, ValueError, UnicodeError, json.JSONDecodeError) as e:
-        prefix = 'FAST_PRECHECK FAIL ' if args.fast else 'DRAFT_PRECHECK FAIL '
+        prefix = 'BASE_WARM FAIL ' if args.warm_base_cache else ('FAST_PRECHECK FAIL ' if args.fast else 'DRAFT_PRECHECK FAIL ')
         print(prefix + (str(e) if isinstance(e, DraftError) else type(e).__name__))
         return 1
 

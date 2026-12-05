@@ -1435,6 +1435,22 @@
      "unit_bytes": 2286
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0035.md",
+   "batch": "B117-TD162-WARM-BASE-CACHE-R2-261205",
+   "checkpoint_oid": "39552e175013fcb87cbea59c4540951974135570",
+   "file_sha256": "3e2cae65611870e2188222a11bb64e2ce970ffcb1052d724ec102b791d38be44",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD135-R2-CAPTURE-GATE4-R1-261202",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "80080843e9b9e97161324a518c94e339c3d854f43de7c5249e8fe7572a68bc27",
+     "unit_bytes": 1742
+    }
+   ]
   }
  ]
 }

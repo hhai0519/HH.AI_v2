@@ -1,5 +1,5 @@
 {
-  "base_head": "fb6a223",
+  "base_head": "39552e1",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 457,
-      "sha256": "07b167dd41875ede451979d726d4984ec7141f184c3f14b6e0954f663d06d574"
+      "lines": 458,
+      "sha256": "97992866e34c95e80dc3b1c1d0853f1f5760a5a251e418f13e44cedfdf5d7e33"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 427,
-      "sha256": "74bfe6dc36a5120035dc0daaf9efc3d91ff5c619c183aec32165addbea61af26"
+      "lines": 428,
+      "sha256": "0fcc5dc9c8e228c69359ed09b4c10b00e1af9e04bc74f101ff824c32d55046ca"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "f32450080f27b83d2c6b466886c1655c841e019db8ab19746f5a9514b1ca72c1"
+      "sha256": "4d57f10837c7302a1859ca5c338ba0d0952306ab485bd088257984c196a28ff9"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 224,
-      "sha256": "b9e641a537703f3b06608b43ec8e0138127d02f62cf0d39f5e092316d3e4bd7e"
+      "lines": 227,
+      "sha256": "632dd401c51b46ed1df85e7cdc52fd3274c7540765c9c09fba5dc332fe24d19a"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6518,
-      "sha256": "5ae616943264a69fcd788d9f9318b8d93d4a90eca9c81a5464d01d60488d2149"
+      "lines": 6519,
+      "sha256": "f65dcfef1e2712cd90d9864a10a3d697e679f3a0d2536ee2a206f743cce7e966"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1370,8 +1370,8 @@
         "# Allowlist (fail closed): only state documents under docs/ may go without a focused test set; any other path,",
         "# e.g. shared/*.js, .githooks/*, .gitattributes, pyproject.toml, uv.lock, .nvmrc or skills/**, may run as code."
       ],
-      "lines": 1259,
-      "sha256": "1796f5e9cc601b675fbee5c4eceae94c2994e5d693ad50f4748912667dea9d24"
+      "lines": 1549,
+      "sha256": "cb2b533e6c18adc56dba16da07e4ef78bb1ee817be73e4d8fac0140b608776eb"
     },
     "scripts/dso_verify.py": {
       "fences": 0,
@@ -2083,6 +2083,7 @@
       "fences": 0,
       "headings": [
         "# -*- coding: utf-8 -*-",
+        "# --- TD-162 fast unit tests (must stay above L932 slow/integration tests) ---",
         "# --- TD-151: Base verify_all cache (T-1..T-7), grouped Gate 4, and dynamic timeout ---",
         "# 2026-10-17 E27 B1-B4 / N1 focused negative controls.",
         "# B-123b-lite sixth-stage / changed-line regression contract, including C-1/C-2.",
@@ -2095,8 +2096,8 @@
         "# --- TD-134: FINGERPRINT_TOOLS diff_ast_mutate.py ---",
         "# --- TD-136b: FINGERPRINT_TOOLS dso_verify.py ---"
       ],
-      "lines": 2008,
-      "sha256": "1aa8a8bcf5f9ec4f4b6568568e4bce97e47d58d640095c9cec4975a706dbc66d"
+      "lines": 2890,
+      "sha256": "82be4c12626be31ba69155072b1ab1fb840809a113d03d826fd113ca31358eee"
     },
     "scripts/tests/test_draft_precheck_fast.py": {
       "fences": 0,
@@ -2774,7 +2775,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-04T11:11:30Z",
+  "generated_at": "2026-12-05T06:22:17Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {
