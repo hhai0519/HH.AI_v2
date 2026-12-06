@@ -99,6 +99,48 @@ def _require(cond, code):
         raise BuildError(code)
 
 
+PROD_TASK_ID_RE = re.compile(r'^[A-Z0-9][A-Z0-9_-]*-R[1-9][0-9]*-[0-9]{6}$')
+PROM_TASK_ID_RE = re.compile(r'^PROMOTE-[A-Z0-9][A-Z0-9_-]*-R[1-9][0-9]*-[0-9]{6}$')
+
+
+def valid_delivery_task_id(task_id):
+    if not isinstance(task_id, str):
+        return False
+    rx = PROM_TASK_ID_RE if task_id.startswith('PROMOTE-') else PROD_TASK_ID_RE
+    return rx.fullmatch(task_id) is not None
+
+
+def validate_task_id(task_id, kind):
+    if kind == 'production':
+        _require(isinstance(task_id, str) and PROD_TASK_ID_RE.fullmatch(task_id) is not None, 'TASK_ID_FORMAT_INVALID')
+    elif kind == 'promotion':
+        _require(isinstance(task_id, str) and PROM_TASK_ID_RE.fullmatch(task_id) is not None, 'TASK_ID_FORMAT_INVALID')
+    elif kind == 'readonly':
+        _require(isinstance(task_id, str) and batch_runner.TASK_RE.fullmatch(task_id) is not None, 'TASK_ID_FORMAT_INVALID')
+    else:
+        raise BuildError('KIND_INVALID')
+
+
+def check_task_id_unused_in_base(repo, base, task):
+    try:
+        sh = subprocess.run(['git', '-C', str(repo), 'rev-parse', '--is-shallow-repository'],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        raise BuildError('BASE_HISTORY_UNREADABLE') from None
+    _require(sh.returncode == 0, 'BASE_HISTORY_UNREADABLE')
+    _require(sh.stdout.decode('utf-8', errors='replace').strip() == 'false', 'BASE_HISTORY_SHALLOW')
+    try:
+        lg = subprocess.run(['git', '-C', str(repo), 'log', '--format=%s', base],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        raise BuildError('BASE_HISTORY_UNREADABLE') from None
+    _require(lg.returncode == 0, 'BASE_HISTORY_UNREADABLE')
+    target = task.upper()
+    for line in lg.stdout.decode('utf-8', errors='replace').splitlines():
+        if ':' in line and line.split(':', 1)[0].strip().upper() == target:
+            raise BuildError('TASK_ID_ALREADY_USED')
+
+
 def require_classifiable_branch(branch):
     """Reject batch branches that audit_packet cannot classify for sibling detection.
 
@@ -392,12 +434,13 @@ def build(repo, definition_path):
         raise BuildError('DEFINITION_JSON_INVALID')
     _require(isinstance(d, dict) and d.get('schema_version') == 1, 'DEFINITION_SCHEMA_INVALID')
     task, kind, base = d.get('task_id'), d.get('kind'), d.get('base_oid')
-    _require(isinstance(task, str) and batch_runner.TASK_RE.match(task), 'TASK_ID_INVALID')
+    _require(isinstance(task, str) and batch_runner.TASK_RE.fullmatch(task) is not None, 'TASK_ID_INVALID')
     _require(isinstance(base, str) and batch_runner.OID_RE.match(base), 'BASE_OID_INVALID')
     _require(kind in ('production', 'promotion', 'readonly'), 'KIND_INVALID')
     branch = d['branch'] if kind == 'production' else (d['candidate_branch'] if kind == 'promotion' else 'NONE')
     if kind != 'readonly':
         require_classifiable_branch(branch)
+    validate_task_id(task, kind)
     values = {'{TASK_ID}': task, '{BASE_OID}': base, '{BASE7}': base[:7], '{BRANCH}': str(branch)}
 
     authors, authored, ops, extra_blocks = {}, {}, [], []
@@ -459,6 +502,7 @@ def build(repo, definition_path):
             extra_blocks.append((name, text[:-1]))
         # Prospective CHECK 16 must pass after ONE child commit, before any delivery.
         # Never parse the EXEC-LOG table or implement lag arithmetic a second time.
+        check_task_id_unused_in_base(repo, base, task)
         try:
             check16_preflight.prospective_check16(repo, base, authored.get('docs/EXEC-LOG.md'))
         except check16_preflight.ProspectiveError as exc:
@@ -466,7 +510,7 @@ def build(repo, definition_path):
         allowed = sorted(set(authors) | set(batch_runner.GENERATED))
         _require(allowed == allowed_preview, 'ALLOWED_SCOPE_DRIFT')
         spec = {'schema_version': 1, 'task_id': task, 'kind': 'production', 'base_oid': base, 'branch': branch,
-                'commit_message': d.get('commit_message'), 'e24': d.get('e24')}
+                'commit_message': d.get('commit_message'), 'e24': d.get('e24'), 'reply_block_sha': 'required'}
         if d.get('runner_update'):
             spec['runner_update'] = True
         if d.get('bundle_output'):
@@ -514,7 +558,8 @@ def build(repo, definition_path):
     elif kind == 'promotion':
         values['{ALLOWED}'] = 'NONE'
         spec = {'schema_version': 1, 'task_id': task, 'kind': 'promotion', 'base_oid': base,
-                'candidate_oid': d.get('candidate_oid'), 'candidate_branch': d.get('candidate_branch')}
+                'candidate_oid': d.get('candidate_oid'), 'candidate_branch': d.get('candidate_branch'),
+                'reply_block_sha': 'required'}
         _require(isinstance(spec['candidate_oid'], str) and batch_runner.OID_RE.match(spec['candidate_oid']),
                  'CANDIDATE_OID_INVALID')
         machine = [block('BATCH_SPEC_JSON', json.dumps(spec, indent=1)), '\n']
@@ -646,7 +691,7 @@ def prompt_task(prompt_path):
     name = Path(prompt_path).name
     _require(name.endswith('-prompt.txt'), 'PROMPT_NAME_INVALID')
     task = name[:-len('-prompt.txt')]
-    _require(batch_runner.TASK_RE.match(task), 'PROMPT_NAME_INVALID')
+    _require(batch_runner.TASK_RE.fullmatch(task) is not None, 'PROMPT_NAME_INVALID')
     try:
         data = Path(prompt_path).read_bytes()
         spec = json.loads(batch_runner.extract_block(batch_runner.prompt_lines(data), 'BATCH_SPEC_JSON'))
@@ -745,6 +790,9 @@ def check(repo, prompt_path, runner=subprocess.run):
         spec = batch_runner.load_spec(lines, task)
         if spec['kind'] != 'readonly':
             require_classifiable_branch(spec['branch'] if spec['kind'] == 'production' else spec['candidate_branch'])
+        validate_task_id(task, spec['kind'])
+        if spec['kind'] == 'production':
+            check_task_id_unused_in_base(repo, spec['base_oid'], task)
         batch_runner.check_must_read(repo, spec, lines)
         if spec['kind'] == 'production':
             batch_runner.verify_preview_binding(repo, spec)

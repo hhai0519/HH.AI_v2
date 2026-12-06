@@ -24,7 +24,7 @@ import candidate_check as cc  # noqa: E402
 import prompt_builder as pb  # noqa: E402
 from test_prompt_builder import TASK, _definition, repo  # noqa: E402,F401  (repo 為 fixture)
 
-BRANCH = "batch/unit-build-261009"
+BRANCH = "batch/unit-build-r1-261009"
 
 
 def _run(root, *args, env=None, data=None):

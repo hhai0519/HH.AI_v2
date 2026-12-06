@@ -295,7 +295,7 @@ PROD_MUTATIONS = [
      'REPLY_BOUNDED_MISMATCH'),
     ('bounded timeout in a success', lambda t: t + 'BOUNDED_TIMEOUT FOCUSED limit=900s kill=SIGNALLED\n', NOT_EXPECTED),
     ('step pass not done', lambda t: t + 'STEP_PASS promote\n', 'REPLY_STEP_PASS_MISMATCH'),
-    ('carriage return', lambda t: t.replace('\n', '\r\n', 1), 'REPLY_CR'),
+    ('carriage return', lambda t: t.replace('\n', '\r', 1), 'REPLY_CR'),
 ]
 
 
@@ -679,10 +679,11 @@ def test_cli_binds_the_prompt_and_reports_fixed_lines_and_exit_codes(tmp_path, r
     spec = br.load_spec(br.prompt_lines(prompt.read_bytes()), PB_TASK)
     steps = br.derive_steps(spec)
     head = '1' * 40
-    lines = ['CI_RUN phase=candidate run_id=7 attempt=1 event=push branch=' + spec['branch'] + ' head_sha=' + head
-             + ' verify=success gateway-windows=success', 'COMMIT ' + head + ' | CI PASS | S1 NONE',
-             'TIMING start=2026-10-24T15:00:00+08:00 end=2026-10-24T15:01:00+08:00 elapsed_sec=60.0 elapsed_min=1',
-             'STATE done=' + ','.join(steps) + ' halted=None']
+    body = ['CI_RUN phase=candidate run_id=7 attempt=1 event=push branch=' + spec['branch'] + ' head_sha=' + head
+            + ' verify=success gateway-windows=success', 'COMMIT ' + head + ' | CI PASS | S1 NONE',
+            'TIMING start=2026-10-24T15:00:00+08:00 end=2026-10-24T15:01:00+08:00 elapsed_sec=60.0 elapsed_min=1',
+            'STATE done=' + ','.join(steps) + ' halted=None']
+    lines = body + ['REPLY_BLOCK_SHA256=' + br.canonical_reply_block_sha256(body)]
     assert 'bundle' not in steps
     reply = tmp_path / 'reply.txt'
     reply.write_bytes(('\n'.join(lines) + '\n').encode('utf-8'))
@@ -693,9 +694,10 @@ def test_cli_binds_the_prompt_and_reports_fixed_lines_and_exit_codes(tmp_path, r
     reply.write_bytes(('\n'.join(lines[1:]) + '\n').encode('utf-8'))
     assert rc.main(['--prompt', str(prompt), '--reply', str(reply)]) == 1
     assert capsys.readouterr().out.strip() == 'REPLY_CHECK FAIL REPLY_CI_RUN_CANDIDATE_MISSING'
-    s1 = ['S1 PRECOMMIT_NONZERO | step precommit', 'S1_FAILED_LIST kind=FAILED_LIST_UNAVAILABLE reason=NO_NAMES_FOUND',
-          'S1_EVIDENCE_STATUS=UNAVAILABLE', 'S1_FULL_CAPTURE_STATUS=UNAVAILABLE',
-          lines[2], 'STATE done=' + ','.join(steps[:steps.index('precommit')]) + ' halted=precommit:PRECOMMIT_NONZERO']
+    s1_body = ['S1 PRECOMMIT_NONZERO | step precommit', 'S1_FAILED_LIST kind=FAILED_LIST_UNAVAILABLE reason=NO_NAMES_FOUND',
+               'S1_EVIDENCE_STATUS=UNAVAILABLE', 'S1_FULL_CAPTURE_STATUS=UNAVAILABLE',
+               lines[2], 'STATE done=' + ','.join(steps[:steps.index('precommit')]) + ' halted=precommit:PRECOMMIT_NONZERO']
+    s1 = s1_body + ['REPLY_BLOCK_SHA256=' + br.canonical_reply_block_sha256(s1_body)]
     reply.write_bytes(('\n'.join(s1) + '\n').encode('utf-8'))
     assert rc.main(['--prompt', str(prompt), '--reply', str(reply)]) == 2
     assert capsys.readouterr().out.splitlines()[2:] == ['REPLY_CHECK EVIDENCE=NOT_VERIFIED REASON=S1_METADATA_ABSENT',

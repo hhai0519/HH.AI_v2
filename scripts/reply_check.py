@@ -127,6 +127,7 @@ FORMATS = [
     ('HANDOFF_CARD_JSON', 'HANDOFF_CARD_JSON=', r'^HANDOFF_CARD_JSON=(\{.*\})$', (), ()),
     ('TIMING', 'TIMING ', r'^TIMING start=(\S+) end=(\S+) elapsed_sec=([0-9]+(?:\.[0-9])?) elapsed_min=([0-9]+)$', (), ()),
     ('STATE', 'STATE ', r'^STATE done=([a-z0-9_,]*) halted=(\S+?)(?: bundle=([A-Z][A-Z0-9_]*))?$', (), ()),
+    ('BLOCK_SHA256', 'REPLY_BLOCK_SHA256=', r'^REPLY_BLOCK_SHA256=(\S+)$', (), (1,)),
     ('STEP_PASS', 'STEP_PASS ', r'^STEP_PASS ([a-z0-9_]+)$', (), ()),
     ('S1_PRIMARY', 'S1_PRIMARY ', r'^S1_PRIMARY (' + CODE + r') \| step ([a-z0-9_]+)$', (), ()),
     ('S1_DETAIL', 'S1_DETAIL ', r'^S1_DETAIL (.+)$', (), ()),
@@ -199,12 +200,15 @@ def _json(text, code):
     return value
 
 
-def parse_lines(text):
-    """{name: [match, ...]} for runner lines (CI_RUN split by phase); prose is ignored."""
+def _scan_lines(text):
+    """Scan runner lines (CI_RUN split by phase), allowing CRLF while rejecting bare CR."""
+    text = text.replace('\r\n', '\n')
     _require('\r' not in text, 'REPLY_CR')
     found = {n: [] for n, *_ in FORMATS}
     found.update({'CI_RUN_CANDIDATE': [], 'CI_RUN_POSTMAIN': []})
-    for raw in text.split('\n'):
+    raw_lines = text.split('\n')
+    events = []
+    for idx, raw in enumerate(raw_lines):
         line = raw.strip()
         for name, prefix, fmt, oids, shas in COMPILED:
             if line.startswith(prefix) or line == prefix.strip():
@@ -215,14 +219,34 @@ def parse_lines(text):
                 for i in shas:
                     _require(SHA256.match(m.group(i)) is not None, 'REPLY_SHA_INVALID')
                 found[name].append(m)
+                events.append((idx, name, raw))
                 if name == 'CI_RUN':
                     found['CI_RUN_' + m.group(1).upper()].append(m)
                 break
     del found['CI_RUN']
-    return found
+    return found, events, raw_lines
 
 
-def cardinality(found, ranges):
+def parse_lines(text):
+    """{name: [match, ...]} for runner lines (CI_RUN split by phase); prose is ignored."""
+    return _scan_lines(text)[0]
+
+
+def verify_block_sha256(events, raw_lines, found):
+    """Verify REPLY_BLOCK_SHA256 is final runner line right after STATE and matches canonical hash."""
+    if not found['BLOCK_SHA256']:
+        return
+    _require(len(events) >= 2 and events[-2][1] == 'STATE', 'REPLY_TRANSCRIPTION_DRIFT')
+    sha_idx, _, sha_raw = events[-1]
+    state_idx = events[-2][0]
+    _require(sha_idx == state_idx + 1 and sha_raw.rstrip(' \t') == found['BLOCK_SHA256'][0].group(0),
+             'REPLY_TRANSCRIPTION_DRIFT')
+    first_idx = events[0][0]
+    actual = batch_runner.canonical_reply_block_sha256(raw_lines[first_idx:sha_idx])
+    _require(actual == found['BLOCK_SHA256'][0].group(1), 'REPLY_TRANSCRIPTION_DRIFT')
+
+
+def cardinality(found, ranges, block_ctx=None):
     """Every runner line kind within its (min, max); kinds not listed must be absent."""
     for name, items in found.items():
         lo, hi = ranges.get(name, (0, 0))
@@ -230,6 +254,12 @@ def cardinality(found, ranges):
             raise CheckError('REPLY_' + name + '_MISSING')
         if len(items) > hi:
             raise CheckError(('REPLY_' + name + '_REPEATED') if hi else 'REPLY_LINE_NOT_EXPECTED')
+    if block_ctx is not None:
+        verify_block_sha256(*block_ctx, found)
+
+
+def _block_sha_range(spec):
+    return (1, 1) if spec.get('reply_block_sha') == 'required' else (0, 1)
 
 
 def one(found, name):
@@ -423,7 +453,7 @@ def check_bundle(found, task, spec, head, pending=False):
     return 'READY'
 
 
-def check_success(found, task, spec, steps):
+def check_success(found, task, spec, steps, block_ctx=None):
     """Verify completed steps, distinguishing a well-formed PENDING from proven PASS.
 
     A PENDING reply cannot contain a successful CI_RUN for its unproven phase.
@@ -449,7 +479,8 @@ def check_success(found, task, spec, steps):
         ranges.update({'MAIN': (1, 1), 'MAIN_PROMOTED': (0, 1),
                        'CI_RATE_LIMIT_WAIT': (0, MAX_CI_RATE_LIMIT_WAITS * 2), 'CI_RATE_LIMIT_SUMMARY': (0, 2),
                        'CI_RUN_POSTMAIN': (0 if pending else 1, 0 if pending else 1)})
-    cardinality(found, ranges)
+    ranges['BLOCK_SHA256'] = _block_sha_range(spec)
+    cardinality(found, ranges, block_ctx)
     if is_production:
         head = m.group(1)
         if not pending:
@@ -496,7 +527,7 @@ def check_s1_draft(found, task):
                  'REPLY_S1_DRAFT_FILE_MISMATCH')
 
 
-def check_s1(found, task, spec, steps, capture_path, prompt_sha):
+def check_s1(found, task, spec, steps, capture_path, prompt_sha, block_ctx=None):
     _require(len(found['S1']) == 1, 'REPLY_S1_MISSING' if not found['S1'] else 'REPLY_S1_REPEATED')
     step, code, already = s1_line(found)
     _require(len(found['STATE']) == 1, 'REPLY_STATE_MISSING' if not found['STATE'] else 'REPLY_STATE_REPEATED')
@@ -525,7 +556,7 @@ def check_s1(found, task, spec, steps, capture_path, prompt_sha):
                                  'S1_DETAIL': (0, 1 if code == 'ARTIFACT_PATH_GUARD_FAILED' else 0),
                                  'STEP_PASS': (0, len(steps)), 'BOUNDED_EXIT': (0, len(STAGES)),
                                  'BOUNDED_TIMEOUT': (0, 1), 'GATE_BUDGET_WARN': (0, 10), **GATE_LINE_RANGES},
-                                **ci_rl_ranges, **promo))
+                                **ci_rl_ranges, **promo, BLOCK_SHA256=(0, 1)), block_ctx)
         check_bounded_lines(found, steps, step)
         check_budget_warnings(found, steps, step)
         check_gate_lines(found, step, original.group(1))
@@ -546,6 +577,7 @@ def check_s1(found, task, spec, steps, capture_path, prompt_sha):
                        'CI_RATE_LIMIT_SUMMARY': (0, len(done_phases))} if done_phases else {})
     base_ranges = dict({'S1': (1, 1), 'S1_DETAIL': (0, 1), 'TIMING': (1, 1), 'STATE': (1, 1),
                         'STEP_PASS': (0, len(steps))}, **done_rl_ranges, **promo)
+    base_ranges['BLOCK_SHA256'] = (0, 1)
     if halted == step + ':' + code:                                       # halt persisted inside the step
         _require(step in steps and done == steps[:steps.index(step)], 'REPLY_STATE_MISMATCH')
         ci_phases = _ci_phases_for_steps(spec['kind'], done + [step])
@@ -563,7 +595,9 @@ def check_s1(found, task, spec, steps, capture_path, prompt_sha):
         if already:                                                      # the halted task printed nothing else
             ranges = dict(base_ranges)
             ci_phases = done_phases
-        cardinality(found, ranges)
+        else:
+            ranges['BLOCK_SHA256'] = _block_sha_range(spec)
+        cardinality(found, ranges, block_ctx)
         check_bounded_lines(found, steps, step)
         check_budget_warnings(found, steps, step)
         if ci_phases:
@@ -579,7 +613,7 @@ def check_s1(found, task, spec, steps, capture_path, prompt_sha):
                  (code == 'CONTROL_MISSING' and step != 'preflight' and not done) or \
                  code in BEFORE_STEP or code.startswith('SPEC_')
         _require(before and (step in steps or code == 'UNKNOWN_STEP'), 'REPLY_STATE_MISMATCH')
-        cardinality(found, base_ranges)
+        cardinality(found, base_ranges, block_ctx)
         if done_phases:
             check_ci_rate_limit(found, done_phases)
         persisted = False
@@ -707,12 +741,12 @@ def check_reply(prompt_path, reply_text, capture_path=None):
 def check_spec(task, spec, reply_text, capture_path=None, prompt_sha=None):
     _require(spec['kind'] in ('production', 'promotion'), 'KIND_NOT_SUPPORTED')
     steps = batch_runner.derive_steps(spec)
-    found = parse_lines(reply_text)
+    found, events, raw_lines = _scan_lines(reply_text)
     if found['S1']:
-        outcome, status, reason = check_s1(found, task, spec, steps, capture_path, prompt_sha)
+        outcome, status, reason = check_s1(found, task, spec, steps, capture_path, prompt_sha, (events, raw_lines))
     else:
         _require(capture_path is None, 'CAPTURE_NOT_EXPECTED')
-        outcome, pending = check_success(found, task, spec, steps)
+        outcome, pending = check_success(found, task, spec, steps, (events, raw_lines))
         status, reason = ('CI_PENDING', 'CI_PENDING') if pending else ('N/A', 'NO_S1')
     _require(status != 'INCOMPLETE', 'EVIDENCE_INCOMPLETE_' + reason)
     return task, spec['kind'], outcome, status, reason

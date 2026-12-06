@@ -2174,7 +2174,10 @@ def test_g3_timing_emits_single_bound_reply_and_self_check_after_end(tmp_path, m
     assert br.timing(str(tmp_path), TASK) == 0
     output = capsys.readouterr().out
     assert output.index('EXECUTOR_REPLY_BEGIN') < output.index('EXECUTOR_REPLY_END') < output.index('REPLY_SELF_CHECK=PASS')
-    assert observed[0] == '\n'.join(['STEP_PASS preflight', 'STEP_PASS verify', t, s]) + '\n'
+    body = ['STEP_PASS preflight', 'STEP_PASS verify', t, s]
+    expected_sha = br.canonical_reply_block_sha256(body)
+    assert observed[0] == '\n'.join(body + ['REPLY_BLOCK_SHA256=' + expected_sha]) + '\n'
+    assert f'EXECUTOR_REPLY_FILE=.git/{TASK}-executor-reply.txt sha256={br.sha256_bytes(observed[0].encode("utf-8"))}' in output
 
 
 def test_g3_selfcheck_cli_pending_is_not_pass(tmp_path, monkeypatch):

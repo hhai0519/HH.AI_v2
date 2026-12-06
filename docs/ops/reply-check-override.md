@@ -1,5 +1,7 @@
 # `reply_check.py` FAIL 之人工對照放行暫行規則（過渡至機械化前）
 
+> **[TD-132 機械化生效]**：自 `B117-G3-DELIVERY-HARDEN-R3-261206` 起，`scripts/batch_runner.py`（`timing()`）與 `scripts/reply_check.py`（`verify_block_sha256`）已於雙端實作 `REPLY_BLOCK_SHA256` 自動驗證（共用 `batch_runner.canonical_reply_block_sha256` 正規化 `CRLF->LF` 並去除行尾空白／Tab；新提示詞於 `BATCH_SPEC_JSON` 宣告 `"reply_block_sha": "required"` 時為 `(1, 1)` 強制要求、舊提示詞維持 `(0, 1)` 向後相容，任何內容增刪改或錯序一律回報 `REPLY_TRANSCRIPTION_DRIFT`），且 `EXECUTOR_REPLY_END` 後固定印出 `EXECUTOR_REPLY_FILE=.git/<TASK_ID>-executor-reply.txt sha256=<sha>` 供來源比對。下列五項條件轉為歷史過渡紀錄與異常情境人工查證參考。
+
 > 本文件補齊 `B117-BETA2-D4-CAP-S1DRAFT-R4-261124` 晉級後之流程缺口檢討：
 > 在 `reply_check.py` 轉抄漂移機械化（`TD-132`，D6（四）治理凍結期間只登錄）落地前，明確規範審查官面對
 > `reply_check.py` 回傳失敗時，何種情形嚴禁放行、以及極少數純形式轉抄筆誤得採人工對照驗證之全部必要條件。

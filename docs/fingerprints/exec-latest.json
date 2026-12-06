@@ -1,5 +1,5 @@
 {
-  "base_head": "85ee779",
+  "base_head": "f85e61c",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 461,
-      "sha256": "f4af00f86c3782e57d2bac0ee14c1d26dc1ac565e42816ce282c90a2b350108a"
+      "lines": 462,
+      "sha256": "47f8c831a0dd3837dfe4c1735b14782b9fc190c94aac70abd6c3728dd6fe076e"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 431,
-      "sha256": "b87d3742e8284a12344cae3d58173bcb6b903e481945d065ec5626b9b536d680"
+      "lines": 432,
+      "sha256": "abd7dfdbfa8a9e5be9ae94a862b3303b4ef20eef63458d471c7bab2f67c88ac0"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "4db89b363a5dcdab5cd8727e10dded1acf685f897cdfde6b389f7bb15e460ab3"
+      "sha256": "6cd7e5d333d564056cea971fd06ca03ae74c7f302d1677c568ea5aca214a859a"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -641,7 +641,7 @@
         "## 五、清冊"
       ],
       "lines": 234,
-      "sha256": "fc8a9bc72fe28b0c241062eaa22ac2f2896f2408f427efa51eebc945c74bbf90"
+      "sha256": "0edb72e56673c61be4324c2bd9a9d6c70ad44b32aea7804a6ff38f20a9810330"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6522,
-      "sha256": "9eee3ce57efdbc826cd1d30244cb87ee6f41d9d12618008d97903fc4e86e3959"
+      "lines": 6523,
+      "sha256": "19af4cc74e68af9f57deb16f1e2b9b3af95bf6b1b2a1b57ba3a6631177d2d621"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1221,8 +1221,8 @@
         "# The work tree must show no file change for this long before a native_preview batch may start (formerly the",
         "# hand-run PRESTART block C): an IDE or another tool that still writes into the tree makes the run unsafe."
       ],
-      "lines": 2351,
-      "sha256": "e2788ca5fba442c883ad2898daae80d5198fdc40f7eb6e557b05225c6b0695b8"
+      "lines": 2407,
+      "sha256": "c8d7d89a3d08ed594d724774d1cc2c65b67b156fd8706eef6cdc5c09c5a364a5"
     },
     "scripts/batch_sim.py": {
       "fences": 0,
@@ -1353,8 +1353,8 @@
         "# -- G3 R2 TD-103: Downloads precheck, safe-create staging, verify & formatting --------------------------",
         "# -- verify-reply and G3 R2 TD-036 two-layer reply composer/structure verifier ----------------------------"
       ],
-      "lines": 997,
-      "sha256": "76a887f5736b6933833afbe54c83e8a12a35d62343e6ae96dddaa14e1d8cf23a"
+      "lines": 1007,
+      "sha256": "9a01d4724eecc07f006e0e08b314014682369a12293afa9c74eee034bac9b6a5"
     },
     "scripts/diff_ast_mutate.py": {
       "fences": 0,
@@ -1554,8 +1554,8 @@
         "# description): the Executor stops, forwards the output verbatim and never repairs the situation itself. Whether a",
         "# new TASK_ID is issued or the USER handles the existing target is decided by the Macro Auditor and the USER."
       ],
-      "lines": 877,
-      "sha256": "10bb77c0c24e8dbef3cbe6480b50419b1dec3f827ecd30eeeac1240d14cb35c9"
+      "lines": 925,
+      "sha256": "328e57baab35ad39d65b42e9f46a2ff45b0b93623c80c13d13417288b10dad42"
     },
     "scripts/prompt_intake.py": {
       "fences": 0,
@@ -1584,8 +1584,8 @@
         "# name -> (prefix, exact format, positions of commit SHAs, positions of file SHA-256)",
         "# Alpha 1 lines a bounded gate step can leave in an S1 reply: the grouped gate 4 result and the timeout progress."
       ],
-      "lines": 746,
-      "sha256": "f902faf373ef503a01676e3a187add5ddfbf79ec23518a1d4eb0db8b5d9511a3"
+      "lines": 780,
+      "sha256": "bf92b59e68185112c0c70d0ada053b6708a298261ba79eebacfa44a220df5f05"
     },
     "scripts/runtime_readiness.py": {
       "fences": 0,
@@ -1831,8 +1831,8 @@
         "# G5-b2: a runner update stops the run once; the 210 s idle check of a native_preview batch is part of run",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 3241,
-      "sha256": "58a5c496be07c8b9b62d675fb54836a9db7692aefc6393be52f6939bebcb274e"
+      "lines": 3244,
+      "sha256": "89a8ebfbb60b74d9fafb1584c9a25d69fa2d177cde6e051b26ea06d5947c5b76"
     },
     "scripts/tests/test_batch_sim.py": {
       "fences": 0,
@@ -1853,7 +1853,7 @@
         "# --- G5-b2: a prompt that offers the single run command is rehearsed with that command ---------------"
       ],
       "lines": 1518,
-      "sha256": "f82d7c938d615a4b50b7705f7dd9bd2ebe8eca079dee04571f04403f397d9bac"
+      "sha256": "91134e44a10fb5e651a21d284fd12d093c53fe2fbcdc187b87de08f4a5586569"
     },
     "scripts/tests/test_bounded_process.py": {
       "fences": 0,
@@ -1925,7 +1925,7 @@
         "# ---------------------------------------------------------------------------"
       ],
       "lines": 386,
-      "sha256": "468011f3cbc00556d88cd5d58481b3347aa97e0ad3459aea21eb1ef7f046990a"
+      "sha256": "7cec0325348c31d60409f60323505772809b984ad96b8666c2d2f3b3b268f249"
     },
     "scripts/tests/test_cap_count.py": {
       "fences": 0,
@@ -2178,6 +2178,19 @@
       "lines": 119,
       "sha256": "113e2d181ef5675c8ac30ac6b31eb100f82eb138c0532c663b975f1b1dd55b82"
     },
+    "scripts/tests/test_g3_r3.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-",
+        "# ---- C1 / TD-132: shared canonicalizer, load_spec, timing, reply_check, E9/E10/E12, Matrix 2 -----------------",
+        "# ---- C2 / TD-171: shallow/unreadable base, exact base_oid, no PROMOTE- history claim, Matrix 1 ------------",
+        "# ---- C3 / TD-087: non-retroactive read/verify vs creation rejection, .fullmatch(), TD-156 boundaries ----",
+        "# ---- TD-089: _safe_branch_token, _head_drift_detail & all 4 *_HEAD_DRIFT sites -------------------------",
+        "# ---- S2: stage_pack post-write verify_staged_dir failure rolls back only newly created files ---------------"
+      ],
+      "lines": 898,
+      "sha256": "6146628eb9220eafe5dfe24a39b21ae93a02e6398947a916081bfb4a37fc939b"
+    },
     "scripts/tests/test_gate4_groups.py": {
       "fences": 0,
       "headings": [
@@ -2382,8 +2395,8 @@
         "# --- G7-b3b2：每批「一句話」由工具寫入，不靠手寫 ------------------------------------------------------------",
         "# --- Beta 2 (TD-099): mid-run status replies forbidden from using final fixed signature line ---"
       ],
-      "lines": 1595,
-      "sha256": "959d4b75c41b409897f82646337d0ce4aa47bc4d1a5e9eaf836160822e22d103"
+      "lines": 1597,
+      "sha256": "b79dc8a790e038d2eeb77032b9d95a3c48a77b3c6984177cab94da8354d91f95"
     },
     "scripts/tests/test_prompt_intake.py": {
       "fences": 0,
@@ -2444,8 +2457,8 @@
         "# [a-z0-9] in a step name, so the real step \"native_preview\" made a correct Executor reply fail its own check.",
         "# G5-b2: a whole pasted `run` output holds the runner's own RUN_* lines, which are prose to this checker."
       ],
-      "lines": 1081,
-      "sha256": "09c246017c53938105bd7afaa6d64c83c78d8ce1f1730e510165cecbe340275e"
+      "lines": 1083,
+      "sha256": "f665f60ef342b3572b0a240a99e1d21d055f626312b2f6a8495bff1cc083a868"
     },
     "scripts/tests/test_rule_loadability.py": {
       "fences": 0,
@@ -2810,7 +2823,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-06T03:29:20Z",
+  "generated_at": "2026-12-06T11:22:41Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

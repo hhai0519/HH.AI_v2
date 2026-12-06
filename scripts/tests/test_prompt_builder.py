@@ -25,7 +25,7 @@ if SCRIPTS_DIR not in sys.path:
 import batch_runner as br  # noqa: E402
 import prompt_builder as pb  # noqa: E402
 
-TASK = "UNIT-BUILD-261009"
+TASK = "UNIT-BUILD-R1-261009"
 
 
 def _w(path, text):
@@ -101,7 +101,7 @@ def _definition(tmp_path, base, **over):
                                    "results": [{"query_id": "q1", "matched_paths": ["scripts/tool.py", "docs/OTHER.md", "docs/archive/old.md"]}]}))
     defn = {
         "schema_version": 1, "task_id": TASK, "kind": "production", "base_oid": base,
-        "branch": "batch/unit-build-261009", "commit_message": "Unit: build", "one_liner": "單元測試用的一句話說明文字", "e24": True, "focused": None,
+        "branch": "batch/unit-build-r1-261009", "commit_message": "Unit: build", "one_liner": "單元測試用的一句話說明文字", "e24": True, "focused": None,
         "code_files": {"scripts/tool.py": "tool.py"},
         "new_files": {"scripts/new_tool.py": {"file": "new.py", "block": "NEW_TOOL_PY"}},
         "text_ops": [
@@ -152,12 +152,12 @@ def test_build_is_accepted_by_runner_and_reproduces_authored_files(tmp_path, rep
     text, authors, authored = pb.build(root, _definition(tmp_path, base))
     lines = br.prompt_lines(text.encode("utf-8"))
     spec = br.load_spec(lines, TASK)                       # the runner's own validator accepts it
-    assert spec["branch"] == "batch/unit-build-261009" and spec["e24"] is True
+    assert spec["branch"] == "batch/unit-build-r1-261009" and spec["e24"] is True
     built = br.build_authors(root, spec, lines)            # the runner's own reconstruction
     assert built == authored
     assert {p: sha(t) for p, t in built.items()} == authors
     assert authored["docs/BOARD.md"] == "# Board (v2)\n**NEXT_SLICE**：" + TASK + "\n| X-1 | row |\n| X-2 | row |\n| X-3 | " + base[:7] + " |\n"
-    assert TASK + " on " + base[:7] + " branch batch/unit-build-261009" in text
+    assert TASK + " on " + base[:7] + " branch batch/unit-build-r1-261009" in text
     allowed = ";".join(sorted(["docs/BOARD.md", "scripts/new_tool.py", "scripts/tool.py"] + list(br.GENERATED)))
     assert "scope " + allowed + "\n" in text and "record second opinion record\n" in text
     ev = json.loads(br.extract_block(lines, "E24_EVIDENCE_JSON"))
@@ -248,15 +248,15 @@ def test_promotion_build(tmp_path, repo):
     (Path(root) / "docs" / "BOARD.md").write_bytes(b"# Board\ncandidate\n")
     _git(root, "commit", "-q", "-am", "candidate")
     cand = _git(root, "rev-parse", "HEAD").stdout.decode().strip()
-    ptask = "PROMOTE-UNIT-BUILD-261009"
+    ptask = "PROMOTE-UNIT-BUILD-R1-261009"
     defn = {"schema_version": 1, "task_id": ptask, "kind": "promotion", "base_oid": base, "candidate_oid": cand,
-            "candidate_branch": "batch/unit-build-261009", "prose_head": "head.txt", "prose_tail": "tail.txt"}
+            "candidate_branch": "batch/unit-build-r1-261009", "prose_head": "head.txt", "prose_tail": "tail.txt"}
     _w(d / "def.json", json.dumps(defn))
     text, authors, authored = pb.build(root, str(d / "def.json"))
     lines = br.prompt_lines(text.encode())
     spec = br.load_spec(lines, ptask)
     assert spec["kind"] == "promotion" and authors == {} and "allowed NONE" in text
-    assert "promote " + ptask + " batch/unit-build-261009" in text
+    assert "promote " + ptask + " batch/unit-build-r1-261009" in text
     must = json.loads(br.extract_block(lines, "MUST_READ_JSON"))
     assert must["commit"] == cand and [f["path"] for f in must["files"]] == list(br.MUST_READ_KERNEL)
     br.check_must_read(root, spec, lines)
@@ -559,7 +559,7 @@ def test_adopt_start_is_emitted_for_the_runner_and_validated(tmp_path, repo):
     ({"mode": "adopt", "start_branch": "batch/x", "adopt_hashes": {}}, "START_INVALID"),
     ({"mode": "adopt", "start_branch": "batch/x", "adopt_hashes": {"docs/NOT_AUTHORED.md": "0" * 64}}, "START_INVALID"),
     ({"mode": "adopt", "start_branch": "batch/x", "adopt_hashes": {"docs/BOARD.md": "0" * 64}, "extra": 1}, "START_INVALID"),
-    ({"mode": "adopt", "start_branch": "batch/unit-build-261009", "adopt_hashes": {"docs/BOARD.md": "0" * 64}},
+    ({"mode": "adopt", "start_branch": "batch/unit-build-r1-261009", "adopt_hashes": {"docs/BOARD.md": "0" * 64}},
      "RUNNER_SPEC_REJECTED_SPEC_START_INVALID"),          # start branch equal to the new branch
     ({"mode": "adopt", "start_branch": "batch/x", "adopt_hashes": {"docs/BOARD.md": "zz"}},
      "RUNNER_SPEC_REJECTED_SPEC_START_INVALID"),          # not a SHA-256
@@ -814,17 +814,19 @@ def test_f1_build_refuses_unclassifiable_branch_before_outputs(tmp_path, repo, b
 
 def test_f1_build_accepts_valid_revision_and_no_revision(tmp_path, repo):
     root, base = repo
-    for branch in ("batch/unit-build-r1-261013", "batch/unit-build-261013"):
+    for branch in ("batch/unit-build-r1-261013", "batch/unit-build-r2-261013"):
         task = branch.removeprefix("batch/").upper()
         text, _, _ = pb.build(root, _definition(tmp_path, base, branch=branch, task_id=task))
         assert br.load_spec(br.prompt_lines(text.encode()), task)["branch"] == branch
+    no_rev = "batch/unit-build-261013"
+    assert _code(pb.build, root, _definition(tmp_path, base, branch=no_rev, task_id=no_rev.removeprefix("batch/").upper())) == "TASK_ID_FORMAT_INVALID"
 
 
 def test_f1_check_fails_before_owning_any_temporary_copy(tmp_path, repo):
     root, prompt = _built_prompt(tmp_path, repo)
     # A forged prompt whose task id and branch agree but carry no date: only the classifier can refuse it.
     forged = prompt.with_name("UNIT-BUILD-FORGED-prompt.txt")
-    data = prompt.read_bytes().replace(b"UNIT-BUILD-261009", b"UNIT-BUILD-FORGED").replace(b"unit-build-261009", b"unit-build-forged")
+    data = prompt.read_bytes().replace(b"UNIT-BUILD-R1-261009", b"UNIT-BUILD-FORGED").replace(b"unit-build-r1-261009", b"unit-build-forged")
     forged.write_bytes(data)
 
     def must_not_run(*a, **kw):
@@ -1075,8 +1077,8 @@ def _auto_production_definition(tmp_path, repo, **updates):
     d.mkdir()
     _w(d / 'final.py', 'def a():\n    return 3\n\n\ndef b():\n    return 2\n')
     body = {
-        'schema_version': 1, 'task_id': 'UNIT-PRODUCTION-261014', 'kind': 'production',
-        'base_oid': base, 'branch': 'batch/unit-production-261014',
+        'schema_version': 1, 'task_id': 'UNIT-PRODUCTION-R1-261014', 'kind': 'production',
+        'base_oid': base, 'branch': 'batch/unit-production-r1-261014',
         'commit_message': 'autoproduction unit candidate', 'one_liner': '自動產生測試用的一句話說明文字', 'e24': False, 'bundle_output': False,
         'code_files': {'scripts/tool.py': 'final.py'},
         'new_files': {}, 'text_ops': [], 'focused': None,
@@ -1101,7 +1103,7 @@ def test_b115_auto_production_deterministic_and_canonical(tmp_path, repo):
     p2 = mod.auto_production(root, f, tmp_path / 'b')
     assert p1.read_bytes() == p2.read_bytes()
     text = p1.read_text('utf-8')
-    assert '目標：機械產生' in text and 'batch/unit-production-261014' in text
+    assert '目標：機械產生' in text and 'batch/unit-production-r1-261014' in text
     assert '- scripts/tool.py' in text
     assert 'docs/governance/execution-record.json' in text
     assert text.count('scripts/batch_runner.py --task-id') == 2

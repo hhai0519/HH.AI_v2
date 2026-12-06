@@ -348,6 +348,21 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
+_BRANCH_TOKEN_RE = re.compile(r'^[A-Za-z0-9._/-]+$')
+
+
+def canonical_reply_block_sha256(lines_or_text):
+    """Canonical UTF-8 SHA-256 for TD-132 reply block: CRLF->LF, strip trailing spaces/tabs."""
+    if isinstance(lines_or_text, str):
+        lines = lines_or_text.replace('\r\n', '\n').split('\n')
+        if lines[-1] == '':
+            lines = lines[:-1]
+    else:
+        lines = [line.replace('\r\n', '\n') for line in lines_or_text]
+    normalized = [line.rstrip(' \t') for line in lines]
+    return sha256_bytes(('\n'.join(normalized) + '\n').encode('utf-8'))
+
+
 def git_blob_sha1(data):
     return hashlib.sha1(b'blob ' + str(len(data)).encode() + bytes([0]) + data).hexdigest()
 
@@ -459,7 +474,7 @@ def load_spec(lines, task_id):
     """Parse and validate BATCH_SPEC_JSON together with its paired blocks."""
     spec = block_json(lines, 'BATCH_SPEC_JSON')
     _require(isinstance(spec, dict) and spec.get('schema_version') == SCHEMA_VERSION, 'SPEC_SCHEMA_INVALID')
-    _require(spec.get('task_id') == task_id and TASK_RE.match(task_id), 'SPEC_TASK_MISMATCH')
+    _require(spec.get('task_id') == task_id and TASK_RE.fullmatch(task_id) is not None, 'SPEC_TASK_MISMATCH')
     _require(isinstance(spec.get('base_oid'), str) and OID_RE.match(spec['base_oid']), 'SPEC_BASE_INVALID')
     kind = spec.get('kind')
     if kind == 'readonly':
@@ -481,6 +496,8 @@ def load_spec(lines, task_id):
                          '<<<BEGIN READONLY_COMMAND>>>' in x for x in lines),
                  'READONLY_ARBITRARY_SCRIPT_FORBIDDEN')
         return spec
+    rbs = spec.get('reply_block_sha')
+    _require(rbs is None or rbs == 'required', 'SPEC_REPLY_BLOCK_SHA_INVALID')
     if kind == 'promotion':
         _require(isinstance(spec.get('candidate_oid'), str) and OID_RE.match(spec['candidate_oid']), 'SPEC_CANDIDATE_INVALID')
         _require(spec['candidate_oid'] != spec['base_oid'], 'SPEC_CANDIDATE_INVALID')
@@ -821,16 +838,51 @@ def status_lines(root):
     return [x for x in git(root, '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all').split(chr(10)) if x.strip()]
 
 
+def _safe_branch_token(value):
+    if value == '':
+        return 'DETACHED'
+    if isinstance(value, str) and _BRANCH_TOKEN_RE.fullmatch(value) is not None:
+        return value
+    return 'UNKNOWN'
+
+
+def _head_drift_detail(root, expected_oid, expected_branch=None, actual_oid=None, actual_branch=None):
+    exp = expected_oid if isinstance(expected_oid, str) and OID_RE.fullmatch(expected_oid) is not None else 'UNAVAILABLE'
+    if actual_oid is None:
+        try:
+            actual_oid = git(root, 'rev-parse', 'HEAD')
+        except (Halt, OSError):
+            actual_oid = ''
+    act = actual_oid if isinstance(actual_oid, str) and OID_RE.fullmatch(actual_oid) is not None else 'UNAVAILABLE'
+    detail = f'expected={exp} actual={act}'
+    if expected_branch is not None:
+        if actual_branch is None:
+            try:
+                actual_branch = git(root, 'branch', '--show-current')
+            except (Halt, OSError):
+                actual_branch = None
+        detail += f' expected_branch={_safe_branch_token(expected_branch)} actual_branch={_safe_branch_token(actual_branch)}'
+    return detail
+
+
 def expect_head_clean(root, head, label):
-    if git(root, 'rev-parse', 'HEAD') != head:
-        raise Halt(label + '_HEAD_DRIFT')
+    actual = git(root, 'rev-parse', 'HEAD')
+    if actual != head:
+        raise Halt(label + '_HEAD_DRIFT', _head_drift_detail(root, head, actual_oid=actual))
     if status_lines(root):
         raise Halt(label + '_DIRTY')
 
 
+def _expect_head_branch(root, spec, label):
+    actual_oid = git(root, 'rev-parse', 'HEAD')
+    actual_branch = git(root, 'branch', '--show-current')
+    if actual_oid != spec['base_oid'] or actual_branch != spec['branch']:
+        raise Halt(label + '_HEAD_DRIFT', _head_drift_detail(
+            root, spec['base_oid'], spec['branch'], actual_oid=actual_oid, actual_branch=actual_branch))
+
+
 def expect_scope(root, spec, label, exact):
-    if git(root, 'rev-parse', 'HEAD') != spec['base_oid'] or git(root, 'branch', '--show-current') != spec['branch']:
-        raise Halt(label + '_HEAD_DRIFT')
+    _expect_head_branch(root, spec, label)
     actual = changed_paths(root, spec['base_oid'])
     allowed = allowed_paths(spec)
     if exact and actual != allowed:
@@ -1131,8 +1183,10 @@ class Batch:
             verify_hashes(root, spec['start']['adopt_hashes'], 'APPLY_START_HASH_MISMATCH')
         else:
             expect_head_clean(root, spec['base_oid'], 'APPLY')
-            if git(root, 'branch', '--show-current') != spec['branch']:
-                raise Halt('APPLY_HEAD_DRIFT')
+            actual_branch = git(root, 'branch', '--show-current')
+            if actual_branch != spec['branch']:
+                raise Halt('APPLY_HEAD_DRIFT', _head_drift_detail(
+                    root, spec['base_oid'], spec['branch'], actual_oid=spec['base_oid'], actual_branch=actual_branch))
         texts = build_authors(root, spec, self.lines)
         self.write_new_artifact('plan.json', extract_block(self.lines, 'PLAN_JSON') + chr(10))
         # Every target is checked before the first write, so a bad path leaves the work tree untouched.
@@ -1191,8 +1245,7 @@ class Batch:
 
     def step_commit(self):
         root, spec = self.root, self.spec
-        if git(root, 'rev-parse', 'HEAD') != spec['base_oid'] or git(root, 'branch', '--show-current') != spec['branch']:
-            raise Halt('COMMIT_HEAD_DRIFT')
+        _expect_head_branch(root, spec, 'COMMIT')
         # Nothing is committed unless the index still holds exactly the declared paths and author content.
         if staged_paths(root) != allowed_paths(spec):
             raise Halt('COMMIT_INDEX_DRIFT')
@@ -1822,7 +1875,9 @@ def timing(root, task_id):
             _require_control_unchanged(root, task_id, control)
             raise
         _require_control_unchanged(root, task_id, control)
-        reply_text = '\n'.join(output + [tim, state]) + '\n'
+        body_lines = output + [tim, state]
+        block_sha = canonical_reply_block_sha256(body_lines)
+        reply_text = '\n'.join(body_lines + ['REPLY_BLOCK_SHA256=' + block_sha]) + '\n'
         status = _self_check_reply(batch, reply_text)
     except Exception as exc:  # noqa: BLE001 - any reply failure degrades to the manual fallback
         code = str(exc) if isinstance(exc, Halt) else 'REPLY_UNAVAILABLE'
@@ -1838,6 +1893,7 @@ def timing(root, task_id):
     print(reply_text, end='')
     print('EXECUTOR_REPLY_END')
     print('REPLY_SELF_CHECK=PASS CLASS=' + status)
+    print('EXECUTOR_REPLY_FILE=.git/' + task_id + '-executor-reply.txt sha256=' + sha256_bytes(reply_text.encode('utf-8')))
     return 0
 
 
@@ -2242,7 +2298,7 @@ def main(argv=None):
         return 2
     task_id, step = args.task_id, args.step
     root = str(Path(__file__).resolve().parent.parent)
-    if not TASK_RE.match(task_id):
+    if TASK_RE.fullmatch(task_id) is None:
         print('S1 TASK_ID_INVALID')
         return 2
     try:

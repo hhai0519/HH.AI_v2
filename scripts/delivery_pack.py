@@ -332,7 +332,7 @@ def zip_bytes(prompt_name, data, stamp):
     return buf.getvalue()
 
 
-def assemble(prompt_path, role_code, download_dir, workspace, stamp):
+def _assemble_files(prompt_path, role_code, download_dir, workspace, stamp, *, check_task_format=True):
     """Every output file as bytes, from the prompt and the five parameters only."""
     _require(ROLE_RE.fullmatch(role_code or '') is not None, 'ROLE_CODE_INVALID')
     _require(isinstance(stamp, str) and STAMP_RE.fullmatch(stamp) is not None, 'STAMP_INVALID')
@@ -341,6 +341,8 @@ def assemble(prompt_path, role_code, download_dir, workspace, stamp):
     except ValueError:
         raise PackError('STAMP_INVALID')
     task, data = prompt_builder.prompt_task(prompt_path)
+    if check_task_format:
+        _require(prompt_builder.valid_delivery_task_id(task), 'TASK_ID_FORMAT_INVALID')
     startup = prompt_builder.startup_lines(prompt_path, download_dir, workspace)
     dl = prompt_builder.windows_dir(download_dir, 'DOWNLOAD_DIR_INVALID')
     ws = prompt_builder.windows_dir(workspace, 'WORKSPACE_INVALID')
@@ -372,6 +374,11 @@ def assemble(prompt_path, role_code, download_dir, workspace, stamp):
         files[PRESTART_NAME] = ('\n'.join(prestart_lines(dl, prompt_name, zip_name, prompt_sha, base_oid, ws))
                                 + '\n').encode('utf-8')
     return files
+
+
+def assemble(prompt_path, role_code, download_dir, workspace, stamp):
+    """Every output file as bytes, from the prompt and the five parameters only."""
+    return _assemble_files(prompt_path, role_code, download_dir, workspace, stamp, check_task_format=True)
 
 
 # -- G3 D exclusive-create per-TASK_ID ledger (S1 + M3) and safe path guards ----------------------------
@@ -601,18 +608,21 @@ def stage_pack(pack_dir, download_dir, *, ledger_dir=None, now=None):
     data_map = {n: d for n, _, _, d in raw}
     plan = precopy_plan(download_dir, [(n, s, sz) for n, s, sz, _ in raw], pack_dir=pack_dir)
     dl, created = Path(download_dir), []
-    for name, action, _, _ in plan:
-        if action != 'COPY':
-            continue
-        dest = dl / name
-        try:
-            with open(dest, 'xb') as f:
-                created.append(dest)
-                f.write(data_map[name])
-        except OSError as exc:
-            _rollback_created(created)
-            raise PackError('STAGE_CONFLICT' if isinstance(exc, FileExistsError) else 'STAGE_WRITE_FAILED')
-    verified = verify_staged_dir(download_dir, [(n, s, sz) for n, _, s, sz in plan])
+    try:
+        for name, action, _, _ in plan:
+            if action != 'COPY':
+                continue
+            dest = dl / name
+            try:
+                with open(dest, 'xb') as f:
+                    created.append(dest)
+                    f.write(data_map[name])
+            except OSError as exc:
+                raise PackError('STAGE_CONFLICT' if isinstance(exc, FileExistsError) else 'STAGE_WRITE_FAILED') from None
+        verified = verify_staged_dir(download_dir, [(n, s, sz) for n, _, s, sz in plan])
+    except Exception:
+        _rollback_created(created)
+        raise
     return {
         'task_id': header['PACK_TASK'],
         'download_dir': str(dl),
@@ -722,8 +732,8 @@ def rebuild_pack(pack_dir):
     task = header['PACK_TASK']
     _require(prompt_builder.batch_runner.TASK_RE.fullmatch(task) is not None, 'DELIVERY_SHAPE')
     prompt_path = pack / (task + '-prompt.txt')
-    expected = assemble(str(prompt_path), header['PACK_ROLE'], header['PACK_DOWNLOAD_DIR'],
-                        header['PACK_WORKSPACE'], header['PACK_STAMP'])
+    expected = _assemble_files(str(prompt_path), header['PACK_ROLE'], header['PACK_DOWNLOAD_DIR'],
+                               header['PACK_WORKSPACE'], header['PACK_STAMP'], check_task_format=False)
     _require(names == sorted(expected), 'PACK_FILE_SET_MISMATCH')
     for name, data in expected.items():
         try:

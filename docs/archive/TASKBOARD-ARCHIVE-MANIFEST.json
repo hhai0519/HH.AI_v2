@@ -1499,6 +1499,22 @@
      "unit_bytes": 2091
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0039.md",
+   "batch": "B117-G3-DELIVERY-HARDEN-R3-261206",
+   "checkpoint_oid": "f85e61ca367c46ecbbc231f6a3216623515d009c",
+   "file_sha256": "9b9212c4a82ad5b6477ce958ca2d74afc50f29a095cca018bc53c24ebb83626c",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-AUD261204-TAKEOVER-STATE-R1-261204",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "290a0c8fb73eab6c0cfd5859f84b279293726cb66c88a9e02ec884a71fb85346",
+     "unit_bytes": 2388
+    }
+   ]
   }
  ]
 }
