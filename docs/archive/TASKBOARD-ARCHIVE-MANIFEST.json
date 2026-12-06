@@ -1483,6 +1483,22 @@
      "unit_bytes": 2482
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0038.md",
+   "batch": "B117-G3-DELIVERY-STAGE-R2-261206",
+   "checkpoint_oid": "85ee779ae9d197680ba22cc4b3c881c958cd6b51",
+   "file_sha256": "730ae8639bbd8e1dbdb58b7474b3498e2dbaa3e268a9dadc385ba929f21e14d4",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD157-R2A-STAGE-TEMP-R1-261203",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "92bc16de3f59d6cae243b3fbe2534d18923c476b2e80a511ba40951c6d691970",
+     "unit_bytes": 2091
+    }
+   ]
   }
  ]
 }

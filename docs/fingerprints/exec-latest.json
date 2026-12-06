@@ -1,5 +1,5 @@
 {
-  "base_head": "4ff6a78",
+  "base_head": "85ee779",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 460,
-      "sha256": "9cc3e810577da52ef3f3a337c2129da7fc29a0ebdb1c0b9c88b31a75f99e9473"
+      "lines": 461,
+      "sha256": "f4af00f86c3782e57d2bac0ee14c1d26dc1ac565e42816ce282c90a2b350108a"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 430,
-      "sha256": "495a8c6d856c2fef670fc417b823b5be62dd6e1085ffbad537e51b8eb07083b8"
+      "lines": 431,
+      "sha256": "b87d3742e8284a12344cae3d58173bcb6b903e481945d065ec5626b9b536d680"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "50d080a53224b980494c682888734024a94c825574146b6975bdf5475481470b"
+      "sha256": "4db89b363a5dcdab5cd8727e10dded1acf685f897cdfde6b389f7bb15e460ab3"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 232,
-      "sha256": "45152031d599381b7ccb6aa40d84838f9d6fa5a205fdb8de7f1b4a1064dd9b42"
+      "lines": 234,
+      "sha256": "fc8a9bc72fe28b0c241062eaa22ac2f2896f2408f427efa51eebc945c74bbf90"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6521,
-      "sha256": "c55c5ab55026b91f3cb2a71cad9acd16b1a31698491b10ae27fefd0726a307fc"
+      "lines": 6522,
+      "sha256": "9eee3ce57efdbc826cd1d30244cb87ee6f41d9d12618008d97903fc4e86e3959"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1349,11 +1349,12 @@
         "# -- pre-execution sequence of a native_preview production ------------------------------------------------",
         "# Standing USER constraint: Antigravity IDE is opened only through this executable.",
         "# -- assembly (shared by build and verify-reply) ---------------------------------------------------------",
-        "# -- G3 D exclusive-create per-TASK_ID ledger (S1 + M3) --------------------------------------------------",
-        "# -- verify-reply ---------------------------------------------------------------------------------------"
+        "# -- G3 D exclusive-create per-TASK_ID ledger (S1 + M3) and safe path guards ----------------------------",
+        "# -- G3 R2 TD-103: Downloads precheck, safe-create staging, verify & formatting --------------------------",
+        "# -- verify-reply and G3 R2 TD-036 two-layer reply composer/structure verifier ----------------------------"
       ],
-      "lines": 595,
-      "sha256": "07740fc24b5c304b37c650f3c0e4cb08502e1bfd318c9d97ec8bdd8a3e491b19"
+      "lines": 997,
+      "sha256": "76a887f5736b6933833afbe54c83e8a12a35d62343e6ae96dddaa14e1d8cf23a"
     },
     "scripts/diff_ast_mutate.py": {
       "fences": 0,
@@ -2066,8 +2067,8 @@
         "# ---- block 1 in a real PowerShell (Windows PowerShell 5.1 on Windows) ----------------------------------------",
         "# ---- pre-execution sequence of a native_preview production (PRESTART.txt, TD-131 M2A + TD-026) --------------"
       ],
-      "lines": 661,
-      "sha256": "02ef240bc76a5a6aa5227ee9cdf83c4b94806809c43a7bfe6ce6c48adaa41606"
+      "lines": 688,
+      "sha256": "3d46b140e6512a01105643715f354249fd83a34439368fe48a67c6a844058943"
     },
     "scripts/tests/test_delivery_pack_r1.py": {
       "fences": 0,
@@ -2081,6 +2082,19 @@
       ],
       "lines": 836,
       "sha256": "d3a06a766924a380f93e88d4ab577cab3c292f970b1f160016a27ba248846f06"
+    },
+    "scripts/tests/test_delivery_pack_r2.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-",
+        "# -- 9 dedicated ablation-target & C4 rollback tests (E1-E8, E13) ----------------------------------------",
+        "# -- C5 Golden fixture pinned to files_ready.py v6 (4e25e60a95ba010e) -----------------------------------",
+        "# -- F2/TD-173 C1 pure-Python contract & guards (0 skip on Docker Linux & Windows) ----------------------",
+        "# -- TD-133 72-case Matrix 1 (TD-103) + 96-case Matrix 2 (TD-036) ----------------------------------------",
+        "# -- CLI + 8-class TD-156 negative boundary checks -------------------------------------------------------"
+      ],
+      "lines": 868,
+      "sha256": "1e66bce709aec022a41abcb598fd103be2b601c241d436dc2bb42db17b2920d6"
     },
     "scripts/tests/test_diff_ast_mutate.py": {
       "fences": 0,
@@ -2796,7 +2810,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-05T21:14:12Z",
+  "generated_at": "2026-12-06T03:29:20Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

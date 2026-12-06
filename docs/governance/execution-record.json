@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-G3-DELIVERY-CORE-R1-261205",
-  "base_oid": "4ff6a782e3a56046ee6a22f03ee431565433229b",
+  "task_id": "B117-G3-DELIVERY-STAGE-R2-261206",
+  "base_oid": "85ee779ae9d197680ba22cc4b3c881c958cd6b51",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
@@ -10,14 +10,14 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0037.md",
+      "docs/archive/TASKBOARD-RECORDS-0038.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
       "docs/ops/g5-native-preview.md",
       "docs/refactor-backlog.md",
       "scripts/delivery_pack.py",
       "scripts/tests/test_delivery_pack.py",
-      "scripts/tests/test_delivery_pack_r1.py"
+      "scripts/tests/test_delivery_pack_r2.py"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
@@ -25,14 +25,14 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0037.md",
+      "docs/archive/TASKBOARD-RECORDS-0038.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
       "docs/ops/g5-native-preview.md",
       "docs/refactor-backlog.md",
       "scripts/delivery_pack.py",
       "scripts/tests/test_delivery_pack.py",
-      "scripts/tests/test_delivery_pack_r1.py"
+      "scripts/tests/test_delivery_pack_r2.py"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -45,14 +45,14 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0037.md",
+      "docs/archive/TASKBOARD-RECORDS-0038.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
       "docs/ops/g5-native-preview.md",
       "docs/refactor-backlog.md",
       "scripts/delivery_pack.py",
       "scripts/tests/test_delivery_pack.py",
-      "scripts/tests/test_delivery_pack_r1.py"
+      "scripts/tests/test_delivery_pack_r2.py"
     ]
   },
   "evidence": [

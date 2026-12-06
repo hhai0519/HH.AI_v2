@@ -1,30 +1,20 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
+r"""
 scripts/delivery_pack.py
-Macro-side delivery package generator and delivery-reply check (B-119 G1 Q1, G3 R1).
+Macro-side delivery package generator, safe Downloads stager, and delivery-reply verifier (G1 Q1, G3 R1-R2).
 
 The Macro Auditor builds and checks a prompt with scripts/prompt_builder.py; this tool turns the finished prompt
-into what the USER receives, so no delivery block is hand-written or hand-copied:
+into what the USER receives, stages the two deliverables safely to Downloads, renders two-layer replies, and verifies
+delivered replies:
 
   python scripts/delivery_pack.py build --prompt <dir>/<TASK_ID>-prompt.txt --role-code <CODE>
-                                        --download-dir <C:\\...> --workspace <C:\\...> --out-dir <new dir>
+                                        --download-dir <C:\...> --workspace <C:\...> --out-dir <new dir>
                                         (--ledger <dir> | --no-ledger)
-  python scripts/delivery_pack.py verify-reply --pack-dir <out dir> --reply <reply text file> [--ledger <dir>]
-
-build enforces delivery uniqueness via per-TASK_ID exclusive-create ledger entries (<ledger>/<TASK_ID>.sha256,
-64 uppercase hex + LF) recorded BEFORE writing --out-dir files (or explicit --no-ledger opt-out), and writes
-create-only into an empty or new --out-dir:
-  <TASK_ID>-prompt.txt                         the prompt bytes, unchanged (TXT backup)
-  HHAI_<CODE>_<TASK_ID>_<YYMMDD-HHMM>.zip      the prompt plus SHA256SUMS.txt (primary file); the time is the
-                                               Taiwan time (UTC+08:00) read from the clock at build time
-  DELIVERY.txt                                 header (task, role, stamp, directories, file names and hashes),
-                                               then block 1, block 2, block 3 and the hash command between markers
-  EXECUTOR-START.txt                           exact Block 3 startup text (lines 1-3), byte-identical to DELIVERY.txt
-  PRESTART.txt                                 only when the prompt is a production with native_preview true: single
-                                               read-only PRESTART_READY PowerShell 5.1 block + IDE/TD-026/new-chat guide
-                                               (checks prompt extract/SHA, Antigravity closed, clean W2, HEAD == Base;
-                                               never executes git switch)
+  python scripts/delivery_pack.py stage --pack-dir <out dir> --download-dir <dir> [--ledger <dir>] [--json-out <file>]
+  python scripts/delivery_pack.py render-reply --pack-dir <out dir> --meta-json <json> --out <md>
+                                               (--stage-download-dir <dir> | --not-run-reason <reason>) [--ledger <dir>]
+  python scripts/delivery_pack.py verify-reply --pack-dir <out dir> --reply <reply file> [--ledger <dir>] [--strict-structure]
 
 Fails closed with "DELIVERY_PACK FAIL <CODE>" and exit 1; never prints prompt or reply content.
 """
@@ -33,6 +23,7 @@ import argparse
 import datetime
 import hashlib
 import io
+import json
 import os
 import re
 import stat
@@ -63,6 +54,56 @@ BASE_RE = re.compile(r'^[0-9a-f]{40}$')
 _WINDOWS_REPARSE_ATTR = 0x400
 _BLOCK3_CMD_RE = re.compile(r'.*scripts/prompt_intake\.py --task-id (\S+) --source (\S+) --sha256 (\S+)$')
 
+MIN_FREE_MEM_MB = 1024
+AUDITOR_WORK_DIR = r'C:\Users\HH.AI_260806\Desktop\HH.AI_審查官專用'
+AUTO_CHECK_RE = re.compile(
+    r'^2\. 自動核對：(?:(?P<st>FILES_READY|FILES_INCOMPLETE) (?P<got>\d+)/(?P<tot>\d+)｜SET=(?P<sid>[0-9A-F]{8})｜'
+    r'(?P<ts>\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})（台灣）.*|未執行（(?P<reason>[^）]+)）.*)$'
+)
+WANT_RE = re.compile(r"'([0-9A-F]{64})'=(\d+)")
+REPLY_HEADER_RE = re.compile(
+    r'\A產出時間：\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}（台灣，UTC\+8）\n'
+    r'本輪基準：[^\n]*\S[^\n]*\n'
+    r'\[建議推理級別：[低中高]\](?:\n|\Z)'
+)
+_LAYER_RE = re.compile(r'^# (第一|第二)層：', re.M)
+_META_FIELD_RES = (
+    re.compile(r'^\*\*執行狀態\*\*：\s*\S.*$', re.M),
+    re.compile(r'^\*\*對象\*\*：\s*\S.*$', re.M),
+    re.compile(r'^\*\*第二意見\*\*：\s*\S.*$', re.M),
+    re.compile(r'^\*\*預估時間\*\*：.*$', re.M),
+    re.compile(r'^本輪人工步驟：\s*\S.*$', re.M),
+)
+_BAD_FENCE_RE = re.compile(r'^\s*(PS [A-Za-z]:\\[^>]*>|\$ |>>> |\|.*\||產出時間：)')
+_FR_BLOCK_RE = re.compile(r'^& \{ \$dl=')
+_AUTO_COUNT_RE = re.compile(r'^\s*(?:\d+\.\s*)?自動核對：', re.M)
+_NEXT_SEC_RE = re.compile(r'^## 使用者下一步\s*$', re.M)
+_ITEM1_RE = re.compile(r'^(?P<line>1\. [^\n]+)', re.M)
+_ITEM2_RE = re.compile(r'^(?P<line>2\. [^\n]+)', re.M)
+_BAD_LINE_RE = re.compile(r'^\s|\s$|<!--|[\x00-\x1f]')
+_BAD_PATH_RE = re.compile(r'^\\\\|(?:^|[\\/])\.\.(?:[\\/]|$)')
+_ITEM1_OK = '1. 檔案已放在你的 Downloads'
+_ITEM1_FAIL = '1. 檔案未能放進你的 Downloads'
+_LEVEL_RE = re.compile(r'^(?:低|中|高)$')
+_HDR_META_RE = re.compile(r'^本輪基準：.*Base=(?P<b>[0-9a-f]{8,40})')
+_SEC_KEYS = frozenset({'heading', 'bullets'})
+_ROLE_PAIR_CHECK = (('est_executor', '審查官'), ('est_auditor', 'Executor'))
+_REPLY_STR_KEYS = ('header_line', 'exec_status', 'target_role', 'second_opinion',
+                   'manual_step', 'est_executor', 'est_auditor')
+_REPLY_META_KEYS = frozenset({
+    'schema_version', 'base_oid', 'header_line', 'reasoning_level',
+    'layer1_bullets', 'layer2_sections', 'exec_status', 'target_role',
+    'second_opinion', 'manual_step', 'est_executor', 'est_auditor',
+})
+_CLI_SPEC = (
+    ('build', (('--prompt', 'req'), ('--role-code', 'req'), ('--download-dir', 'req'),
+               ('--workspace', 'req'), ('--out-dir', 'req'), ('--ledger', 'opt'), ('--no-ledger', 'flag'))),
+    ('stage', (('--pack-dir', 'req'), ('--download-dir', 'req'), ('--ledger', 'opt'), ('--json-out', 'opt'))),
+    ('render-reply', (('--pack-dir', 'req'), ('--meta-json', 'req'), ('--out', 'req'),
+                      ('--stage-download-dir', 'opt'), ('--not-run-reason', 'opt'), ('--ledger', 'opt'))),
+    ('verify-reply', (('--pack-dir', 'req'), ('--reply', 'req'), ('--ledger', 'opt'), ('--strict-structure', 'flag'))),
+)
+
 
 class PackError(Exception):
     """Fixed failure code; never carries file content."""
@@ -73,10 +114,28 @@ def _require(cond, code):
         raise PackError(code)
 
 
+def _taiwan_dt(now=None):
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    _require(getattr(now, 'tzinfo', None) is not None, 'CLOCK_NOT_AWARE')
+    return now.astimezone(TAIWAN)
+
+
 def taiwan_stamp(now=None):
     now = now or datetime.datetime.now(datetime.timezone.utc)
     _require(now.tzinfo is not None, 'CLOCK_NOT_AWARE')
     return now.astimezone(TAIWAN).strftime('%y%m%d-%H%M')
+
+
+def _clean_line(val, code):
+    _require(isinstance(val, str), code)
+    _require(bool(val) and _BAD_LINE_RE.search(val) is None, code)
+    return val
+
+
+def _match_str(rx, val, code):
+    _clean_line(val, code)
+    _require(rx.fullmatch(val) is not None, code)
+    return val
 
 
 # -- block 1 and its token allowlist --------------------------------------------------------------------
@@ -163,17 +222,20 @@ STATUS_CHECK = ("$s=@(git -C $ws --no-optional-locks status --porcelain --untrac
                 "if ($s.Count -ne 0) { $s | Select-Object -First 20; throw 'W2_NOT_CLEAN' }; ")
 
 
-def prestart_ready_block(download_dir, prompt_name, zip_name, sha_upper, base_oid, workspace):
-    """Single read-only PowerShell 5.1 prestart check merging prompt extract/SHA, IDE closed, clean W2 and HEAD == Base.
-
-    Strictly read-only on git workspace: never executes git switch (M2 Option A).
+def prestart_ready_block(download_dir, prompt_name, zip_name, sha_upper, base_oid, workspace,
+                         *, min_free_mem_mb=MIN_FREE_MEM_MB, auditor_dir=AUDITOR_WORK_DIR):
+    """Single read-only PowerShell 5.1 prestart check merging prompt extract/SHA, IDE closed,
+    read-only memory/auditor-python guard (F2/TD-173 C1), clean W2 and HEAD == Base (never git switch).
     """
     _require(SAFE_NAME_RE.fullmatch(prompt_name) and SAFE_NAME_RE.fullmatch(zip_name), 'NAME_UNSAFE')
     _require(SHA_UPPER_RE.fullmatch(sha_upper) is not None, 'SHA_INVALID')
     _require(isinstance(base_oid, str) and BASE_RE.fullmatch(base_oid) is not None, 'BASE_INVALID')
+    _require(type(min_free_mem_mb) is int and min_free_mem_mb > 0, 'MIN_FREE_MEM_INVALID')
     dl = prompt_builder.windows_dir(download_dir, 'DOWNLOAD_DIR_INVALID')
     ws = prompt_builder.windows_dir(workspace, 'WORKSPACE_INVALID')
+    aud = prompt_builder.windows_dir(auditor_dir, 'AUDITOR_DIR_INVALID')
     lit = prompt_builder.ps_literal
+    mem_str = str(min_free_mem_mb)
     return (
         "& { $ErrorActionPreference='Stop'; " + PS51_GUARD
         + "$dl=" + lit(dl) + "; $n=" + lit(prompt_name) + "; $p=Join-Path $dl $n; $z=Join-Path $dl " + lit(zip_name)
@@ -187,6 +249,14 @@ def prestart_ready_block(download_dir, prompt_name, zip_name, sha_upper, base_oi
         "$proc=@(Get-Process | Where-Object { $_.ProcessName -like '*Antigravity*' }); "
         "if ($proc.Count -ne 0) { $proc | ForEach-Object { 'STILL_RUNNING ' + $_.ProcessName + ' ' + $_.Id }; "
         "throw 'ANTIGRAVITY_NOT_CLOSED' }; "
+        "$mb=[int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory/1024); "
+        "'MACHINE_INFO free_mb=' + $mb; "
+        "if ($mb -lt " + mem_str + ") { 'MACHINE_BUSY LOW_MEMORY free_mb=' + $mb + ' min_mb=' + " + mem_str + "; "
+        "throw 'MACHINE_BUSY' }; "
+        "$aud=" + lit(aud) + "; $ap=@(Get-CimInstance Win32_Process | Where-Object { $_.Name -like 'python*' -and "
+        "(($_.ExecutablePath -like ($aud + '\\*')) -or ($_.CommandLine -like ('*' + $aud + '\\*'))) }); "
+        "if ($ap.Count -ne 0) { 'MACHINE_BUSY AUDITOR_PYTHON pids=' + "
+        "(($ap | ForEach-Object { $_.ProcessId }) -join ','); throw 'MACHINE_BUSY' }; "
         "$ws=" + lit(ws) + "; $base=" + lit(base_oid) + "; " + STATUS_CHECK
         + "$hd=@(git -C $ws --no-optional-locks rev-parse HEAD); "
         "if ($LASTEXITCODE -ne 0) { throw 'W2_REVPARSE_FAILED' }; "
@@ -202,7 +272,7 @@ def prestart_lines(download_dir, prompt_name, zip_name, sha_upper, base_oid, wor
     ws = prompt_builder.windows_dir(workspace, 'WORKSPACE_INVALID')
     return [
         '**執行前固定檢查（單一區塊）**：關閉 Antigravity IDE 後，執行一次下方區塊（預期輸出 `PRESTART_READY`）；'
-        '任何錯誤（含 `W2_HEAD_MISMATCH expected=… actual=…`、`W2_NOT_CLEAN` 等）一律停止並回報，切勿自行切換分支或覆寫檔案。',
+        '任何錯誤（含 `MACHINE_BUSY`、`W2_HEAD_MISMATCH expected=… actual=…`、`W2_NOT_CLEAN` 等）一律停止並回報，切勿自行切換分支或覆寫檔案。',
         '本批 Base：`' + base_oid + '`（已代入檢查）。',
         '```powershell',
         block,
@@ -304,7 +374,7 @@ def assemble(prompt_path, role_code, download_dir, workspace, stamp):
     return files
 
 
-# -- G3 D exclusive-create per-TASK_ID ledger (S1 + M3) --------------------------------------------------
+# -- G3 D exclusive-create per-TASK_ID ledger (S1 + M3) and safe path guards ----------------------------
 
 def _is_reparse_stat(st):
     attrs = getattr(st, 'st_file_attributes', None)
@@ -423,7 +493,207 @@ def build(prompt_path, role_code, download_dir, workspace, out_dir, now=None,
     return (out / DELIVERY_NAME, zip_name, hashlib.sha256(files[zip_name]).hexdigest().upper(), prompt_sha)
 
 
-# -- verify-reply ---------------------------------------------------------------------------------------
+# -- G3 R2 TD-103: Downloads precheck, safe-create staging, verify & formatting --------------------------
+
+def set_id(shas):
+    """Short 8-hex set identifier pinned to files_ready.py v6."""
+    items = [_match_str(SHA_UPPER_RE, s, 'SHA_INVALID') for s in shas]
+    _require(bool(items), 'SHA_INVALID')
+    return hashlib.sha256('\n'.join(sorted(items)).encode('ascii')).hexdigest()[:8].upper()
+
+
+def _validate_items(items):
+    _require(isinstance(items, (list, tuple)) and bool(items), 'STAGE_ITEM_INVALID')
+    seen, out = set(), []
+    for entry in items:
+        _require(isinstance(entry, (list, tuple)), 'STAGE_ITEM_INVALID')
+        try:
+            name, sha, size = entry
+        except (TypeError, ValueError):
+            raise PackError('STAGE_ITEM_INVALID') from None
+        _match_str(SAFE_NAME_RE, name, 'STAGE_ITEM_INVALID')
+        _match_str(SHA_UPPER_RE, sha, 'STAGE_ITEM_INVALID')
+        _require(type(size) is int and size > 0, 'STAGE_ITEM_INVALID')
+        _require(name not in seen, 'STAGE_ITEM_INVALID')
+        seen.add(name)
+        out.append((name, sha, size))
+    return out
+
+
+def _validate_download_dir(download_dir, *, pack_dir=None):
+    _clean_line(download_dir, 'DOWNLOAD_DIR_INVALID')
+    p = Path(download_dir)
+    _require(p.is_absolute() and _BAD_PATH_RE.search(download_dir) is None, 'DOWNLOAD_DIR_INVALID')
+    bad_link = _has_reparse_or_symlink(p)
+    _require(p.exists() or bad_link, 'DOWNLOAD_DIR_MISSING')
+    _require(not bad_link, 'STAGE_DEST_UNSAFE')
+    _require(p.is_dir(), 'DOWNLOAD_DIR_NOT_DIR')
+    _require(not any(os.path.lexists(a / '.git') for a in (p, *p.parents)), 'STAGE_DEST_UNSAFE')
+    _require(pack_dir is None or not _paths_overlap(p, pack_dir), 'STAGE_DEST_UNSAFE')
+    return p
+
+
+def _deliverable_items(pack_dir, *, ledger_dir=None):
+    """Rebuild-verify pack_dir first and select only the 2 deliverables (<ZIP>, <TASK_ID>-prompt.txt)."""
+    rebuild_pack(pack_dir)
+    pack = Path(pack_dir)
+    header, *_ = parse_delivery((pack / DELIVERY_NAME).read_bytes().decode('utf-8'))
+    task = header['PACK_TASK']
+    zip_name = f"HHAI_{header['PACK_ROLE']}_{task}_{header['PACK_STAMP']}.zip"
+    out = []
+    for name in (zip_name, task + '-prompt.txt'):
+        data = (pack / name).read_bytes()
+        _require(bool(data), 'STAGE_ITEM_INVALID')
+        out.append((name, hashlib.sha256(data).hexdigest().upper(), len(data), data))
+    _, prompt_item = out
+    _, prompt_sha, _, _ = prompt_item
+    if ledger_dir is not None:
+        verify_delivery_ledger(ledger_dir, task, prompt_sha)
+    return header, out
+
+
+def precopy_plan(download_dir, items, *, pack_dir=None):
+    """Read-only placement plan enforcing DOWNLOAD_DIR_* -> STAGE_DEST_UNSAFE -> STAGE_CONFLICT."""
+    dl = _validate_download_dir(download_dir, pack_dir=pack_dir)
+    inspected = []
+    for name, sha_upper, size in _validate_items(items):
+        dest = dl / name
+        try:
+            st = dest.lstat()
+        except FileNotFoundError:
+            inspected.append((name, 'COPY', sha_upper, size))
+            continue
+        except OSError:
+            inspected.append((name, 'CONFLICT', sha_upper, size))
+            continue
+        _require(not (stat.S_ISLNK(st.st_mode) or _is_reparse_stat(st)), 'STAGE_DEST_UNSAFE')
+        act = 'CONFLICT'
+        if stat.S_ISREG(st.st_mode):
+            try:
+                if st.st_size == size and hashlib.sha256(dest.read_bytes()).hexdigest().upper() == sha_upper:
+                    act = 'SKIP_SAME'
+            except OSError:
+                pass
+        inspected.append((name, act, sha_upper, size))
+    _require(all(act != 'CONFLICT' for _, act, _, _ in inspected), 'STAGE_CONFLICT')
+    return inspected
+
+
+def precopy_pack(pack_dir, download_dir, *, ledger_dir=None):
+    """Full pack-validated read-only precopy entrypoint (enforces C3 pack_valid precedence)."""
+    _, raw = _deliverable_items(pack_dir, ledger_dir=ledger_dir)
+    return precopy_plan(download_dir, [(n, s, sz) for n, s, sz, _ in raw], pack_dir=pack_dir)
+
+
+def _rollback_created(created):
+    leftovers = []
+    for p in reversed(created):
+        try:
+            p.unlink()
+        except OSError:
+            leftovers.append(p.name)
+    _require(not leftovers, 'STAGE_PARTIAL ' + ','.join(sorted(leftovers)))
+
+
+def stage_pack(pack_dir, download_dir, *, ledger_dir=None, now=None):
+    """Place only the 2 deliverables into download_dir via exclusive create (xb), rollback created-only on failure."""
+    header, raw = _deliverable_items(pack_dir, ledger_dir=ledger_dir)
+    data_map = {n: d for n, _, _, d in raw}
+    plan = precopy_plan(download_dir, [(n, s, sz) for n, s, sz, _ in raw], pack_dir=pack_dir)
+    dl, created = Path(download_dir), []
+    for name, action, _, _ in plan:
+        if action != 'COPY':
+            continue
+        dest = dl / name
+        try:
+            with open(dest, 'xb') as f:
+                created.append(dest)
+                f.write(data_map[name])
+        except OSError as exc:
+            _rollback_created(created)
+            raise PackError('STAGE_CONFLICT' if isinstance(exc, FileExistsError) else 'STAGE_WRITE_FAILED')
+    verified = verify_staged_dir(download_dir, [(n, s, sz) for n, _, s, sz in plan])
+    return {
+        'task_id': header['PACK_TASK'],
+        'download_dir': str(dl),
+        'stamp': _taiwan_dt(now).strftime('%Y-%m-%d %H:%M:%S'),
+        'set_id': verified['set_id'],
+        'status': 'FILES_READY',
+        'actions': {n: a for n, a, _, _ in plan},
+        'items': verified['items'],
+    }
+
+
+def verify_staged_dir(download_dir, expected_items):
+    """Size-filtered SHA-256 verification of expected regular files inside download_dir."""
+    dl = _validate_download_dir(download_dir)
+    expected = _validate_items(expected_items)
+    want_sizes = {sz for _, _, sz in expected}
+    by_name = {}
+    for entry in sorted(dl.iterdir()):
+        try:
+            st = entry.lstat()
+            if stat.S_ISREG(st.st_mode) and not _is_reparse_stat(st) and st.st_size in want_sizes:
+                by_name[entry.name] = (hashlib.sha256(entry.read_bytes()).hexdigest().upper(), st.st_size)
+        except OSError:
+            continue
+    for name, sha_upper, size in expected:
+        _require(by_name.get(name) == (sha_upper, size), 'STAGE_VERIFY_FAILED')
+    return {
+        'status': 'FILES_READY',
+        'matched': len(expected),
+        'total': len(expected),
+        'set_id': set_id([s for _, s, _ in expected]),
+        'items': [{'name': n, 'sha256': s, 'bytes': sz} for n, s, sz in expected],
+    }
+
+
+def format_files_ready_section(download_dir, items, *, status='FILES_READY', not_run_reason=None, now=None):
+    """Deterministic SHA table, single-line FILES_READY PowerShell block, and fixed next-steps items 1-2."""
+    clean_items = _validate_items(items)
+    _require(status in ('FILES_READY', 'NOT_RUN'), 'STAGE_STATUS_INVALID')
+    _clean_line(download_dir, 'DOWNLOAD_DIR_INVALID')
+    ts_str = _taiwan_dt(now).strftime('%Y-%m-%d %H:%M:%S')
+    if status == 'NOT_RUN':
+        reason = _clean_line(not_run_reason, 'STAGE_REASON_INVALID')
+        _require('）' not in reason, 'STAGE_REASON_INVALID')
+    else:
+        _require(not_run_reason is None, 'STAGE_REASON_INVALID')
+    sid = set_id([s for _, s, _ in clean_items])
+    n = len(clean_items)
+    table_lines = ['| 檔案 | SHA-256 | 位元組 |', '|---|---|---|'] + [
+        f'| {name} | {sha} | {size} |' for name, sha, size in clean_items
+    ]
+    want_expr = '; '.join(f"'{sha}'={size}" for _, sha, size in clean_items)
+    ps_line = (
+        "& { $dl=" + prompt_builder.ps_literal(download_dir) + "; $want=[ordered]@{ " + want_expr + " }; "
+        "$sizes=@{}; foreach ($k in $want.Keys) { $sizes[[long]$want[$k]]=$true }; $have=@{}; "
+        "Get-ChildItem -LiteralPath $dl -File | Where-Object { $sizes.ContainsKey([long]$_.Length) } | ForEach-Object { "
+        "$h=(Get-FileHash -Algorithm SHA256 -LiteralPath $_.FullName).Hash; "
+        "if ($want.Contains($h) -and -not $have.ContainsKey($h)) { $have[$h]=$_.Name } }; $ok=$true; "
+        "foreach ($k in $want.Keys) { if ($have.ContainsKey($k)) { 'OK ' + $k.Substring(0,12) + ' ' + $have[$k] } "
+        "else { 'MISSING ' + $k.Substring(0,12); $ok=$false } }; if ($ok) { 'FILES_READY' } else { 'FILES_INCOMPLETE' } }"
+    )
+    if status == 'FILES_READY':
+        names = '、'.join(name for name, _, _ in clean_items)
+        step1 = f'{_ITEM1_OK}（{n} 個）：{names}；不用下載。'
+        step2 = f'2. 自動核對：FILES_READY {n}/{n}｜SET={sid}｜{ts_str}（台灣）已在你的 Downloads 逐檔比對 SHA-256 與位元組數；不用執行 FILES_READY 區塊。'
+    else:
+        step1 = f'{_ITEM1_FAIL}（{reason}）：請下載本輪交付檔。'
+        step2 = f'2. 自動核對：未執行（{reason}）；請執行上方 FILES_READY 區塊，應印出 FILES_READY。'
+    return {'set_id': sid, 'table_lines': table_lines, 'ps_line': ps_line, 'step1_line': step1, 'step2_line': step2}
+
+
+def format_forward_files(download_dir, verified_items):
+    """Fixed forwarded-file header and sha-bound list matching files_ready.py v6."""
+    _clean_line(download_dir, 'DOWNLOAD_DIR_INVALID')
+    _require(bool(verified_items), 'FORWARD_ITEMS_EMPTY')
+    return [f'【檔案：已放在 {download_dir}，請直接讀取並逐檔核對 SHA-256；讀不到或不符即停止並回報】'] + [
+        f'- {name}｜{sha}｜{size}' for name, sha, size in _validate_items(verified_items)
+    ]
+
+
+# -- verify-reply and G3 R2 TD-036 two-layer reply composer/structure verifier ----------------------------
 
 def parse_delivery(text):
     """Header values and the three delivered blocks, from a DELIVERY.txt of exactly the build layout."""
@@ -498,6 +768,75 @@ def _runs(lines, run):
     return [i for i in range(len(lines) - len(run) + 1) if lines[i:i + len(run)] == run]
 
 
+def _clean_list(vals, code):
+    _require(isinstance(vals, list) and bool(vals), code)
+    for x in vals:
+        _clean_line(x, code)
+
+
+def validate_reply_meta(meta):
+    """Strict allowlist check of JSON metadata used by compose_delivery_reply."""
+    _require(isinstance(meta, dict) and set(meta) == _REPLY_META_KEYS, 'REPLY_META_INVALID')
+    _require(type(meta['schema_version']) is int and meta['schema_version'] == 1, 'REPLY_META_INVALID')
+    base = _match_str(BASE_RE, meta['base_oid'], 'REPLY_META_INVALID')
+    _match_str(_LEVEL_RE, meta['reasoning_level'], 'REPLY_META_INVALID')
+    for key in _REPLY_STR_KEYS:
+        _clean_line(meta[key], 'REPLY_META_INVALID')
+    m = _HDR_META_RE.match(meta['header_line'])
+    _require(m is not None and base.startswith(m.group('b')), 'REPLY_META_INVALID')
+    _clean_list(meta['layer1_bullets'], 'REPLY_META_INVALID')
+    secs = meta['layer2_sections']
+    _require(isinstance(secs, list) and bool(secs), 'REPLY_META_INVALID')
+    for sec in secs:
+        _require(isinstance(sec, dict) and set(sec) == _SEC_KEYS, 'REPLY_META_INVALID')
+        _clean_line(sec['heading'], 'REPLY_META_INVALID')
+        _clean_list(sec['bullets'], 'REPLY_META_INVALID')
+    for key, other in _ROLE_PAIR_CHECK:
+        _require(_time_line_ok(meta[key]) and other not in meta[key], 'REPLY_META_INVALID')
+    return meta
+
+
+def verify_reply_structure(reply_text):
+    """Enforce C5/TD-036 two-layer reply layout, fixed 5 fields, next-steps items 1-2, and SET= binding."""
+    _require('\r' not in reply_text, 'REPLY_CR')
+    _require('<!--' not in reply_text, 'REPLY_HIDDEN_CONTENT')
+    _require(REPLY_HEADER_RE.match(reply_text) is not None, 'REPLY_STRUCTURE_HEADER')
+    lines = reply_text.split('\n')
+    blocks, outside = fenced_blocks(lines)
+    out_text = '\n'.join(lines[i] for i in outside)
+    _require(_LAYER_RE.findall(out_text) == ['第一', '第二'], 'REPLY_STRUCTURE_LAYER_ORDER')
+    _require(all(rx.search(out_text) is not None for rx in _META_FIELD_RES), 'REPLY_STRUCTURE_META_MISSING')
+    _require(len(_AUTO_COUNT_RE.findall(reply_text)) == 1, 'REPLY_STRUCTURE_AUTO_COUNT')
+    fr_blocks = []
+    for _, content in blocks:
+        non_empty = [l for l in content if l.strip()]
+        _require(not any(_BAD_FENCE_RE.match(l) for l in non_empty), 'REPLY_STRUCTURE_FENCE_CONTENT')
+        if any(_FR_BLOCK_RE.match(l.lstrip()) for l in non_empty):
+            _require(len(non_empty) == 1, 'REPLY_STRUCTURE_FENCE_CONTENT')
+            fr_blocks.append(non_empty.pop())
+    _require(len(fr_blocks) <= 1, 'REPLY_STRUCTURE_MULTI_FILES_READY')
+    fr_shas = [h for h, _ in WANT_RE.findall(fr_blocks.pop())] if fr_blocks else []
+    parts = _NEXT_SEC_RE.split(out_text)
+    tail = parts.pop()
+    _require(bool(parts), 'REPLY_STRUCTURE_NEXT_STEPS')
+    m1, m2 = _ITEM1_RE.search(tail), _ITEM2_RE.search(tail)
+    it1 = m1.group('line') if m1 else ''
+    _require(it1.startswith((_ITEM1_OK, _ITEM1_FAIL)), 'REPLY_STRUCTURE_NEXT_STEPS')
+    m = AUTO_CHECK_RE.fullmatch(m2.group('line')) if m2 else None
+    _require(m is not None, 'REPLY_STRUCTURE_AUTO_FORMAT')
+    g = m.groupdict()
+    if g['st']:
+        n = len(fr_shas)
+        want_it1 = _ITEM1_OK if g['st'] == 'FILES_READY' else _ITEM1_FAIL
+        _require(bool(fr_shas) and int(g['tot']) == n and g['sid'] == set_id(fr_shas),
+                 'REPLY_STRUCTURE_SET_MISMATCH')
+        _require((g['st'] == 'FILES_READY') == (int(g['got']) == n) and it1.startswith(want_it1),
+                 'REPLY_STRUCTURE_NEXT_STEPS')
+    else:
+        _require(it1.startswith(_ITEM1_FAIL), 'REPLY_STRUCTURE_NEXT_STEPS')
+    return True
+
+
 def verify_reply_blocks(blocks3, reply_text, prestart=None):
     b1, b2, b3 = blocks3
     _require('\r' not in reply_text, 'REPLY_CR')
@@ -536,7 +875,7 @@ def verify_reply_blocks(blocks3, reply_text, prestart=None):
     return True
 
 
-def verify_reply(pack_dir, reply_text, ledger_dir=None):
+def verify_reply(pack_dir, reply_text, ledger_dir=None, strict_structure=False):
     blocks3 = rebuild_pack(pack_dir)                 # the pack equals its rebuild, so PRESTART.txt is the template
     if ledger_dir is not None:
         header, *_ = parse_delivery((Path(pack_dir) / DELIVERY_NAME).read_bytes().decode('utf-8'))
@@ -545,24 +884,68 @@ def verify_reply(pack_dir, reply_text, ledger_dir=None):
         verify_delivery_ledger(ledger_dir, task, prompt_sha)
     path = Path(pack_dir) / PRESTART_NAME
     prestart = path.read_bytes().decode('utf-8')[:-1].split('\n') if path.exists() else None
-    return verify_reply_blocks(blocks3, reply_text, prestart)
+    verify_reply_blocks(blocks3, reply_text, prestart)
+    if strict_structure:
+        verify_reply_structure(reply_text)
+    return True
+
+
+def compose_delivery_reply(pack_dir, meta, *, staged_result=None, not_run_reason=None, ledger_dir=None, now=None):
+    """Deterministically compose and self-verify a strict two-layer delivery reply."""
+    _require((staged_result is None) != (not_run_reason is None), 'STAGE_MODE_CONFLICT')
+    validate_reply_meta(meta)
+    pack = Path(pack_dir)
+    header, raw = _deliverable_items(pack_dir, ledger_dir=ledger_dir)
+    items = [(n, s, sz) for n, s, sz, _ in raw]
+    _, spec_base = prestart_spec(str(pack / (header['PACK_TASK'] + '-prompt.txt')))
+    _require(spec_base == meta['base_oid'], 'REPLY_META_BASE_MISMATCH')
+    _, b1, b2, b3 = parse_delivery((pack / DELIVERY_NAME).read_bytes().decode('utf-8'))
+    pre_path = pack / PRESTART_NAME
+    prestart = pre_path.read_bytes().decode('utf-8')[:-1].split('\n') if pre_path.exists() else None
+    dt = _taiwan_dt(now)
+    st_kw = {'status': 'NOT_RUN', 'not_run_reason': not_run_reason}
+    if staged_result is not None:
+        _require(isinstance(staged_result, dict) and staged_result.get('status') == 'FILES_READY',
+                 'STAGE_VERIFY_FAILED')
+        got_items = [(x['name'], x['sha256'], x['bytes']) for x in staged_result.get('items', [])]
+        _require(got_items == items and staged_result.get('set_id') == set_id([s for _, s, _ in items]),
+                 'STAGE_VERIFY_FAILED')
+        st_kw = {'status': 'FILES_READY'}
+    fr = format_files_ready_section(header['PACK_DOWNLOAD_DIR'], items, now=dt, **st_kw)
+    out = [
+        '產出時間：' + dt.strftime('%Y-%m-%d %H:%M:%S') + '（台灣，UTC+8）',
+        meta['header_line'], f"[建議推理級別：{meta['reasoning_level']}]", '',
+        '# 第一層：白話結論與你需要做的事', '',
+    ] + [f'- {x}' for x in meta['layer1_bullets']] + ['', '# 第二層：依據與細節', '']
+    for sec in meta['layer2_sections']:
+        out += [f"## {sec['heading']}", ''] + [f'- {x}' for x in sec['bullets']] + ['']
+    out += ['## 交付檔與核對指令', ''] + fr['table_lines'] + [
+        '', 'FILES_READY 核對（整塊一鍵複製，貼到 Windows PowerShell 執行）：', '',
+        '```powershell', fr['ps_line'], '```', '',
+    ]
+    out += (['### 區塊一：提示詞解壓與 SHA-256 核對', '', '```powershell'] + b1 + ['```', '']
+            if prestart is None else prestart + [''])
+    out += [
+        '### 區塊二：預期 SHA-256 參照', '', '```text', *b2, '```', '',
+        '### 區塊三：Executor 啟動指令', '', '```text', *b3, '```', '',
+        f"**執行狀態**：{meta['exec_status']}", f"**對象**：{meta['target_role']}",
+        f"**第二意見**：{meta['second_opinion']}", '**預估時間**：',
+        f"- Executor：{meta['est_executor']}", f"- 審查官：{meta['est_auditor']}", '',
+        '## 使用者下一步', '', fr['step1_line'], fr['step2_line'], '', f"本輪人工步驟：{meta['manual_step']}",
+    ]
+    text = '\n'.join(out) + '\n'
+    verify_reply(pack_dir, text, ledger_dir=ledger_dir, strict_structure=True)
+    return text
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description='Macro-side delivery package generator (B-119 G1 Q1).')
+    parser = argparse.ArgumentParser(description='Macro-side delivery package generator (B-119 G1 Q1, G3 R1-R2).')
     sub = parser.add_subparsers(dest='cmd', required=True)
-    b = sub.add_parser('build')
-    b.add_argument('--prompt', required=True)
-    b.add_argument('--role-code', required=True)
-    b.add_argument('--download-dir', required=True)
-    b.add_argument('--workspace', required=True)
-    b.add_argument('--out-dir', required=True)
-    b.add_argument('--ledger', default=None)
-    b.add_argument('--no-ledger', action='store_true')
-    v = sub.add_parser('verify-reply')
-    v.add_argument('--pack-dir', required=True)
-    v.add_argument('--reply', required=True)
-    v.add_argument('--ledger', default=None)
+    for cname, cargs in _CLI_SPEC:
+        p = sub.add_parser(cname)
+        for flag, mode in cargs:
+            kw = {'action': 'store_true'} if mode == 'flag' else {'required': True} if mode == 'req' else {'default': None}
+            p.add_argument(flag, **kw)
     args = parser.parse_args(argv)
     try:
         if args.cmd == 'build':
@@ -578,12 +961,31 @@ def main(argv=None):
             pre = Path(path).parent / PRESTART_NAME
             if pre.exists():
                 print('PACK_PRESTART=' + PRESTART_NAME + ' sha256=' + hashlib.sha256(pre.read_bytes()).hexdigest().upper())
+        elif args.cmd == 'stage':
+            _require(args.json_out is None or not Path(args.json_out).exists(), 'OUTPUT_EXISTS')
+            res = stage_pack(args.pack_dir, args.download_dir, ledger_dir=args.ledger)
+            if args.json_out is not None:
+                _write_new(args.json_out, (json.dumps(res, ensure_ascii=False, indent=2) + '\n').encode('utf-8'))
+            print(f"DELIVERY_PACK STAGED set={res['set_id']} files={len(res['items'])}")
+        elif args.cmd == 'render-reply':
+            out_path = Path(args.out)
+            _require(not out_path.exists(), 'OUTPUT_EXISTS')
+            _require((args.stage_download_dir is not None) != (args.not_run_reason is not None), 'STAGE_MODE_CONFLICT')
+            try:
+                meta = json.loads(Path(args.meta_json).read_bytes().decode('utf-8'))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                raise PackError('REPLY_META_INVALID')
+            staged = stage_pack(args.pack_dir, args.stage_download_dir, ledger_dir=args.ledger) if args.stage_download_dir else None
+            text = compose_delivery_reply(args.pack_dir, meta, staged_result=staged,
+                                          not_run_reason=args.not_run_reason, ledger_dir=args.ledger)
+            _write_new(out_path, text.encode('utf-8'))
+            print(f'DELIVERY_REPLY RENDERED {out_path} set={set_id([h for h, _ in WANT_RE.findall(text)])}')
         else:
             try:
                 reply = Path(args.reply).read_bytes().decode('utf-8')
             except (OSError, UnicodeDecodeError):
                 raise PackError('REPLY_UNREADABLE')
-            verify_reply(args.pack_dir, reply, ledger_dir=args.ledger)
+            verify_reply(args.pack_dir, reply, ledger_dir=args.ledger, strict_structure=args.strict_structure)
             print('DELIVERY_REPLY PASS')
     except (PackError, prompt_builder.BuildError) as e:
         print('DELIVERY_PACK FAIL ' + str(e))

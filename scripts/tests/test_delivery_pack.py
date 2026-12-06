@@ -598,6 +598,10 @@ def _temp_git_commit(ws, filename, text):
     'prompt_missing',
     'prompt_mismatch',
     'ide_running',
+    'low_memory',
+    'normal_memory',
+    'docker_containers_running',
+    'auditor_python',
     'dirty_w2',
     'head_child_of_base',
     'head_unrelated_to_base',
@@ -628,6 +632,8 @@ def test_prestart_ready_in_powershell_never_switches_branch_and_uses_temp_repo(t
     _, zip_name, _, prompt_sha = _build(prompt, pack)
     dl = tmp_path / 'dl'
     dl.mkdir()
+    aud = tmp_path / 'aud'
+    aud.mkdir()
     pname = TASK + '-prompt.txt'
     if scenario == 'prompt_mismatch':
         (dl / pname).write_bytes(b'wrong prompt\n')
@@ -636,26 +642,47 @@ def test_prestart_ready_in_powershell_never_switches_branch_and_uses_temp_repo(t
     if scenario == 'dirty_w2':
         (ws / 'dirty.txt').write_bytes(b'dirty\n')
 
-    block = dp.prestart_ready_block(str(dl), pname, zip_name, prompt_sha, base_oid, str(ws))
-    assert 'HH.AI_v2_W2' not in block and 'switch' not in block
+    block = dp.prestart_ready_block(str(dl), pname, zip_name, prompt_sha, base_oid, str(ws), auditor_dir=str(aud))
+    assert 'HH.AI_v2_W2' not in block and 'switch' not in block and 'docker' not in block.lower()
 
+    free_kb = 512 * 1024 if scenario == 'low_memory' else 3000 * 1024 if scenario == 'normal_memory' else 4096 * 1024
     if scenario == 'ide_running':
-        prelude = 'function Get-Process { @([pscustomobject]@{ ProcessName="Antigravity IDE"; Id=999 }) }; '
+        gp = 'function Get-Process { @([pscustomobject]@{ ProcessName="Antigravity IDE"; Id=999 }) }; '
+    elif scenario == 'docker_containers_running':
+        gp = 'function Get-Process { @([pscustomobject]@{ ProcessName="com.docker.backend"; Id=888 }) }; '
     else:
-        prelude = 'function Get-Process { @() }; '
+        gp = 'function Get-Process { @() }; '
+    if scenario == 'auditor_python':
+        aud_py_path = dp.prompt_builder.ps_literal(str(aud / '.venv' / 'Scripts' / 'python.exe'))
+        win32_proc = f'@([pscustomobject]@{{ Name="python.exe"; ProcessId=777; ExecutablePath={aud_py_path}; CommandLine={aud_py_path} }})'
+    else:
+        win32_proc = '@()'
+    cim = (
+        'function Get-CimInstance { param([string]$ClassName) '
+        f'if ($ClassName -eq "Win32_OperatingSystem") {{ [pscustomobject]@{{ FreePhysicalMemory={free_kb} }} }} '
+        f'elseif ($ClassName -eq "Win32_Process") {{ {win32_proc} }} else {{ @() }} }}; '
+    )
+    dk = 'function docker { param([Parameter(ValueFromRemainingArguments=$true)]$a) @("c1","c2","c3","c4","c5","c6") }; '
 
-    code, lines = _run_block(exe, prelude + block)
+    code, lines = _run_block(exe, gp + cim + dk + block)
     after_head = subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], check=True, capture_output=True).stdout.decode().strip()
     assert after_head == target_oid
 
-    if scenario == 'ready_zip':
-        assert code == 0 and lines == ['PRESTART_READY']
+    if scenario in ('ready_zip', 'docker_containers_running'):
+        assert code == 0 and lines == ['MACHINE_INFO free_mb=4096', 'PRESTART_READY']
+    elif scenario == 'normal_memory':
+        assert code == 0 and lines == ['MACHINE_INFO free_mb=3000', 'PRESTART_READY']
+    elif scenario == 'low_memory':
+        assert code != 0 and lines == ['MACHINE_INFO free_mb=512', 'MACHINE_BUSY LOW_MEMORY free_mb=512 min_mb=1024']
+    elif scenario == 'auditor_python':
+        assert code != 0 and lines == ['MACHINE_INFO free_mb=4096', 'MACHINE_BUSY AUDITOR_PYTHON pids=777']
     elif scenario == 'prompt_mismatch':
         assert code != 0 and (dl / pname).read_bytes() == b'wrong prompt\n'
         assert any(l.startswith('MISMATCH ') for l in lines)
     elif scenario == 'ide_running':
         assert code != 0 and lines == ['STILL_RUNNING Antigravity IDE 999']
     elif scenario in head_by_scenario:
-        assert code != 0 and lines == [f'W2_HEAD_MISMATCH expected={base_oid} actual={target_oid}']
+        assert code != 0 and lines == ['MACHINE_INFO free_mb=4096',
+                                      f'W2_HEAD_MISMATCH expected={base_oid} actual={target_oid}']
     else:
         assert code != 0 and 'PRESTART_READY' not in lines
