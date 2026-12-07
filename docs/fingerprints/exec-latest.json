@@ -1,5 +1,5 @@
 {
-  "base_head": "f85e61c",
+  "base_head": "873f4bb",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 462,
-      "sha256": "47f8c831a0dd3837dfe4c1735b14782b9fc190c94aac70abd6c3728dd6fe076e"
+      "lines": 463,
+      "sha256": "2181efc65d4ad1f37aa8ee94eee0e32307f33ff2d38ed04a99fb87d12018b325"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 432,
-      "sha256": "abd7dfdbfa8a9e5be9ae94a862b3303b4ef20eef63458d471c7bab2f67c88ac0"
+      "lines": 433,
+      "sha256": "5fb249dbb536844f71cdd070e43582ef4ad3f5e227f2c6745134fb42bf6ad61f"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "6cd7e5d333d564056cea971fd06ca03ae74c7f302d1677c568ea5aca214a859a"
+      "sha256": "90b78f2cb495a0e13d0f2ec1f79e205d863bdb8847342135440dcc64592f46ab"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 234,
-      "sha256": "0edb72e56673c61be4324c2bd9a9d6c70ad44b32aea7804a6ff38f20a9810330"
+      "lines": 235,
+      "sha256": "d3a0d819efb2f5dc35ae8c5a2db0efcfefc2348c5205646e7e018df42dfcde35"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6523,
-      "sha256": "19af4cc74e68af9f57deb16f1e2b9b3af95bf6b1b2a1b57ba3a6631177d2d621"
+      "lines": 6524,
+      "sha256": "31d62ec932f117a34bcee936dbb50578e1498b6dd1f8c722538043781eea98ae"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1167,8 +1167,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 3103,
-      "sha256": "f4f0397d9b1635e95d8637c6495bfa2dc5fcd4e116fa1a702117ee62a055cab0"
+      "lines": 3425,
+      "sha256": "2f45f7d7a3d0e277b815a242b20cbd14b68838f44afa0792e4f6ffe45556eff2"
     },
     "scripts/audit_packet.py": {
       "fences": 0,
@@ -1353,8 +1353,8 @@
         "# -- G3 R2 TD-103: Downloads precheck, safe-create staging, verify & formatting --------------------------",
         "# -- verify-reply and G3 R2 TD-036 two-layer reply composer/structure verifier ----------------------------"
       ],
-      "lines": 1007,
-      "sha256": "9a01d4724eecc07f006e0e08b314014682369a12293afa9c74eee034bac9b6a5"
+      "lines": 1043,
+      "sha256": "ae6b75c414e40acaa0787de4cbc83839c5cd1224a8434ff5eb93f46f6b6ff923"
     },
     "scripts/diff_ast_mutate.py": {
       "fences": 0,
@@ -1372,8 +1372,8 @@
         "# Allowlist (fail closed): only state documents under docs/ may go without a focused test set; any other path,",
         "# e.g. shared/*.js, .githooks/*, .gitattributes, pyproject.toml, uv.lock, .nvmrc or skills/**, may run as code."
       ],
-      "lines": 1549,
-      "sha256": "cb2b533e6c18adc56dba16da07e4ef78bb1ee817be73e4d8fac0140b608776eb"
+      "lines": 1618,
+      "sha256": "0489709ed56f4cc6897aca130ea3127e1bc60abd21c116b5a437cb90294db33b"
     },
     "scripts/dso_verify.py": {
       "fences": 0,
@@ -2057,6 +2057,18 @@
       "lines": 807,
       "sha256": "ce50e55bfe66e7762bdcba387f8289f726908774d1771c75f20cea14ba38eb42"
     },
+    "scripts/tests/test_d5_td037_harden.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-",
+        "# ---- C1 + TD-037 fast unit controls ----",
+        "# ---- TD-172 + C3 fast unit controls ----",
+        "# ---- T2c fast unit control ----",
+        "# ---- TD-175 + C4 fast unit controls ----"
+      ],
+      "lines": 1167,
+      "sha256": "8c8587d9b334b3ba6e2c2e6ab8ef6dd55ff7da52f1e2ad4ac2ff13ced6fb4c80"
+    },
     "scripts/tests/test_delivery_pack.py": {
       "fences": 0,
       "headings": [
@@ -2081,7 +2093,7 @@
         "# ---- Exhaustive unit coverage for DSO mutation parity (Windows & Linux, 0 skips) ------------------------"
       ],
       "lines": 836,
-      "sha256": "d3a06a766924a380f93e88d4ab577cab3c292f970b1f160016a27ba248846f06"
+      "sha256": "8987722033315bdd736b00eb94d9e5a4e99b14a658c7341ad196f59d0d72f0a3"
     },
     "scripts/tests/test_delivery_pack_r2.py": {
       "fences": 0,
@@ -2823,7 +2835,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-06T11:22:41Z",
+  "generated_at": "2026-12-07T14:31:49Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

@@ -49,6 +49,7 @@ try:
     import batch_runner  # noqa: E402
     import bounded_process  # noqa: E402
     import diff_ast_mutate  # noqa: E402
+    import dso_verify  # noqa: E402
 finally:
     sys.path.pop(0)
 
@@ -124,6 +125,29 @@ _LOG_TS_OPT = r"(?:\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+)?"
 _LOG_GIT_CMD = r'(?:\[command\](?:"[^"\r\n]*git(?:\.exe)?"|\S*git(?:\.exe)?)\s+)'
 _DEFAULT_MONOTONIC = time.monotonic
 _STAGE_COLLECT_MONOTONIC = time.monotonic
+
+VERIFIER_TOOL_ROOTS: tuple[str, ...] = (
+    "scripts/dso_verify.py",
+    "scripts/diff_ast_mutate.py",
+    "scripts/aud_pipeline.py",
+    "scripts/draft_precheck.py",
+    "scripts/prompt_builder.py",
+    "scripts/batch_runner.py",
+    "scripts/impact_scan.py",
+)
+D5_PROVENANCE_INPUT_FILES: tuple[tuple[str, str], ...] = (
+    ("patch", "author.patch"),
+    ("plan", "plan.json"),
+    ("definition", "definition.json"),
+)
+D5_INTEGRITY_REASON_MAP: dict[str, str] = {
+    "SHA256SUMS_MISSING": "SHA256SUMS_INVALID",
+    "SHA256SUMS_SET_MISMATCH": "SHA256_MISMATCH",
+    "PACK_METADATA_MISSING": "MANIFEST_INVALID",
+    "METADATA_CONSISTENCY_MISMATCH": "MANIFEST_INVALID",
+    "PROMPT_FILE_MISSING": "MANIFEST_INVALID",
+    "MANIFEST_MISMATCH": "MANIFEST_INVALID",
+}
 
 
 def _is_windows() -> bool:
@@ -391,11 +415,19 @@ def _run_git_bounded(repo: Path, args: list[str], *, timeout: float = DEFAULT_GI
     return res.stdout
 
 
-def _clone_isolated(repo_p: Path, dst_dir: Path, cwd: str, fail_code: str, detail: str) -> None:
+def _clone_isolated(
+    repo_p: Path,
+    dst_dir: Path,
+    cwd: str,
+    fail_code: str,
+    detail: str,
+    *,
+    extra_args: tuple[str, ...] = (),
+) -> None:
     git_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
     git_env["GIT_TERMINAL_PROMPT"] = "0"
     res = bounded_process.run_bounded(
-        ["git", "--no-optional-locks", "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-C", str(repo_p), "clone", "-q", "--no-local", "--template=", str(repo_p), str(dst_dir)],
+        ["git", "--no-optional-locks", "-c", "core.autocrlf=false", "-c", "core.symlinks=true", "-C", str(repo_p), "clone", "-q", "--no-local", "--template=", *extra_args, str(repo_p), str(dst_dir)],
         cwd,
         DEFAULT_GIT_TIMEOUT,
         env=git_env,
@@ -493,7 +525,7 @@ def try_load_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, *, te
 
 def store_stage_cache(cache_dir: Path, subcommand: str, cache_key: str, payload: dict[str, Any]) -> None:
     """Atomically store Unified Cache Contract v1 entry; refuses forbidden subcommands or non-PASS states."""
-    if subcommand in ("dso-pack", "template-init", "ablate", "gate1", "postmain-verify"):
+    if subcommand in ("dso-pack", "d5-check", "template-init", "ablate", "gate1", "postmain-verify"):
         return
     if payload.get("exit_code") != EXIT_PASS or payload.get("overall_status") in NO_CACHE_STATUSES:
         return
@@ -568,6 +600,119 @@ def check_spec_review_gate(
             f"scripts/ touched without valid --spec-review-ref ({ref!r}) and 64-hex --spec-file-sha256",
         )
     return {"required": True, "status": "VERIFIED", "spec_review_ref": ref, "spec_file_sha256": sha, "touches_scripts": True}
+
+
+def _normalize_repo_relpath(path: str) -> str:
+    """Normalize repo-relative paths to forward slashes without leading ./ segments."""
+    norm = path.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _collect_verifier_deps(tree: ast.AST, available: dict[str, str], *, include_dso_subprocs: bool) -> set[str]:
+    """Extract local scripts/*.py imports (and dso_verify Path / 'scripts/*.py' subprocess targets)."""
+    mods: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            mods.extend(a.name.removeprefix("scripts.").split(".")[0] for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module == "scripts":
+                mods.extend(a.name for a in node.names)
+            else:
+                mods.append(node.module.removeprefix("scripts.").split(".")[0])
+        elif include_dso_subprocs and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            val = getattr(node.right, "value", None)
+            if isinstance(val, str):
+                norm_v = val.replace("\\", "/")
+                name = norm_v.rsplit("/", 1)[-1]
+                if name.endswith(".py") and (norm_v.startswith("scripts/") or "/" not in norm_v):
+                    mods.append(name[:-3])
+    return {available[m] for m in mods if m in available}
+
+
+def compute_verifier_tools(
+    repo_root: str | Path | None = None,
+    *,
+    roots: tuple[str, ...] = VERIFIER_TOOL_ROOTS,
+) -> frozenset[str]:
+    """Mechanically compute local AST import + dso_verify subprocess closure from verifier entrypoints."""
+    root_p = Path(repo_root).resolve() if repo_root is not None else SCRIPTS_DIR.parent
+    scripts_dir = root_p / "scripts"
+    available = {p.stem: f"scripts/{p.name}" for p in sorted(scripts_dir.glob("*.py"))} if scripts_dir.is_dir() else {}
+    frontier: set[str] = {_normalize_repo_relpath(r) for r in roots}
+    seen: set[str] = set()
+    for _ in range(len(available) + 1):
+        seen.update(frontier)
+        next_frontier: set[str] = set()
+        for rel in sorted(frontier):
+            fp = root_p / rel
+            if not fp.is_file():
+                continue
+            tree = ast.parse(fp.read_text(encoding="utf-8"), filename=rel)
+            next_frontier.update(_collect_verifier_deps(tree, available, include_dso_subprocs=(rel == "scripts/dso_verify.py")))
+        frontier = next_frontier - seen
+    return frozenset(seen)
+
+
+VERIFIER_TOOLS: frozenset[str] = compute_verifier_tools(SCRIPTS_DIR.parent)
+
+
+def check_verifier_tools_closure(
+    repo_root: str | Path | None = None,
+    declared_tools: frozenset[str] | set[str] | tuple[str, ...] = VERIFIER_TOOLS,
+) -> list[str]:
+    """Return any verifier closure tools missing from declared_tools (empty list == complete)."""
+    computed = compute_verifier_tools(repo_root)
+    declared = {_normalize_repo_relpath(p) for p in declared_tools}
+    return sorted(computed - declared)
+
+
+def evaluate_d5_eligibility(
+    changed_paths: list[str] | tuple[str, ...],
+    definition_doc: dict[str, Any] | None = None,
+    *,
+    linux_evidence: str = "VERIFIED",
+    spec_review_gate: dict[str, Any] | None = None,
+    verifier_tools: frozenset[str] | set[str] | tuple[str, ...] | None = None,
+) -> dict[str, Any]:
+    """Mechanical D5 hash-sampling eligibility check (does not replace SO 5th-run / suspicion full rerun)."""
+    norm_changed = sorted({_normalize_repo_relpath(p) for p in changed_paths if isinstance(p, str)})
+    tools = VERIFIER_TOOLS if verifier_tools is None else frozenset(_normalize_repo_relpath(p) for p in verifier_tools)
+    touched = [p for p in norm_changed if p in tools]
+    gate_status = (spec_review_gate or {}).get("status")
+    reasons = [
+        code
+        for cond, code in (
+            (bool(touched), "TOUCHES_VERIFIER_TOOL"),
+            (isinstance(definition_doc, dict) and definition_doc.get("runner_update") is True, "RUNNER_UPDATE"),
+            (linux_evidence != "VERIFIED", "LINUX_EVIDENCE_NOT_VERIFIED"),
+            (gate_status not in ("VERIFIED", "EXEMPT", "NOT_APPLICABLE"), "SPEC_REVIEW_NOT_VERIFIED"),
+        )
+        if cond
+    ]
+    return {
+        "eligible": not reasons,
+        "reasons": reasons,
+        "touched_verifier_tools": touched,
+        "so_cadence_check": "SO_RESPONSIBILITY_EVERY_5TH",
+        "verifier_tools_checked": sorted(tools),
+    }
+
+
+def _build_d5_provenance(files_meta: dict[str, dict[str, Any]], task_id: str) -> dict[str, Any]:
+    """Build deterministic D5 provenance anchored on staged inputs and canonical hash of files_meta."""
+    input_shas = {k: files_meta.get(fn, {}).get("sha256") for k, fn in D5_PROVENANCE_INPUT_FILES}
+    input_shas["prompt"] = files_meta.get(f"{task_id}-prompt.txt", {}).get("sha256")
+    return {
+        "command": [f"scripts/{TOOL_NAME}", "dso-pack"],
+        "tool": TOOL_NAME,
+        "tool_version": TOOL_VERSION,
+        "tool_sha256": _lf_sha256(Path(__file__).resolve()),
+        "input_shas": input_shas,
+        "output_sha256": _canonical_sha256(files_meta),
+        "result": "PASS",
+    }
 
 
 def _validate_pack_relpath(rel: str) -> None:
@@ -1602,7 +1747,9 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
         for ln in patch_p.read_bytes().decode("utf-8", errors="replace").splitlines():
             if ln.startswith("+++ b/"):
                 changed_paths.append(ln[6:].strip())
-    changed_paths = sorted(set(changed_paths))
+    changed_paths = sorted({_normalize_repo_relpath(p) for p in changed_paths if p.strip()})
+    defn_src = Path(ns.definition).resolve() if ns.definition else (stage_dir / "definition.json")
+    defn_doc = _load_json_object(defn_src, "definition.json") if defn_src.is_file() else {}
 
     # 1. TD-153 (3) SPEC_TABLES Gate
     gate_info = check_spec_review_gate(
@@ -1709,7 +1856,25 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
         "mutant_list_count": mutant_count,
         "test_map_baseline_guard": tmap_details,
         "files": files_meta,
-        "runs": [{"step": c["name"], "elapsed_sec": c["elapsed_sec"], "status": c["status"]} for c in checks],
+        "runs": [
+            {
+                "step": c["name"],
+                "elapsed_sec": c["elapsed_sec"],
+                "status": c["status"],
+                "tool": TOOL_NAME,
+                "tool_version": TOOL_VERSION,
+                "result": c["status"],
+            }
+            for c in checks
+        ],
+        "d5_provenance": _build_d5_provenance(files_meta, ns.task_id),
+        "d5_eligibility": evaluate_d5_eligibility(
+            changed_paths,
+            defn_doc,
+            linux_evidence=linux_evidence,
+            spec_review_gate=gate_info,
+            verifier_tools=VERIFIER_TOOLS | compute_verifier_tools(repo_p),
+        ),
     }
     manifest_bytes = (json.dumps(manifest_doc, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     (stage_dir / "EVIDENCE_MANIFEST.json").write_bytes(manifest_bytes)
@@ -2861,11 +3026,13 @@ def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
             cap_doc = _run_step("cap_count", lambda: _run_postmain_cap_count(repo_p, promoted_sha, env=sub_env, cwd=run_td_p, timeout=tool_to))
 
             cleanup_res = _cleanup_strict_prefix_dirs(td_path, active_dir=run_td_p, min_age_sec=ns.cleanup_min_age_sec) if ns.cleanup_stale_temp else None
+            next_warm_cmd = _build_postmain_next_warm_cmd(repo_p)
             summary_doc = {
                 "schema_version": SCHEMA_VERSION, "authority": "MECHANICAL_POSTMAIN_CHECK_NOT_SOLE_VERDICT",
                 "task_id": bind["task_id"], "promote_task_id": bind["promote_task_id"], "base_oid": base_oid, "promoted_sha": promoted_sha,
                 "inputs": {lbl: {"filename": p.name, "sha256": _sha256_bytes(raw_blobs[lbl]), "bytes": len(raw_blobs[lbl])} for lbl, p in in_paths.items()},
                 "ci_extract": ci_det["ci_extract"], "cap_count": cap_doc, "audit_packet_k_focused": ap_det["k_focused"], "cleanup": cleanup_res,
+                "next_warm_cmd": next_warm_cmd,
             }
             art_bytes = {
                 "ci_postmain.json": _dump_json_bytes(ci_det["ci_input"]), "ci_extract.json": _dump_json_bytes(ci_det["ci_extract"]),
@@ -2883,13 +3050,159 @@ def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
                 sums = sorted(f"{_sha256_bytes(b)}  {fn}" for fn, b in {**art_bytes, "EVIDENCE_MANIFEST.json": man_b}.items())
                 _atomic_write_bytes(pack_src / "SHA256SUMS.txt", ("\n".join(sums) + "\n").encode("utf-8"))
                 zip_info = build_reproducible_pack(pack_src, out_zip_p, zip_entry_time=ns.zip_entry_time)
-            checks.append({"name": "closeout_stage", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": {"written": written, "zip": zip_info, "cleanup": cleanup_res}})
+            checks.append({"name": "closeout_stage", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": {"written": written, "zip": zip_info, "cleanup": cleanup_res, "next_warm_cmd": next_warm_cmd}})
     except PipelineError as exc:
         rep = _build_envelope(subcommand="postmain-verify", base_oid=base_oid, candidate_sha=promoted_sha, overall_status=exc.reason_code, exit_code=exc.exit_code, elapsed_sec=time.monotonic() - t0, checks=checks)
     else:
         rep = _build_envelope(subcommand="postmain-verify", base_oid=base_oid, candidate_sha=promoted_sha, overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks)
+        rep["next_warm_cmd"] = next_warm_cmd
     rep["authority"] = "MECHANICAL_POSTMAIN_CHECK_NOT_SOLE_VERDICT"
     return rep
+
+
+def _build_postmain_next_warm_cmd(repo_p: Path) -> list[str]:
+    """Build advisory next draft_precheck --warm-base-cache command after verified postmain."""
+    return [
+        "python",
+        "scripts/draft_precheck.py",
+        "--warm-base-cache",
+        "--source",
+        str(repo_p),
+        "--base-cache-dir",
+        "<BASE_CACHE_DIR>",
+        "--workdir",
+        "<WARM_WORKDIR>",
+        "--gate4-mode",
+        "grouped",
+    ]
+
+
+def _default_d5_clone(repo_p: Path, dst_dir: Path, cwd: str) -> None:
+    _clone_isolated(repo_p, dst_dir, cwd, "GIT_CLONE_FAILED", "d5-check isolated clone failed", extra_args=("--no-checkout",))
+
+
+def _verify_d5_manifest_and_provenance(
+    em: dict[str, Any],
+    pack_dir: Path,
+    file_shas: dict[str, str],
+    *,
+    task_id: str,
+) -> None:
+    """Validate EVIDENCE_MANIFEST.json schema_version, files bytes, and d5_provenance binding."""
+    files_obj = em.get("files")
+    expected_rels = set(file_shas) - {"EVIDENCE_MANIFEST.json"}
+    if em.get("schema_version") != SCHEMA_VERSION or not isinstance(files_obj, dict):
+        raise PipelineError(EXIT_CHECK_FAIL, "MANIFEST_INVALID", "manifest header/files invalid")
+    if set(files_obj) != expected_rels or any(
+        not isinstance(meta, dict) or meta.get("bytes") != (pack_dir / rel).stat().st_size
+        for rel, meta in files_obj.items()
+    ):
+        raise PipelineError(EXIT_CHECK_FAIL, "MANIFEST_FILE_MISMATCH", "manifest files/bytes mismatch")
+
+    prov = em.get("d5_provenance")
+    want_inputs = {**{k: file_shas[fn] for k, fn in D5_PROVENANCE_INPUT_FILES}, "prompt": file_shas[f"{task_id}-prompt.txt"]}
+    ok_prov = (
+        isinstance(prov, dict)
+        and isinstance(prov.get("command"), list)
+        and bool(prov.get("tool"))
+        and bool(prov.get("tool_version"))
+        and HEX64_RE.match(str(prov.get("tool_sha256"))) is not None
+        and str(prov.get("output_sha256")).lower() == _canonical_sha256(files_obj)
+        and prov.get("result") == "PASS"
+        and prov.get("input_shas") == want_inputs
+    )
+    if not ok_prov:
+        raise PipelineError(EXIT_CHECK_FAIL, "MANIFEST_INVALID", "d5_provenance verification failed")
+
+
+def verify_d5_pack(
+    *,
+    repo: str | Path,
+    pack_path: str | Path,
+    temp_dir: str | Path | None = None,
+    clone_fn: Any = None,
+) -> dict[str, Any]:
+    """Read-only verification of DSO-PACK hashes, EVIDENCE_MANIFEST, shared-clone patch parity & D5 eligibility."""
+    t0 = time.monotonic()
+    repo_p = Path(repo).resolve()
+    pack_p = _require_safe_source_file(pack_path, "--pack")
+    td_path, _ = ensure_safe_temp_dir(temp_dir, [repo_p], max_rel_len=EMX_PATCH_MAX_REL_LEN)
+    checks: list[dict[str, Any]] = []
+    do_clone = clone_fn or _default_d5_clone
+
+    with tempfile.TemporaryDirectory(prefix="hhai-d5chk-", dir=str(td_path)) as td:
+        pack_dir = Path(td) / "pack"
+        tmp_clone = Path(td) / "clone"
+        try:
+            extracted = dso_verify.safe_extract_zip(pack_p, pack_dir)
+        except dso_verify.DsoVerifyError as exc:
+            raise PipelineError(EXIT_CHECK_FAIL, exc.reason_code, exc.message) from None
+        if any(rel.lower().endswith(".pyo") for rel in extracted):
+            raise PipelineError(EXIT_CHECK_FAIL, "BYTECODE_IN_PACK", "forbidden .pyo bytecode entry")
+        checks.append({"name": "safe_archive", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": {"file_count": len(extracted)}})
+
+        ok_pi, pi_reason, pi_det, file_shas = dso_verify._check_pack_integrity(pack_dir, extracted)
+        if not ok_pi:
+            raise PipelineError(EXIT_CHECK_FAIL, D5_INTEGRITY_REASON_MAP.get(pi_reason, pi_reason), pi_reason)
+        if "EVIDENCE_MANIFEST.json" not in file_shas:
+            raise PipelineError(EXIT_CHECK_FAIL, "MANIFEST_MISSING", "EVIDENCE_MANIFEST.json missing")
+        task_id, base_oid = pi_det["task_id"], str(pi_det["base_oid"]).lower()
+        checks.append({"name": "sha256sums", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": {"verified_files": len(file_shas)}})
+
+        defn_doc = _load_json_object(pack_dir / "definition.json", "definition.json")
+        authors_doc = _load_json_object(pack_dir / "authors.json", "authors.json")
+        em_doc = _load_json_object(pack_dir / "EVIDENCE_MANIFEST.json", "EVIDENCE_MANIFEST.json")
+        declared = {e["path"]: e["sha256"] for e in _normalize_stage_authors(authors_doc, task_id=task_id, base_oid=base_oid)}
+        _verify_d5_manifest_and_provenance(em_doc, pack_dir, file_shas, task_id=task_id)
+        checks.append({"name": "manifest_provenance", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": {"output_sha256": em_doc["d5_provenance"]["output_sha256"]}})
+
+        do_clone(repo_p, tmp_clone, td)
+        try:
+            _run_git_bounded(tmp_clone, ["checkout", "-q", base_oid])
+            patch_p = pack_dir / "author.patch"
+            if patch_p.read_bytes().strip():
+                _run_git_bounded(tmp_clone, ["apply", "--check", str(patch_p)])
+                _run_git_bounded(tmp_clone, ["apply", "--index", str(patch_p)])
+            tree_oid = _run_git_bounded(tmp_clone, ["write-tree"]).decode("utf-8").strip()
+            diff_raw = _run_git_bounded(tmp_clone, ["diff", "--name-only", "-z", base_oid]).split(b"\x00")
+            unt_raw = _run_git_bounded(tmp_clone, ["ls-files", "--others", "--exclude-standard", "-z"]).split(b"\x00")
+        except PipelineError as exc:
+            if exc.exit_code == EXIT_INTERNAL:
+                raise
+            raise PipelineError(EXIT_CHECK_FAIL, "PATCH_OR_AUTHORS_MISMATCH", exc.detail) from None
+
+        actual_changed = sorted({_normalize_repo_relpath(b.decode("utf-8")) for b in (*diff_raw, *unt_raw) if b})
+        if actual_changed != sorted(declared) or any(
+            not (pack_dir / "authors" / rel).is_file()
+            or not (tmp_clone / rel).is_file()
+            or (pack_dir / "authors" / rel).read_bytes() != (tmp_clone / rel).read_bytes()
+            or _sha256_bytes((tmp_clone / rel).read_bytes()) != want_sha
+            for rel, want_sha in declared.items()
+        ):
+            raise PipelineError(EXIT_CHECK_FAIL, "PATCH_OR_AUTHORS_MISMATCH", "author parity mismatch")
+        checks.append({"name": "patch_authors_parity", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": {"tree_oid": tree_oid, "author_count": len(declared)}})
+
+        expected_elig = evaluate_d5_eligibility(
+            actual_changed,
+            defn_doc,
+            linux_evidence=str(em_doc.get("linux_evidence")),
+            spec_review_gate=em_doc.get("spec_review_gate"),
+            verifier_tools=VERIFIER_TOOLS | compute_verifier_tools(repo_p),
+        )
+        if em_doc.get("d5_eligibility") != expected_elig:
+            raise PipelineError(EXIT_CHECK_FAIL, "ELIGIBILITY_MISMATCH", "d5_eligibility disagrees with pack contents")
+        checks.append({"name": "d5_eligibility", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.0, "details": expected_elig})
+
+    rep = _build_envelope(
+        subcommand="d5-check", base_oid=base_oid, candidate_sha=tree_oid,
+        overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks,
+    )
+    rep["task_id"] = task_id
+    return rep
+
+
+def _d5_check_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    return verify_d5_pack(repo=ns.repo, pack_path=ns.pack, temp_dir=ns.temp_dir)
 
 
 _POSTMAIN_ARG_SPECS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
@@ -3047,6 +3360,12 @@ def build_parser() -> argparse.ArgumentParser:
     for flags, kw in _POSTMAIN_ARG_SPECS:
         p_pm.add_argument(*flags, **kw)
 
+    p_d5 = sub.add_parser("d5-check", help="Offline read-only verification of DSO-PACK provenance, patch parity & D5 eligibility")
+    p_d5.add_argument("--repo", default=".")
+    p_d5.add_argument("--pack", required=True)
+    p_d5.add_argument("--temp-dir")
+    p_d5.add_argument("--json-out")
+
     return ap
 
 
@@ -3067,6 +3386,7 @@ def main(argv: list[str] | None = None) -> int:
         "template-init": _template_init_exec,
         "gate1": _gate1_exec,
         "postmain-verify": _postmain_verify_exec,
+        "d5-check": _d5_check_exec,
     }
     try:
         report = handlers[ns.subcommand](ns)
@@ -3095,6 +3415,8 @@ def main(argv: list[str] | None = None) -> int:
         out_p = Path(ns.json_out)
         out_p.parent.mkdir(parents=True, exist_ok=True)
         out_p.write_bytes((json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+    if report.get("next_warm_cmd"):
+        print("POSTMAIN_NEXT_WARM_CMD=" + " ".join(report["next_warm_cmd"]))
     print(f"AUD_PIPELINE sub={report['subcommand']} status={report['overall_status']} exit={report['exit_code']} sec={report['elapsed_sec']}")
     return int(report["exit_code"])
 

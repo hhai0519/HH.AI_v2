@@ -617,7 +617,7 @@ def test_fast_unit_g3r1_record_ledger_flush_fsync_and_toctou(tmp_path, monkeypat
 
     def spy_open(path, mode='r', *a, **kw):
         f = real_open(path, mode, *a, **kw)
-        if 'xb' in mode and str(path).endswith('.sha256'):
+        if 'xb' in mode and str(path).endswith('.tmp'):
             return WrappedFile(f)
         return f
 

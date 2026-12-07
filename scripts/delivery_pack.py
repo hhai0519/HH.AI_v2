@@ -28,6 +28,9 @@ import os
 import re
 import stat
 import sys
+import threading
+import time
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -50,6 +53,8 @@ DELIVERY_NAME = 'DELIVERY.txt'
 EXECUTOR_START_NAME = 'EXECUTOR-START.txt'
 PRESTART_NAME = 'PRESTART.txt'
 LEDGER_EXT = '.sha256'
+LEDGER_UNLINK_RETRY_ATTEMPTS = 5
+LEDGER_UNLINK_RETRY_DELAY_SEC = 0.05
 BASE_RE = re.compile(r'^[0-9a-f]{40}$')
 _WINDOWS_REPARSE_ATTR = 0x400
 _BLOCK3_CMD_RE = re.compile(r'.*scripts/prompt_intake\.py --task-id (\S+) --source (\S+) --sha256 (\S+)$')
@@ -449,20 +454,51 @@ def _read_ledger_entry(entry_path, missing_code='LEDGER_CORRUPT'):
     return sha
 
 
+def _unlink_temp_with_retry(path, *, attempts=LEDGER_UNLINK_RETRY_ATTEMPTS, delay_sec=LEDGER_UNLINK_RETRY_DELAY_SEC):
+    """Unlink staged temp file with bounded retry for Windows AV/indexer handle contention."""
+    for attempt in range(attempts):
+        try:
+            Path(path).unlink()
+            return True
+        except FileNotFoundError:
+            return True
+        except PermissionError:
+            if attempt + 1 < attempts:
+                time.sleep(delay_sec)
+        except OSError:
+            break
+    return False
+
+
 def record_delivery_ledger(ledger_dir, task_id, prompt_sha_upper, out_dir=None, prompt_path=None):
-    """Record <TASK_ID>.sha256 atomically via O_CREAT|O_EXCL before writing any pack file (S1 + M3)."""
+    """Record <TASK_ID>.sha256 atomically via temp(xb)+fsync+os.link before writing any pack file (TD-175).
+
+    Requires hard-link support on ledger_dir (NTFS/ext4; filesystems without link support fail closed with LEDGER_CORRUPT).
+    Orphan .tmp files from mid-flight termination do not affect correctness because readers inspect only <TASK_ID>.sha256.
+    """
     ldir = _validate_ledger_dir(ledger_dir, out_dir=out_dir, prompt_path=prompt_path)
     ldir.mkdir(parents=True, exist_ok=True)
     _require(not _has_reparse_or_symlink(ldir), 'LEDGER_UNSAFE_PATH')
     entry_path = ldir / (task_id + LEDGER_EXT)
+    tmp_name = f'.{task_id}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp'
+    tmp_path = ldir / tmp_name
     try:
-        with open(entry_path, 'xb') as f:
-            f.write((prompt_sha_upper + '\n').encode('ascii'))
-            f.flush()
-            os.fsync(f.fileno())
-    except FileExistsError:
-        existing = _read_ledger_entry(entry_path)
-        _require(existing == prompt_sha_upper, 'TASK_ID_SHA_CONFLICT')
+        try:
+            with open(tmp_path, 'xb') as f:
+                f.write((prompt_sha_upper + '\n').encode('ascii'))
+                f.flush()
+                os.fsync(f.fileno())
+        except OSError:
+            raise PackError('LEDGER_CORRUPT') from None
+        try:
+            os.link(str(tmp_path), str(entry_path))
+        except FileExistsError:
+            existing = _read_ledger_entry(entry_path)
+            _require(existing == prompt_sha_upper, 'TASK_ID_SHA_CONFLICT')
+        except OSError:
+            raise PackError('LEDGER_CORRUPT') from None
+    finally:
+        _unlink_temp_with_retry(tmp_path)
     return entry_path
 
 

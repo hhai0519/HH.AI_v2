@@ -1,11 +1,11 @@
 # 審查官管線統一 CLI 規格與操作手冊（`scripts/aud_pipeline.py`）
 
-- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a/R2b`＋`TD-031`）
+- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a/R2b`＋`TD-031`＋`D5/TD-037`＋`TD-172 T2c`）
 - 權威約束：對 `--repo` 嚴格唯讀；全部子行程一律透過 `scripts/bounded_process.py::run_bounded` 執行（禁止裸用 `subprocess.run`/`Popen`、`os.chdir`，亦絕不讀取或引用 `KILL_TREE_SIGNALLED`）。
 
 ---
 
-## 一、八個子命令與核心契約
+## 一、九個子命令與核心契約
 
 ### 1. `preflight-lint`
 - **最小成本優先（R2）**：依序先跑秒級唯讀與 AST 檢查，再進隔離複本狀態閘門：
@@ -39,6 +39,7 @@
 - **`TD-153`（1）＋`TD-157 (4)` 突變前檢核**：執行 `check_test_order_fast_first`（以 `name.lower().split("_")` 依底線區段精準比對 `FAST_NAME_HINTS`／`SLOW_NAME_HINTS`，避免 `junit`/`breakfast`/`helpful` 子字串誤判，同時保留 `fast_names` 覆寫）確保快速單元測試位於慢速整合測試之前，並在需要時先以相同 `--max-mutants`／`--qualname` 執行 Base `diff_ast_mutate.py --list`，寫入 `mutant_list_count`。
 - **`TD-157 (7)` `--test-map` 基準時間守衛（`check_test_map_baseline_budget`，預設 `120.0s`）**：傳入 `--test-map <json>` 時無任何繞過旗標，直接複用 `diff_ast_mutate.load_test_map`／`resolve_tests_for_file` 檢查變動非測試 `.py` 覆蓋（缺映射立即回 exit `1` `TEST_MAP_UNMAPPED`）；於隔離複本搭配與 `dso_verify`／`diff_ast_mutate` 一致之基準清潔環境（`_build_dso_baseline_env`，並經 `validate_external_dir` 與 `validate_temp_dir_max_path(..., 146)` 檢查 `--temp-dir`）執行 `pytest -q --durations=0`，逾 `--baseline-probe-timeout` 回 exit `3` `TEST_MAP_BASELINE_TIMEOUT`、非 0 回 exit `1` `TEST_MAP_BASELINE_FAILED`、實測超過 `--baseline-max-sec` 立即於建包前停下並回 exit `1` `TEST_MAP_BASELINE_EXCEEDED` 附上降序 `slowest_files`（由 `parse_pytest_durations_by_file` 解析）。
 - **`TD-127` 雙環境矩陣核對**：檢查 `--base-matrix-json` 與 `--cand-matrix-json`；若任一為 `NOT_RUN_PLATFORM` 且允許免除時，強制於 `EVIDENCE_MANIFEST.json` 寫入 `linux_evidence="PENDING_SO"`；若未帶 `--allow-not-run-platform` 則回 exit `1`。
+- **`D5／TD-037` `d5_provenance`、`VERIFIER_TOOLS` 機械閉包與 `d5_eligibility`（`C1`）**：`VERIFIER_TOOLS` 由 `compute_verifier_tools` 以 7 支 `VERIFIER_TOOL_ROOTS` 為根，透過 `_collect_verifier_deps` 機械掃描 `scripts/*.py` AST `Import`/`ImportFrom` 閉包加上 `scripts/dso_verify.py` 之 `Path / 'scripts/*.py'` 子行程呼叫目標自動推導（`873f4bb0` 共 30 支，涵蓋 `bounded_process.py`、`batch_sim.py`、`gate4_groups.py`、`production_template.py`、`audit_packet.py` 等），並由 `check_verifier_tools_closure` 防漏；`runs[]` 每筆附 `tool`/`tool_version`/`result`，頂層寫入 `d5_provenance`（含 `command`/`tool`/`tool_version`/`tool_sha256`/`input_shas`/`output_sha256 == _canonical_sha256(files)`/`result`）與 `d5_eligibility`（路徑先經 `_normalize_repo_relpath` 正規化；任中 `TOUCHES_VERIFIER_TOOL`、`RUNNER_UPDATE`、`LINUX_EVIDENCE_NOT_VERIFIED` 或 `SPEC_REVIEW_NOT_VERIFIED`［允許 `VERIFIED`/`EXEMPT`/`NOT_APPLICABLE`］即 `eligible=false`，並標註 `so_cadence_check="SO_RESPONSIBILITY_EVERY_5TH"` 供第二意見第 5 次輪迴與疑點覆寫判定）。
 - **可重現 ZIP（`build_reproducible_pack`）**：POSIX 字典序、`0o644` 權限、預設固定時間戳 `(1980, 1, 1, 0, 0, 0)`（`--zip-entry-time taiwan` 可切換為台灣時間戳以相容 `files_ready_v6.py` 之 Downloads 檢查），產出 `EVIDENCE_MANIFEST.json` 與 `SHA256SUMS.txt`；對 `..`/反斜線/冒號/symlink/Windows 保留字 fail-closed 回 exit `2`。
 - **`TD-153`（2）＋`A1`＋`TD-157 (6)/R2b` 雙環境 Step D**：當 `--run-dual-dso-verify` 啟用時，透過 `_run_host_dso_verify`（帶 `--work-parent`）與 `_run_docker_dso_verify`（透過 `git bundle` 精確保留 `base_oid`，並於 `finally:` 無條件 `docker cp`）各自執行 Base `scripts/dso_verify.py`，預設循序執行（`--parallel-dual` 為 opt-in），並由 `_check_dual_dso_parity` 驗證兩者皆 `VERIFIED`、`SURVIVED == 0`、`caught_timeout == 0`、`canonical_sha256`、`content_canonical_sha256` 與非空 `inputs` 全等。
 
@@ -71,7 +72,11 @@
   4. `_verify_postmain_ci_bindings`：呼叫 `parse_ci_artifacts` 並驗證 `run_json`（`head_sha`、`head_branch=="main"`、`event=="push"`、`name=="Verify"` 且 `path==".github/workflows/verify.yml"`、`id`/`run_attempt`）、兩 job 必存在相等（`id`/`run_id`/`run_attempt`/`head_sha`/`head_branch`/`workflow_name`）與兩份原始日誌皆含完整 40 碼 SHA 三行 checkout 形式（`ref:`、`rev-parse --verify --quiet <sha40>^{object}`、`checkout --progress --force <sha40>`）。
   5. `_run_postmain_audit_packet`：於隔離暫存執行 `audit_packet.py --checks --ci-branch main --expect-main candidate`，驗 `17/17 MATCH` 與 `R_MAIN`/`I_RUN` 明細。
   6. `_run_postmain_cap_count`：執行 `cap_count.py --from-git --ref <promoted_sha> --json`，驗 `d6.match is True`。
-  7. 收尾產出與安全清理：`postmain_summary.json` 收錄 8 輸入檔 `sha256`/`bytes` 與 `authority="MECHANICAL_POSTMAIN_CHECK_NOT_SOLE_VERDICT"`；支援原子寫入 `--out-dir`、可重現 `--out-zip`（附 `EVIDENCE_MANIFEST.json`＋`SHA256SUMS.txt`）及需明確 `--temp-dir` 且以原子 `os.rename` 測忙之 `--cleanup-stale-temp`（僅清 `hhai-postmain-*`、預設 `3600s` 年齡與 `0x400`/symlink 拒刪）。
+  7. 收尾產出與安全清理：`postmain_summary.json` 收錄 8 輸入檔 `sha256`/`bytes`、`next_warm_cmd`（`TD-172 T2c`：`['python', 'scripts/draft_precheck.py', '--warm-base-cache', '--source', str(repo_p), '--base-cache-dir', '<BASE_CACHE_DIR>', '--workdir', '<WARM_WORKDIR>', '--gate4-mode', 'grouped']`，無不存在之 `--uv-cache-dir` 旗標）與 `authority="MECHANICAL_POSTMAIN_CHECK_NOT_SOLE_VERDICT"`；通過時亦於回報 stdout 輸出 `POSTMAIN_NEXT_WARM_CMD=...` 並寫入信封與 `closeout_stage`；支援原子寫入 `--out-dir`、可重現 `--out-zip`（附 `EVIDENCE_MANIFEST.json`＋`SHA256SUMS.txt`）及需明確 `--temp-dir` 且以原子 `os.rename` 測忙之 `--cleanup-stale-temp`（僅清 `hhai-postmain-*`、預設 `3600s` 年齡與 `0x400`/symlink 拒刪）。
+
+### 9. `d5-check`（`D5／TD-037`＋`C2`：DSO-PACK 離線唯讀抽驗與溯源驗算，禁寫快取）
+- **嚴格唯讀隔離設計（`C2` 實測定案）**：Windows 上若以 `git clone --shared --no-checkout` 在暫存複本執行 `apply --index`/`write-tree`，Git 的 `freshen_loose_object()` 會對 `--repo/.git/objects` 內鬆散物件呼叫 `utime` 推進 `st_mtime_ns`；因此 `_default_d5_clone` 固定呼叫 `_clone_isolated(..., extra_args=("--no-checkout",))`（`git clone -q --no-local --no-checkout --template=`），實測前後 `--repo/.git` 逐檔 SHA-256、大小與 `st_mtime_ns` 零差異（`NOLOCAL_DIFF_COUNT=0`）。
+- **五段 Fail-Closed 檢核**：(1) `safe_archive`（複用 `dso_verify.safe_extract_zip`＋額外阻擋 `.pyo` 回 `BYTECODE_IN_PACK`）；(2) `sha256sums`（複用 `dso_verify._check_pack_integrity`＋缺 manifest 回 `MANIFEST_MISSING`）；(3) `manifest_provenance`（`_verify_d5_manifest_and_provenance` 驗 `schema_version`、`files` 位元組、64-hex `tool_sha256`、`input_shas` 與 `output_sha256 == _canonical_sha256(files)`）；(4) `patch_authors_parity`（於 `--no-local` 隔離 clone 檢出 `base_oid`、套用 `author.patch`、`write-tree` 並逐位元組比對 `authors/` 與 `authors.json`）；(5) `d5_eligibility`（以 `VERIFIER_TOOLS | compute_verifier_tools(repo_p)` 重算並核對一致性，不符回 `ELIGIBILITY_MISMATCH`）。`store_stage_cache` 禁存 `"d5-check"`。
 
 ---
 
@@ -93,6 +98,7 @@ JSON 報告強制包含 15 項頂層欄位（無值填 `null`）：
 
 - 複用 `scripts/draft_precheck.py` 之信封格式：`schema_version=1`、`cache_kind="aud_pipeline:<subcommand>"`、`cache_key`、`source_payload_sha256`、`created_at_utc`、`payload`（`mkstemp`＋`fsync`＋`os.replace` 原子寫入）。
 - **候選端強制綁定 `tested_tree_oid`（B-M3／B-M5）**：以 `git apply --index`（確保修改與新增檔案皆入 index）＋`git write-tree` 取得全樹 `tested_tree_oid` 並納入 `cache_key`，消除任何跨檔 import 假綠。
-- **禁快取規則**：`--cache-dir` 預設關閉且不得位於 `--repo`／`--workdir`／`W2`／`PACK` 內；`dso-pack`、`template-init`、`ablate`、`gate1`、`postmain-verify`、任一 `exit_code != 0`、`NOT_RUN_PLATFORM`、`PASS_WITH_PARALLEL_INTERFERENCE` 或 `SCREEN_PASS_NOT_DELIVERY_READY` 一律禁寫快取。
+- **禁快取規則**：`--cache-dir` 預設關閉且不得位於 `--repo`／`--workdir`／`W2`／`PACK` 內；`dso-pack`、`d5-check`、`template-init`、`ablate`、`gate1`、`postmain-verify`、任一 `exit_code != 0`、`NOT_RUN_PLATFORM`、`PASS_WITH_PARALLEL_INTERFERENCE` 或 `SCREEN_PASS_NOT_DELIVERY_READY` 一律禁寫快取。
+- **`S1` Docker 突變前置非 root 規範（`M-261207-1546-SO-1` 第三節／`TD-144`）**：於 Docker 執行 `diff_ast_mutate.py` 前置突變檢核時固定使用非 root 身分（`--user 1000:1000 -e PYTHONPYCACHEPREFIX=/tmp/pyc -e HOME=/tmp`），因 root 可讀取 `chmod 000` 目錄會觸發 gateway 測試自 skip；設 `PYTHONPYCACHEPREFIX=/tmp/pyc` 亦可避免非 root 無法寫入系統 `.pyc` 目錄造成的 47% 慢化。正式交付證據仍嚴格以最終雙環境 Base `dso_verify.py` 為準。
 - **Windows `--work-parent`／`--temp-dir` 長度提醒**：Windows `MAX_PATH=240` 三層巢狀路徑守衛要求呼叫端提供短純 ASCII `--work-parent`／`--temp-dir`（建議 `<= 35` 字元，例如 `C:\tmp\work`）；`scripts/tests/test_aud_pipeline.py` 之相關測試改以獨立於呼叫端 `TEMP`/`TMP` 之自建短 ASCII 根目錄執行，即使環境 `TEMP`/`TMP` 長達 150 字元仍可穩定通過。
 - **`B3` 執行紀律**：長時驗證命令（如 `pytest`、雙環境 `dso_verify.py`）一律於審查官主對話直接透過背景任務＋完成通知執行，不使用 Swarm helper 輪詢，嚴守審查官與執行端資源隔離規範。

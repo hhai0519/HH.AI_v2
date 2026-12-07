@@ -1515,6 +1515,22 @@
      "unit_bytes": 2388
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0040.md",
+   "batch": "B117-D5-TD037-MANIFEST-HARDEN-R1-261207",
+   "checkpoint_oid": "873f4bb01075587b88e0c5ec7ff5d4ebd2e5f1bf",
+   "file_sha256": "adb04fdcab8a57822e20cfec7f024ac1c2cd0024af1b8137463ac2e1b2649980",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD157-R2B-GATE1-SCREEN-R1-261204",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "b31e5b894aa18ff789c5e6b8cfdf76361c92d7de9ca05224d41e33fb52116ef0",
+     "unit_bytes": 1818
+    }
+   ]
   }
  ]
 }

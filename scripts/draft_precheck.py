@@ -66,6 +66,11 @@ CACHE_ENV_VARS = (
     'NO_COLOR', 'TERM', 'COLUMNS', 'LANG', 'LC_ALL', 'TZ',
 )
 CACHE_GIT_CONFIG_KEYS = ('core.autocrlf', 'core.eol', 'core.symlinks')
+RUNTIME_ENV_SAFE_DIFF_KEYS = (
+    'os', 'sys_platform', 'python_version', 'python_executable',
+    'git_version', 'node_version', 'encoding_env', 'env_vars', 'clone_git_config',
+)
+_WIN_DRIVE_RX = re.compile(r'^([a-z]):')
 FINGERPRINT_TOOLS = (
     'draft_precheck.py', 'check_consistency.py', 'execution_record.py', 'fingerprint.py',
     'verify_all.py', 'generate_rule_traceability.py', 'impact_scan.py', 'history_guard.py',
@@ -183,7 +188,7 @@ def fail_ids(log_bytes):
 def fingerprint(source, patch, plan, scripts_dir, workspace, *, definition=None, prompt=None):
     tools = [scripts_dir / name for name in FINGERPRINT_TOOLS]
     tool_h=sha(json.dumps({p.name:sha_file(p) for p in tools},sort_keys=True).encode('utf8'))
-    env_data={'os':platform.platform(),'python':sys.version, 'python_executable':sys.executable,
+    env_data={'os':platform.platform(),'python':sys.version, 'python_executable':_normalize_python_executable(sys.executable),
               'uid':getattr(os,'getuid',lambda:None)(), 'cwd_path_bytes':len(str(workspace).encode()),
               'git': cmd(['git','--version'],source)[1].decode('utf-8','replace').strip(),
               'node': cmd(['node','--version'],source)[1].decode('utf-8','replace').strip()}
@@ -295,6 +300,20 @@ def _build_verify_all_env(base_env, *, work, clone_name, gate4_mode):
     return env
 
 
+def _normalize_python_executable(path_str, *, is_windows=None):
+    """Normalize Windows ASCII drive prefix C:/c: without calling Path.resolve()."""
+    win = sys.platform.startswith('win') if is_windows is None else bool(is_windows)
+    if win and isinstance(path_str, str):
+        return _WIN_DRIVE_RX.sub(lambda m: m.group(1).upper() + ':', path_str)
+    return path_str
+
+
+def _extract_runtime_env_summary(runtime_env):
+    if not isinstance(runtime_env, dict):
+        return {}
+    return {k: runtime_env[k] for k in RUNTIME_ENV_SAFE_DIFF_KEYS if k in runtime_env}
+
+
 def _base_cache_key_parts(*, base_oid, base_tree_oid, baseclone, gate4_mode, groups_n, effective_timeout, verify_env):
     """Build Unified Cache Contract v1 key structure for base_verify_all."""
     self_path = Path(__file__).resolve()
@@ -318,7 +337,7 @@ def _base_cache_key_parts(*, base_oid, base_tree_oid, baseclone, gate4_mode, gro
         'os': platform.platform(),
         'sys_platform': sys.platform,
         'python_version': platform.python_version(),
-        'python_executable': sys.executable,
+        'python_executable': _normalize_python_executable(sys.executable),
         'git_version': cmd(['git', '--version'], bc)[1].decode('utf-8', 'replace').strip(),
         'node_version': (None, out_node.decode('utf-8', 'replace').strip())[rc_node == PASS_RC],
         'encoding_env': {
@@ -541,6 +560,42 @@ def _diagnose_base_cache_miss(cache_dir, base_tree_oid, key_component_shas):
         except (DraftError, OSError, UnicodeDecodeError, ValueError, TypeError, KeyError, AttributeError):
             return 'CORRUPT_OR_MODE_MISMATCH'
     return 'NO_MATCHING_BASE_TREE'
+
+
+def _diagnose_runtime_env_diffs(cache_dir, base_tree_oid, current_runtime_env):
+    cdir = Path(cache_dir)
+    if not cdir.is_dir():
+        return []
+    curr_summary = _extract_runtime_env_summary(current_runtime_env)
+    for p in sorted(
+        (x for x in cdir.iterdir() if x.is_file(follow_symlinks=False) and BASE_CACHE_ENTRY_RX.fullmatch(x.name)),
+        key=lambda x: (x.stat().st_mtime_ns, x.name),
+        reverse=True,
+    ):
+        try:
+            require(p.stat().st_size <= MAX_BASE_CACHE_BYTES, 'C')
+            payload = json.loads(p.read_bytes().decode('utf-8'))['payload']
+            other_summary = payload.get('runtime_env_summary')
+            if payload.get('base_tree_oid') == base_tree_oid and isinstance(other_summary, dict):
+                return [
+                    {'key': k, 'cached': other_summary.get(k), 'current': curr_summary.get(k)}
+                    for k in RUNTIME_ENV_SAFE_DIFF_KEYS
+                    if other_summary.get(k) != curr_summary.get(k)
+                ]
+        except (DraftError, OSError, UnicodeDecodeError, ValueError, TypeError, KeyError, AttributeError):
+            return []
+    return []
+
+
+def _format_runtime_env_diff_lines(diffs):
+    def _d(v):
+        return json.dumps(v, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+
+    return [f'BASE_CACHE_RUNTIME_ENV_DIFF key={it["key"]} cached={_d(it.get("cached"))} current={_d(it.get("current"))}' for it in (diffs or ())]
+
+
+def _base_cache_miss_hint(miss_reason):
+    return 'NO_WARM_CACHE_FOR_BASE_TREE' if miss_reason == 'NO_MATCHING_BASE_TREE' else None
 
 
 def store_base_cache(cache_dir, cache_key, *, payload):
@@ -1111,7 +1166,8 @@ def _run_or_load_base_verify(work, base, base_tree_oid, base_env, *, gate4_mode,
     )
     cache_key = _canonical_sha256(parts)
     comp_shas = _key_component_shas(parts)
-    stored_sha, warn, miss_reason, waited_sec = None, None, None, 0.0
+    stored_sha, warn, miss_reason, miss_hint, waited_sec = None, None, None, None, 0.0
+    runtime_env_diffs = []
     cached = try_load_base_cache(cache_dir, cache_key, gate4_mode=gate4_mode) if cache_dir else None
     if cached is not None:
         lock_outcome = 'CACHE_HIT_NO_LOCK'
@@ -1124,6 +1180,9 @@ def _run_or_load_base_verify(work, base, base_tree_oid, base_env, *, gate4_mode,
         src_sha = None
     else:
         miss_reason = _diagnose_base_cache_miss(cache_dir, base_tree_oid, comp_shas)
+        miss_hint = _base_cache_miss_hint(miss_reason)
+        if 'runtime_env' in miss_reason:
+            runtime_env_diffs = _diagnose_runtime_env_diffs(cache_dir, base_tree_oid, parts.get('runtime_env'))
         lock_res = acquire_base_cache_lock(
             cache_dir, cache_key, gate4_mode=gate4_mode, wait_sec=lock_wait_sec
         )
@@ -1158,6 +1217,7 @@ def _run_or_load_base_verify(work, base, base_tree_oid, base_env, *, gate4_mode,
                             'base_oid': base, 'base_tree_oid': base_tree_oid,
                             'gate4_mode': gate4_mode, 'gate4_groups_n': groups_n,
                             'key_component_shas': comp_shas,
+                            'runtime_env_summary': _extract_runtime_env_summary(parts.get('runtime_env')),
                             'base_rc': PASS_RC, 'base_gate': base_gate,
                             'base_log_sha256': base_gate['LOG_SHA256'],
                             'base_log_b64': base64.b64encode(base_log.read_bytes()).decode('ascii'),
@@ -1171,6 +1231,7 @@ def _run_or_load_base_verify(work, base, base_tree_oid, base_env, *, gate4_mode,
         'enabled': bool(cache_dir), 'hit': bool(cached), 'stored': bool(stored_sha),
         'cache_key': cache_key, 'warning': warn, 'source_payload_sha256': src_sha,
         'lock_outcome': lock_outcome, 'waited_sec': waited_sec, 'miss_reason': miss_reason,
+        'miss_hint': miss_hint, 'runtime_env_diffs': runtime_env_diffs,
     }
     return base_rc, base_gate, cache_info
 
@@ -1388,6 +1449,10 @@ def execute_warm_base_cache(ns):
     print('BASE_WARM_LOCK=' + str(cache_info['lock_outcome']))
     if cache_info.get('miss_reason'):
         print('BASE_WARM_MISS_REASON=' + str(cache_info['miss_reason']))
+    if cache_info.get('miss_hint'):
+        print('BASE_CACHE_HINT=' + str(cache_info['miss_hint']))
+    for diff_line in _format_runtime_env_diff_lines(cache_info.get('runtime_env_diffs')):
+        print(diff_line)
     print('BASE_WARM_RESULT_JSON_SHA256=' + sha_file(final))
     print('BASE_WARM_ELAPSED_SEC=' + f'{elapsed_sec:.3f}')
     return PASS_RC
@@ -1507,6 +1572,10 @@ def execute(ns):
           f'stored:{str(bool(bc_info.get("stored"))).lower()}')
     if bc_info.get('miss_reason'):
         print('BASE_CACHE_MISS_REASON=' + str(bc_info['miss_reason']))
+    if bc_info.get('miss_hint'):
+        print('BASE_CACHE_HINT=' + str(bc_info['miss_hint']))
+    for diff_line in _format_runtime_env_diff_lines(bc_info.get('runtime_env_diffs')):
+        print(diff_line)
     if bc_info.get('warning'):
         print('BASE_CACHE_WARNING=' + str(bc_info['warning']))
     for key in ('BASE_OID', 'AUTHOR_SHA256', 'PLAN_SHA256', 'TOOL_SHA256', 'ENV_SHA256', 'CACHE_KEY_SHA256'):
