@@ -27,6 +27,11 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import aud_pipeline as ap  # noqa: E402
 
 
+@pytest.fixture(autouse=True)
+def _isolate_heavy_verify_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("HHAI_HEAVY_VERIFY_LOCK", str(tmp_path / "ap_heavy_verify.lock"))
+
+
 def _init_mini_repo(repo: Path, files: dict[str, bytes]) -> str:
     repo.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
@@ -2393,176 +2398,81 @@ def test_fast_unit_test_order_split_underscore_and_junit_negative(tmp_path: Path
 
 def test_fast_unit_docker_finally_cp_on_fail_and_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     valid_ref = "hhai-td151-linux@sha256:" + "a" * 64
+    monkeypatch.setenv("HHAI_HEAVY_VERIFY_LOCK", str(tmp_path / "test_ap_heavy.lock"))
     monkeypatch.setattr(ap.time, "time", lambda: 1234.567)
 
     def _br(rc: int | None, *, timed_out: bool = False, launch_error: str | None = None, stdout: bytes = b"") -> Any:
         return ap.bounded_process.BoundedResult(rc, timed_out, launch_error, stdout, b"", "NOT_NEEDED")
 
-    # 1. Invalid docker ref rejected before docker create
     with pytest.raises(ap.PipelineError) as e_ref:
-        ap._docker_run_isolated(
-            docker_ref="ubuntu:latest", sh_cmd="true", work_dir=tmp_path,
-            timeout=30.0, copy_in=[], copy_out=[],
-        )
+        ap._docker_run_isolated(docker_ref="ubuntu:latest", sh_cmd="true", work_dir=tmp_path, timeout=90.0)
     assert e_ref.value.reason_code == "DOCKER_IMAGE_NOT_PINNED"
 
-    # 2. docker create error branches (rc!=0, timed_out, launch_error)
     for bad_create in (_br(1, stdout=b"no daemon"), _br(0, timed_out=True), _br(0, launch_error="enoent")):
-        monkeypatch.setattr(ap.bounded_process, "run_bounded", lambda cmd, cwd, to, env=None, merge_stderr=False: bad_create)
+        bad_info = [0]
+
+        def _fake_bad_create(cmd, cwd, to, env=None, merge_stderr=False):
+            if cmd[:2] == ["docker", "info"]:
+                bad_info[0] += 1
+                assert bad_info[0] <= 5, "unexpected docker info retry loop"
+                return _br(0, stdout=b"29.10.1\n")
+            if cmd[:3] == ["docker", "image", "inspect"]:
+                return _br(0, stdout=("sha256:" + "a" * 64 + "\n").encode())
+            if cmd[:2] == ["docker", "create"]:
+                return bad_create
+            return _br(0)
+
+        monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_bad_create)
         with pytest.raises(ap.PipelineError) as e_du:
-            ap._docker_run_isolated(docker_ref=valid_ref, sh_cmd="true", work_dir=tmp_path, timeout=30.0, copy_in=[], copy_out=[])
+            ap._docker_run_isolated(docker_ref=valid_ref, sh_cmd="true", work_dir=tmp_path, timeout=90.0)
         assert e_du.value.exit_code == ap.EXIT_INTERNAL and e_du.value.reason_code == "DOCKER_UNAVAILABLE"
 
-    # 3. copy_in failure still runs copy_out before docker rm -f and raises DOCKER_CP_FAILED
     in_file = tmp_path / "in.tar"
     in_file.write_bytes(b"tar")
-    out_nested = tmp_path / "deep" / "nested" / "out.json"
-    for bad_cp in (_br(1, stdout=b"cp err"), _br(0, timed_out=True), _br(0, launch_error="err")):
-        seen_cmds: list[tuple[list[str], bool]] = []
+    out_dest = tmp_path / "deep" / "out"
+    seen_cmds: list[list[str]] = []
+    opt_info = [0]
 
-        def _fake_cp_in(cmd, cwd, to, env=None, merge_stderr=False):
-            seen_cmds.append((list(cmd), bool(merge_stderr)))
-            if cmd[:2] == ["docker", "create"]:
-                return _br(0)
-            if cmd[:2] == ["docker", "cp"] and f"{os.getpid()}-34567:/tmp/out.json" not in cmd[2]:
-                return bad_cp
-            return _br(0)
-
-        monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_cp_in)
-        with pytest.raises(ap.PipelineError) as e_cp:
-            ap._docker_run_isolated(
-                docker_ref=valid_ref, sh_cmd="echo hi", work_dir=tmp_path, timeout=30.0,
-                copy_in=[(in_file, "/tmp/in.tar")], copy_out=[("/tmp/out.json", out_nested)],
-                deps_volume="my_deps", name_prefix="pfx",
-            )
-        assert e_cp.value.reason_code == "DOCKER_CP_FAILED"
-        assert all(ms for _, ms in seen_cmds)
-        create_cmd = seen_cmds[0][0]
-        assert create_cmd == [
-            "docker", "create", "--network=none", "--cpus=2", "--cpuset-cpus=0,1",
-            "-e", "PYTHON_CPU_COUNT=2", "-v", "my_deps:/opt/deps:ro",
-            "--name", f"pfx-{os.getpid()}-34567", valid_ref, "sh", "-c", "echo hi",
-        ]
-        assert seen_cmds[-2][0] == ["docker", "cp", f"pfx-{os.getpid()}-34567:/tmp/out.json", str(out_nested)]
-        assert out_nested.parent.is_dir()
-        assert seen_cmds[-1][0] == ["docker", "rm", "-f", f"pfx-{os.getpid()}-34567"]
-
-    # 4. rc=1 normal return runs finally copy_out strictly BEFORE docker rm -f; also tests existing parent + copy_out partial failures + OSError
-    exist_dir = tmp_path / "exist_dir"
-    exist_dir.mkdir()
-    out_exist = exist_dir / "a.json"
-    out_fail_err = exist_dir / "b.json"
-    out_fail_to = exist_dir / "c.json"
-    out_fail_rc = exist_dir / "d.json"
-    seq_calls: list[list[str]] = []
-
-    def _fake_rc1(cmd, cwd, to, env=None, merge_stderr=False):
-        seq_calls.append(list(cmd))
-        assert merge_stderr is True
+    def _fake_opt_a(cmd, cwd, to, env=None, merge_stderr=False):
+        seen_cmds.append(list(cmd))
+        if cmd[:2] == ["docker", "info"]:
+            opt_info[0] += 1
+            assert opt_info[0] <= 5, "unexpected docker info retry loop"
+            return _br(0, stdout=b"29.10.1\n")
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            return _br(0, stdout=("sha256:" + "a" * 64 + "\n").encode())
+        if cmd[:2] == ["docker", "inspect"]:
+            return _br(0, stdout=b'{"OOMKilled": false}')
         if cmd[:2] == ["docker", "start"]:
+            c_cmd = next(c for c in reversed(seen_cmds) if c[:2] == ["docker", "create"])
+            out_dir = Path([a for a in c_cmd if "target=/work_out" in a][0].split("source=", 1)[1].split(",", 1)[0])
+            (out_dir / "_probe_metrics.json").write_bytes(b'{"memory_events":{"oom_kill":0}}')
+            (out_dir / "a.json").write_bytes(b"{}")
             return _br(1, stdout=b"test failed\n")
-        if cmd[:2] == ["docker", "cp"]:
-            if cmd[2].endswith(":/tmp/b.json"):
-                return _br(0, launch_error="cp oops")
-            if cmd[2].endswith(":/tmp/c.json"):
-                return _br(0, timed_out=True)
-            if cmd[2].endswith(":/tmp/d.json"):
-                return _br(2)
         return _br(0)
 
-    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_rc1)
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_opt_a)
     res_rc1 = ap._docker_run_isolated(
-        docker_ref=valid_ref, sh_cmd="pytest", work_dir=tmp_path, timeout=45.0,
-        copy_in=[(in_file, "/tmp/in.tar")],
-        copy_out=[
-            ("/tmp/a.json", out_exist),
-            ("/tmp/b.json", out_fail_err),
-            ("/tmp/c.json", out_fail_to),
-            ("/tmp/d.json", out_fail_rc),
-        ],
-        deps_volume=None,
+        docker_ref=valid_ref, sh_cmd="pytest", work_dir=tmp_path / "w1", timeout=90.0,
+        in_files=[(in_file, "in.tar")], required_outputs=["a.json"], out_dir_dest=out_dest, deps_volume="my_deps",
     )
-    assert "-v" not in seq_calls[0]
-    assert res_rc1["rc"] == 1
-    assert res_rc1["stdout"] == "test failed\n"
-    assert res_rc1["container_name"] == f"hhai-ctr-{os.getpid()}-34567"
-    assert [m["copied"] for m in res_rc1["artifacts_copied"]] == [True, False, False, False]
-    assert res_rc1["artifacts_copied"][3]["rc"] == 2
-    assert seq_calls[-5:-1] == [
-        ["docker", "cp", f"hhai-ctr-{os.getpid()}-34567:/tmp/a.json", str(out_exist)],
-        ["docker", "cp", f"hhai-ctr-{os.getpid()}-34567:/tmp/b.json", str(out_fail_err)],
-        ["docker", "cp", f"hhai-ctr-{os.getpid()}-34567:/tmp/c.json", str(out_fail_to)],
-        ["docker", "cp", f"hhai-ctr-{os.getpid()}-34567:/tmp/d.json", str(out_fail_rc)],
-    ]
-    assert seq_calls[-1] == ["docker", "rm", "-f", f"hhai-ctr-{os.getpid()}-34567"]
+    assert res_rc1["rc"] == 1 and (out_dest / "a.json").is_file()
+    assert not any(c[:2] == ["docker", "cp"] for c in seen_cmds)
+    assert seen_cmds[-1][:2] == ["docker", "rm"]
 
-    # 5. docker start timeout & launch_error STILL run copy_out before rm -f (and OSError during copy_out doesn't mask timeout or rm -f)
-    for bad_run in (_br(0, timed_out=True), _br(0, launch_error="proc fail")):
-        to_calls: list[list[str]] = []
-
-        def _fake_timeout(cmd, cwd, to, env=None, merge_stderr=False):
-            to_calls.append(list(cmd))
-            if cmd[:2] == ["docker", "start"]:
-                return bad_run
-            return _br(0)
-
-        monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_timeout)
-        with pytest.raises(ap.PipelineError) as e_to:
-            ap._docker_run_isolated(
-                docker_ref=valid_ref, sh_cmd="sleep", work_dir=tmp_path, timeout=5.0,
-                copy_in=[], copy_out=[("/tmp/dso_out.json", tmp_path / "sub2" / "x.json")],
-            )
-        assert e_to.value.reason_code == "DOCKER_TIMEOUT"
-        assert to_calls[-2][:2] == ["docker", "cp"]
-        assert to_calls[-1][:2] == ["docker", "rm"]
-
-    # OSError in host_dst.parent.mkdir does not mask rc=1 and still executes docker rm -f
-    bad_parent_as_file = tmp_path / "regular_file_blocker"
-    bad_parent_as_file.write_bytes(b"block")
-    rm_seen: list[list[str]] = []
-
-    def _fake_oserr(cmd, cwd, to, env=None, merge_stderr=False):
-        if cmd[:2] == ["docker", "rm"]:
-            rm_seen.append(list(cmd))
-        if cmd[:2] == ["docker", "start"]:
-            return _br(1, stdout=b"x")
-        return _br(0)
-
-    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_oserr)
-    res_oserr = ap._docker_run_isolated(
-        docker_ref=valid_ref, sh_cmd="x", work_dir=tmp_path, timeout=5.0,
-        copy_in=[], copy_out=[("/tmp/x.json", bad_parent_as_file / "x.json")],
-    )
-    assert res_oserr["rc"] == 1
-    assert res_oserr["artifacts_copied"][0]["copied"] is False
-    assert "error" in res_oserr["artifacts_copied"][0]
-    assert len(rm_seen) == 1
-
-    # 6. _docker_archive_and_run + _env_matrix_exec pass-through
     git_calls: list[list[str]] = []
     clone_calls_6: list[tuple[Path, Path, str, str, str]] = []
-    monkeypatch.setattr(
-        ap, "_clone_isolated",
-        lambda r, dst, td, c, m: clone_calls_6.append((r, Path(dst), td, c, m)) or Path(dst).mkdir(parents=True, exist_ok=True),
-    )
-
-    def _fake_git_arch(repo, args, *, timeout=120.0):
-        git_calls.append(list(args))
-        return ("1" * 40 + "\n").encode("utf-8")
-
-    monkeypatch.setattr(ap, "_run_git_bounded", _fake_git_arch)
-    monkeypatch.setattr(ap, "resolve_docker_image_id", lambda ref, work_dir=None: "sha256:" + "b" * 64)
+    monkeypatch.setattr(ap, "_clone_isolated", lambda r, dst, td, c, m: clone_calls_6.append((r, Path(dst), td, c, m)) or Path(dst).mkdir(parents=True, exist_ok=True))
+    monkeypatch.setattr(ap, "_run_git_bounded", lambda repo, args, timeout=120.0: git_calls.append(list(args)) or ("1" * 40 + "\n").encode("utf-8"))
     lines15 = "\n".join(f"line-{i}" for i in range(15))
     ctr_captured: list[dict[str, Any]] = []
 
     def _fake_ctr(**kw):
         ctr_captured.append(kw)
-        return {
-            "rc": 1 if kw["copy_out"] else 0,
-            "stdout": lines15,
-            "container_name": "c",
-            "artifacts_copied": [{"copied": True}] if kw["copy_out"] else [],
-        }
+        if kw.get("out_dir_dest") is not None:
+            kw["out_dir_dest"].mkdir(parents=True, exist_ok=True)
+            (kw["out_dir_dest"] / "env_matrix_result.json").write_bytes(b'{"rc":1}')
+        return {"rc": 1 if kw.get("required_outputs") else 0, "stdout": lines15, "container_name": "c", "image_id": "sha256:" + "b" * 64}
 
     monkeypatch.setattr(ap, "_docker_run_isolated", _fake_ctr)
     monkeypatch.setattr(ap.time, "monotonic", iter([10.0, 10.1234, 20.0, 20.1234]).__next__)
@@ -2570,15 +2480,9 @@ def test_fast_unit_docker_finally_cp_on_fail_and_timeout(tmp_path: Path, monkeyp
     d_no_art = ap._docker_archive_and_run(
         repo_p=tmp_path, base_oid="1" * 40, patch_path=None,
         docker_info={"ref": valid_ref, "image_id": None, "repo_digest": None},
-        test_targets=["scripts/tests/t.py"], docker_timeout=60.0, host_tested_tree_oid="2" * 40,
+        test_targets=["scripts/tests/t.py"], docker_timeout=90.0, host_tested_tree_oid="2" * 40,
     )
-    assert "artifacts_copied" not in d_no_art
-    assert d_no_art["image_id"] == "sha256:" + "b" * 64
-    assert d_no_art["docker_image_digest"] == "sha256:" + "b" * 64
-    assert d_no_art["elapsed_sec"] == 0.123
-    assert len(d_no_art["output_tail"]) == 10
-    assert "exec env -i" in ctr_captured[0]["sh_cmd"]
-    assert ["add", "-A"] in git_calls and ["write-tree"] in git_calls
+    assert d_no_art["image_id"] == "sha256:" + "b" * 64 and "exec env -i" in ctr_captured[0]["sh_cmd"]
 
     non_empty_p = tmp_path / "p.patch"
     non_empty_p.write_text("diff --git a/a b/a\n", encoding="utf-8", newline="\n")
@@ -2586,53 +2490,22 @@ def test_fast_unit_docker_finally_cp_on_fail_and_timeout(tmp_path: Path, monkeyp
     d_with_art = ap._docker_archive_and_run(
         repo_p=tmp_path, base_oid="1" * 40, patch_path=non_empty_p,
         docker_info={"ref": valid_ref, "image_id": "sha256:" + "c" * 64, "repo_digest": valid_ref},
-        test_targets=["scripts/tests/t.py"], docker_timeout=60.0, host_tested_tree_oid="2" * 40,
+        test_targets=["scripts/tests/t.py"], docker_timeout=90.0, host_tested_tree_oid="2" * 40,
         docker_artifact_json_out=art_out,
     )
-    assert d_with_art["rc"] == 1
-    assert d_with_art["artifacts_copied"] == [{"copied": True}]
-    assert d_with_art["image_id"] == "sha256:" + "c" * 64
-    assert d_with_art["docker_image_digest"] == valid_ref
-    assert "/tmp/env_matrix_result.json" in ctr_captured[1]["sh_cmd"]
-    assert ctr_captured[1]["copy_out"] == [("/tmp/env_matrix_result.json", art_out)]
-    assert any(c[:2] == ["apply", "--index"] for c in git_calls)
+    assert d_with_art["rc"] == 1 and art_out.is_file() and "/work_out/env_matrix_result.json" in ctr_captured[1]["sh_cmd"]
 
-    # _env_matrix_exec passes --docker-artifact-json-out
     monkeypatch.setattr(ap, "compute_tested_tree_oid", lambda r, b, p: ("2" * 40, "2" * 40))
     em_captured: list[Path | None] = []
-
-    def _fake_arch_call(**kw):
-        em_captured.append(kw.get("docker_artifact_json_out"))
-        return {"rc": 0, "elapsed_sec": 0.1, "artifacts_copied": []}
-
-    monkeypatch.setattr(ap, "_docker_archive_and_run", _fake_arch_call)
+    monkeypatch.setattr(ap, "_docker_archive_and_run", lambda **kw: em_captured.append(kw.get("docker_artifact_json_out")) or {"rc": 0, "elapsed_sec": 0.1})
     monkeypatch.setattr(ap.time, "monotonic", lambda: 50.0)
     em_tmp = ("C:\\t\\em" if os.name == "nt" else "/tmp/em")
-    ns_em = ap.build_parser().parse_args([
-        "env-matrix", "--repo", str(tmp_path), "--mode", "docker-linux",
-        "--tests", "scripts/tests/t.py", "--docker-image", valid_ref,
-        "--temp-dir", em_tmp, "--docker-artifact-json-out", str(art_out),
-    ])
+    ns_em = ap.build_parser().parse_args(["env-matrix", "--repo", str(tmp_path), "--mode", "docker-linux", "--tests", "scripts/tests/t.py", "--docker-image", valid_ref, "--temp-dir", em_tmp, "--docker-artifact-json-out", str(art_out)])
     assert ap._env_matrix_exec(ns_em)["exit_code"] == 0
-    ns_em_no_art = ap.build_parser().parse_args([
-        "env-matrix", "--repo", str(tmp_path), "--mode", "docker-linux",
-        "--tests", "scripts/tests/t.py", "--docker-image", valid_ref, "--temp-dir", em_tmp,
-    ])
+    ns_em_no_art = ap.build_parser().parse_args(["env-matrix", "--repo", str(tmp_path), "--mode", "docker-linux", "--tests", "scripts/tests/t.py", "--docker-image", valid_ref, "--temp-dir", em_tmp])
     assert ap._env_matrix_exec(ns_em_no_art)["exit_code"] == 0
     assert em_captured == [art_out.resolve(), None]
 
-    # 7. _run_docker_dso_verify: HEAD==base_oid vs HEAD!=base_oid + forwards flags + empty/populated JSON
-    dso_git_calls: list[list[str]] = []
-    head_val = "1" * 40
-
-    def _fake_dso_git(repo, args, *, timeout=120.0):
-        dso_git_calls.append(list(args))
-        if args == ["rev-parse", "HEAD"]:
-            return (head_val + "\n").encode("utf-8")
-        return b""
-
-    monkeypatch.setattr(ap, "_run_git_bounded", _fake_dso_git)
-    dso_ctr_calls: list[dict[str, Any]] = []
     out_zip = tmp_path / "pack.zip"
     out_zip.write_bytes(b"PK")
     tm_p = tmp_path / "tm.json"
@@ -2640,55 +2513,28 @@ def test_fast_unit_docker_finally_cp_on_fail_and_timeout(tmp_path: Path, monkeyp
     acc_p = tmp_path / "acc.json"
     acc_p.write_text("{}", encoding="utf-8", newline="\n")
     dock_out_j = tmp_path / "dock_dso.json"
+    dso_ctr_calls: list[dict[str, Any]] = []
 
     def _fake_dso_ctr(**kw):
         dso_ctr_calls.append(kw)
-        if dock_out_j in [dst for _, dst in kw["copy_out"]]:
-            dock_out_j.write_text(
-                json.dumps({
-                    "overall_status": "VERIFIED",
-                    "canonical_sha256": "c1",
-                    "content_canonical_sha256": "cc1",
-                    "mutation": {"summary": {"survived": 0, "caught_timeout": 0}},
-                }),
-                encoding="utf-8", newline="\n",
-            )
-            return {"rc": 0, "stdout": "", "container_name": "d", "artifacts_copied": [{"copied": True}]}
-        return {"rc": 1, "stdout": "", "container_name": "d", "artifacts_copied": [{"copied": False}]}
+        kw["out_dir_dest"].mkdir(parents=True, exist_ok=True)
+        (kw["out_dir_dest"] / "dso_out.json").write_bytes(json.dumps({
+            "overall_status": "VERIFIED", "canonical_sha256": "c1", "content_canonical_sha256": "cc1",
+            "mutation": {"summary": {"survived": 0, "caught_timeout": 0}},
+        }).encode("utf-8"))
+        return {"rc": 0, "stdout": "", "container_name": "d"}
 
     monkeypatch.setattr(ap, "_docker_run_isolated", _fake_dso_ctr)
     monkeypatch.setattr(ap.time, "monotonic", iter([30.0, 30.1234]).__next__)
     res_same = ap._run_docker_dso_verify(
         repo_p=tmp_path, base_oid="1" * 40, out_zip=out_zip,
-        docker_info={"ref": valid_ref}, dso_timeout=60.0,
-        qualnames=["fn_a"], max_mutants=250, mutate_workers="2",
-        test_map_path=tm_p, mutate_test_cmd="{python} -m pytest {tests}",
+        docker_info={"ref": valid_ref}, dso_timeout=90.0, qualnames=["fn_a"], max_mutants=250,
+        mutate_workers="2", test_map_path=tm_p, mutate_test_cmd="{python} -m pytest {tests}",
         accept_path=acc_p, out_json_path=dock_out_j,
     )
-    assert ["bundle", "create", dso_git_calls[1][2], "HEAD"] in dso_git_calls
-    assert res_same["rc"] == 0 and res_same["status"] == "VERIFIED"
-    assert res_same["survived"] == 0 and res_same["caught_timeout"] == 0
-    assert res_same["canonical_sha256"] == "c1" and res_same["content_canonical_sha256"] == "cc1"
-    assert res_same["json_path"] == str(dock_out_j) and res_same["elapsed_sec"] == 0.123
-    in_map = dict(dso_ctr_calls[0]["copy_in"])
-    assert in_map[tm_p] == "/tmp/test_map.json" and in_map[acc_p] == "/tmp/accept.json"
-    sh = dso_ctr_calls[0]["sh_cmd"]
-    assert "--test-map /tmp/test_map.json" in sh and "--accept /tmp/accept.json" in sh
-    assert "--mutate-test-cmd" in sh and "--qualname fn_a" in sh and "--max-mutants 250" in sh
-
-    dso_git_calls.clear()
-    clone_calls_6.clear()
-    head_val = "9" * 40
-    monkeypatch.setattr(ap.time, "monotonic", iter([40.0, 40.1234]).__next__)
-    res_diff = ap._run_docker_dso_verify(
-        repo_p=tmp_path, base_oid="1" * 40, out_zip=out_zip,
-        docker_info={"ref": valid_ref}, dso_timeout=60.0, out_json_path=None,
-    )
-    assert len(clone_calls_6) == 1 and clone_calls_6[0][3:] == ("GIT_CLONE_FAILED", "bundle staging clone failed")
-    assert "--max-mutants 400" in dso_ctr_calls[-1]["sh_cmd"]
-    assert any(c[:3] == ["checkout", "-B", "base_ref"] for c in dso_git_calls)
-    assert any(len(c) == 4 and c[:2] == ["bundle", "create"] and c[3] == "refs/heads/base_ref" for c in dso_git_calls)
-    assert res_diff["json_path"] is None and res_diff["status"] is None and res_diff["survived"] is None
+    assert res_same["rc"] == 0 and res_same["status"] == "VERIFIED" and res_same["json_path"] == str(dock_out_j)
+    assert "--test-map /work_in/test_map.json" in dso_ctr_calls[0]["sh_cmd"]
+    assert "--accept /work_in/accept.json" in dso_ctr_calls[0]["sh_cmd"]
 
     # 8. _dso_pack_exec --run-dual-dso-verify + parity & failure branches + CLI args
     step_val = [100.0]

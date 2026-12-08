@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "base_image_ref": "python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604",
+  "python_version": "3.14",
+  "verify_runner": {
+    "tag": "hhai-verify-runner:v1",
+    "image_id": "sha256:7c8df7a39136f37fd34263042baa2544fc863c93474815fbb6da28e9ea0599d9"
+  },
+  "node_nvmrc": "24.21.0",
+  "node_nvmrc_xz_sha256": "fd8e59d5a511510f6a298afb548f18c7d2b1be404d8b4a27d94fbe49f56cb2d6",
+  "node_lts": "26.13.0",
+  "node_lts_xz_sha256": "d28a96af6c38596f6d9d97c0ee531c13d238d757742387d1928de822d959e997",
+  "pyproject_sha256": "1409DF805E5B549FFF28E76072F342BDBA9DCF5C5E584DC5F9EF6963AF676836",
+  "uv_lock_sha256": "A3F8885016134B5F3EC27C1E097F72AAEDDD4A9AAD1D0F4B60AA6E7C09580B0E",
+  "requirements_sha256": "04534068CD14C1AF4763DC3F21C313464D58E60A5A99EB1F3AE385D19659B4BC"
+}

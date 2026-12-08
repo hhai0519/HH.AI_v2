@@ -51,6 +51,7 @@ try:
     import bounded_process  # noqa: E402
     import diff_ast_mutate  # noqa: E402
     import draft_precheck  # noqa: E402
+    import docker_verify  # noqa: E402
     import dso_verify  # noqa: E402
 finally:
     sys.path.pop(0)
@@ -1106,48 +1107,26 @@ def _docker_run_isolated(
     sh_cmd: str,
     work_dir: Path,
     timeout: float,
-    copy_in: list[tuple[Path, str]],
-    copy_out: list[tuple[str, Path]],
+    in_files: list[tuple[Path, str]] = (),
+    required_outputs: list[str] = (),
+    out_dir_dest: Path | None = None,
     deps_volume: str | None = None,
     name_prefix: str = "hhai-ctr",
+    cpus: int = 2,
+    expected_image_id: str | None = None,
+    host_lock_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Run offline 2-CPU container; unconditionally copy_out artifacts inside finally before docker rm -f."""
-    validate_docker_image_ref(docker_ref)
-    cname = f"{name_prefix}-{os.getpid()}-{int(time.time() * 1000) % 100000}"
-    d_cmd = ["docker", "create", "--network=none", "--cpus=2", "--cpuset-cpus=0,1", "-e", "PYTHON_CPU_COUNT=2"]
-    if deps_volume:
-        d_cmd.extend(["-v", f"{deps_volume}:/opt/deps:ro"])
-    d_cmd.extend(["--name", cname, docker_ref, "sh", "-c", sh_cmd])
-    cr = bounded_process.run_bounded(d_cmd, str(work_dir), 60.0, merge_stderr=True)
-    if cr.launch_error is not None or cr.timed_out or cr.returncode != 0:
-        raise PipelineError(EXIT_INTERNAL, "DOCKER_UNAVAILABLE", cr.stdout.decode("utf-8", errors="replace"))
-    copied_meta: list[dict[str, Any]] = []
+    """Run Option A read-only container via single entrypoint docker_verify.run_isolated_container."""
+    dinfo = validate_docker_image_ref(docker_ref)
     try:
-        for host_src, ctr_dst in copy_in:
-            cp_r = bounded_process.run_bounded(["docker", "cp", str(host_src), f"{cname}:{ctr_dst}"], str(work_dir), 60.0, merge_stderr=True)
-            if cp_r.launch_error is not None or cp_r.timed_out or cp_r.returncode != 0:
-                raise PipelineError(EXIT_INTERNAL, "DOCKER_CP_FAILED", cp_r.stdout.decode("utf-8", errors="replace"))
-        run_r = bounded_process.run_bounded(["docker", "start", "-a", cname], str(work_dir), timeout, merge_stderr=True)
-        if run_r.launch_error is not None or run_r.timed_out:
-            raise PipelineError(EXIT_INTERNAL, "DOCKER_TIMEOUT", "docker run timed out")
-        return {
-            "rc": run_r.returncode,
-            "stdout": run_r.stdout.decode("utf-8", errors="replace"),
-            "container_name": cname,
-            "artifacts_copied": copied_meta,
-        }
-    finally:
-        try:
-            for ctr_src, host_dst in copy_out:
-                try:
-                    host_dst.parent.mkdir(parents=True, exist_ok=True)
-                    out_cp = bounded_process.run_bounded(["docker", "cp", f"{cname}:{ctr_src}", str(host_dst)], str(work_dir), 30.0, merge_stderr=True)
-                    ok_cp = out_cp.launch_error is None and not out_cp.timed_out and out_cp.returncode == 0
-                    copied_meta.append({"container_path": ctr_src, "host_path": str(host_dst), "copied": ok_cp, "rc": out_cp.returncode})
-                except OSError as exc:
-                    copied_meta.append({"container_path": ctr_src, "host_path": str(host_dst), "copied": False, "error": str(exc)})
-        finally:
-            bounded_process.run_bounded(["docker", "rm", "-f", cname], str(work_dir), 30.0, merge_stderr=True)
+        return docker_verify.run_isolated_container(
+            docker_ref=str(dinfo["ref"]), sh_cmd=sh_cmd, work_dir=work_dir, timeout=timeout,
+            in_files=list(in_files), required_outputs=list(required_outputs), out_dir_dest=out_dir_dest,
+            deps_volume=deps_volume, name_prefix=name_prefix, cpus=cpus,
+            expected_image_id=expected_image_id, host_lock_path=host_lock_path,
+        )
+    except docker_verify.DockerVerifyError as exc:
+        raise PipelineError(exc.exit_code, exc.reason_code, exc.detail) from None
 
 
 def _docker_archive_and_run(
@@ -1164,69 +1143,53 @@ def _docker_archive_and_run(
     docker_artifact_json_out: Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
-    # Build isolated worktree and stream git archive tar (never mounts host Windows tree, B-M1)
     with tempfile.TemporaryDirectory(prefix="hhai-darchive-") as td:
         src_tree = Path(td) / "tree"
         _clone_isolated(repo_p, src_tree, td, "GIT_CLONE_FAILED", "docker archive clone failed")
         _run_git_bounded(src_tree, ["checkout", "-q", base_oid])
         if patch_path is not None and patch_path.read_bytes().strip():
             _run_git_bounded(src_tree, ["apply", "--index", str(patch_path.resolve())])
-            _run_git_bounded(src_tree, ["add", "-A"])
-        else:
-            _run_git_bounded(src_tree, ["add", "-A"])
+        _run_git_bounded(src_tree, ["add", "-A"])
         tar_path = Path(td) / "work.tar"
-        _run_git_bounded(src_tree, ["write-tree"])
-        # Commit temporary snapshot cleanly on detached HEAD so `git archive` includes applied patch
         _run_git_bounded(src_tree, ["-c", "user.name=aud", "-c", "user.email=aud@local", "commit", "-q", "-m", "snapshot", "--allow-empty"])
         _run_git_bounded(src_tree, ["archive", "--format=tar", "-o", str(tar_path), "HEAD"])
 
         tests_arg = " ".join(shlex.quote(t) for t in test_targets)
+        base_env = "env -i PATH=/opt/node-nvmrc/bin:/usr/local/bin:/usr/bin:/bin HOME=/home/tester USER=tester LOGNAME=tester PYTHONPYCACHEPREFIX=/tmp/pyc LANG=C.UTF-8 CI=true GITHUB_ACTIONS=true"
+        art_out_dir = (Path(td) / "art_out") if docker_artifact_json_out is not None else None
+        req_out = ["env_matrix_result.json"] if docker_artifact_json_out is not None else []
         art_snippet = (
-            "set +e; "
-            "env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 CI=true GITHUB_ACTIONS=true "
-            f"python3 -m pytest -p no:cacheprovider -q --basetemp=/tmp/bt {tests_arg} >/tmp/pytest.out 2>&1; RC=$?; "
-            "cat /tmp/pytest.out; "
-            "python3 -c \"import json,sys; json.dump({'rc':int(sys.argv[1]),'tree_oid':sys.argv[2]}, open('/tmp/env_matrix_result.json','w'))\" $RC \"$OID\"; "
-            "exit $RC"
-            if docker_artifact_json_out is not None
-            else (
-                "exec env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/tmp LANG=C.UTF-8 CI=true GITHUB_ACTIONS=true "
-                f"python3 -m pytest -p no:cacheprovider -q --basetemp=/tmp/bt {tests_arg}"
-            )
+            f"set +e; {base_env} python3 -m pytest -p no:cacheprovider -q --basetemp=/tmp/bt {tests_arg} >/tmp/pytest.out 2>&1; RC=$?; "
+            "cat /tmp/pytest.out; python3 -c \"import json,sys; json.dump({'rc':int(sys.argv[1]),'tree_oid':sys.argv[2]}, open('/work_out/env_matrix_result.json','w'))\" $RC \"$OID\"; exit $RC"
+            if docker_artifact_json_out is not None else
+            f"exec {base_env} python3 -m pytest -p no:cacheprovider -q --basetemp=/tmp/bt {tests_arg}"
         )
         inner_sh = (
-            "set -e; mkdir -p /tmp/work /tmp/bt; tar -xf /tmp/in.tar -C /tmp/work; "
+            "set -e; mkdir -p /tmp/work /tmp/bt /tmp/pyc; tar -xf /work_in/in.tar -C /tmp/work; "
             "cd /tmp/work; git init -q; git config core.autocrlf false; git config core.symlinks true; "
             "git add -A; OID=$(git write-tree); echo CONTAINER_TREE_OID=$OID; "
             f"[ \"$OID\" = \"{host_tested_tree_oid}\" ] || {{ echo TREE_OID_MISMATCH; exit 9; }}; "
             + art_snippet
         )
-        copy_out = [("/tmp/env_matrix_result.json", docker_artifact_json_out)] if docker_artifact_json_out is not None else []
         ctr_res = _docker_run_isolated(
-            docker_ref=str(docker_info["ref"]),
-            sh_cmd=inner_sh,
-            work_dir=Path(td),
-            timeout=docker_timeout,
-            copy_in=[(tar_path, "/tmp/in.tar")],
-            copy_out=copy_out,
-            deps_volume=deps_volume,
-            name_prefix="hhai-envm",
+            docker_ref=str(docker_info["ref"]), sh_cmd=inner_sh, work_dir=Path(td), timeout=docker_timeout,
+            in_files=[(tar_path, "in.tar")], required_outputs=req_out, out_dir_dest=art_out_dir,
+            deps_volume=deps_volume, name_prefix="hhai-envm",
         )
-        resolved_image_id = docker_info.get("image_id") or resolve_docker_image_id(str(docker_info["ref"]), work_dir=td)
+        if docker_artifact_json_out is not None:
+            docker_artifact_json_out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(art_out_dir / "env_matrix_result.json", docker_artifact_json_out)
+        resolved_image_id = ctr_res["image_id"]
         res_dict: dict[str, Any] = {
-            "rc": ctr_res["rc"],
-            "elapsed_sec": round(time.monotonic() - t0, 3),
-            "tested_tree_oid": host_tested_tree_oid,
-            "docker_image_digest": docker_info.get("repo_digest") or resolved_image_id,
-            "image_id": resolved_image_id,
-            "uv_lock_sha256": uv_lock_sha256,
-            "skipped_count": _count_pytest_skipped(ctr_res["stdout"]),
+            "rc": ctr_res["rc"], "elapsed_sec": round(time.monotonic() - t0, 3),
+            "tested_tree_oid": host_tested_tree_oid, "docker_image_digest": docker_info.get("repo_digest") or resolved_image_id,
+            "image_id": resolved_image_id, "uv_lock_sha256": uv_lock_sha256,
+            "skipped_count": _count_pytest_skipped(ctr_res["stdout"]), "probe_metrics": ctr_res.get("probe_metrics"),
             "output_tail": ctr_res["stdout"].splitlines()[-10:],
         }
-        if copy_out:
-            res_dict["artifacts_copied"] = ctr_res["artifacts_copied"]
+        if docker_artifact_json_out is not None:
+            res_dict["env_matrix_result_json"] = str(docker_artifact_json_out)
         return res_dict
-
 
 def _count_pytest_skipped(output_text: str) -> int:
     clean = ANSI_RE.sub("", output_text)
@@ -1595,49 +1558,44 @@ def _run_docker_dso_verify(
             _run_git_bounded(bsrc, ["checkout", "-B", "base_ref", base_oid])
             _run_git_bounded(bsrc, ["bundle", "create", str(base_bundle), "refs/heads/base_ref"])
 
-        copy_in: list[tuple[Path, str]] = [
-            (base_bundle, "/tmp/base.bundle"),
-            (out_zip, "/tmp/pack.zip"),
+        in_files: list[tuple[Path, str]] = [
+            (base_bundle, "base.bundle"),
+            (out_zip, "pack.zip"),
         ]
         extra_args = [
             f"--mutate-workers {shlex.quote(str(mutate_workers))}",
             f"--max-mutants {int(max_mutants)}",
         ]
         if test_map_path is not None:
-            copy_in.append((test_map_path, "/tmp/test_map.json"))
-            extra_args.append("--test-map /tmp/test_map.json")
+            in_files.append((test_map_path, "test_map.json"))
+            extra_args.append("--test-map /work_in/test_map.json")
         if accept_path is not None:
-            copy_in.append((accept_path, "/tmp/accept.json"))
-            extra_args.append("--accept /tmp/accept.json")
+            in_files.append((accept_path, "accept.json"))
+            extra_args.append("--accept /work_in/accept.json")
         if mutate_test_cmd:
             extra_args.append(f"--mutate-test-cmd {shlex.quote(mutate_test_cmd)}")
         for q in qualnames:
             extra_args.append(f"--qualname {shlex.quote(q)}")
 
         persist_j = out_json_path if out_json_path is not None else (dtd_p / "docker_dso.json")
+        out_stage = dtd_p / "dso_out_stage"
         sh_cmd = (
             "set -e; mkdir -p /tmp/wp; "
-            "git clone -q -c core.autocrlf=false /tmp/base.bundle /tmp/base; "
+            "git clone -q -c core.autocrlf=false /work_in/base.bundle /tmp/base; "
             f"git -C /tmp/base checkout -q {base_oid}; "
             "git -C /tmp/base config core.autocrlf false; "
-            "python3 /tmp/base/scripts/dso_verify.py --repo /tmp/base --pack /tmp/pack.zip --work-parent /tmp/wp "
+            "python3 /tmp/base/scripts/dso_verify.py --repo /tmp/base --pack /work_in/pack.zip --work-parent /tmp/wp "
             + " ".join(extra_args)
-            + " --json-out /tmp/dso_out.json"
+            + " --json-out /work_out/dso_out.json"
         )
         ctr_res = _docker_run_isolated(
-            docker_ref=str(docker_info["ref"]),
-            sh_cmd=sh_cmd,
-            work_dir=dtd_p,
-            timeout=dso_timeout,
-            copy_in=copy_in,
-            copy_out=[("/tmp/dso_out.json", persist_j)],
-            name_prefix="hhai-dso",
+            docker_ref=str(docker_info["ref"]), sh_cmd=sh_cmd, work_dir=dtd_p, timeout=dso_timeout,
+            in_files=in_files, required_outputs=["dso_out.json"], out_dir_dest=out_stage, name_prefix="hhai-dso",
         )
-        doc = json.loads(persist_j.read_text(encoding="utf-8")) if persist_j.is_file() else {}
-        return _format_dso_result(
-            ctr_res["rc"], doc, time.monotonic() - dt0, out_json_path,
-            extra={"artifacts_copied": ctr_res["artifacts_copied"]},
-        )
+        persist_j.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(out_stage / "dso_out.json", persist_j)
+        doc = json.loads(persist_j.read_text(encoding="utf-8"))
+        return _format_dso_result(ctr_res["rc"], doc, time.monotonic() - dt0, out_json_path, extra={"probe_metrics": ctr_res.get("probe_metrics")})
 
 
 def _extract_survived_ids(doc: dict[str, Any]) -> list[str]:
@@ -1674,7 +1632,16 @@ def _format_dso_result(
     return res
 
 
-def _run_host_dso_verify(
+def _run_host_dso_verify(**kwargs: Any) -> dict[str, Any]:
+    """Run Base dso_verify under shared OS host heavy lock (D8)."""
+    try:
+        with docker_verify.host_heavy_lock():
+            return _run_host_dso_verify_unlocked(**kwargs)
+    except docker_verify.DockerVerifyError as exc:
+        raise PipelineError(exc.exit_code, exc.reason_code, exc.detail) from None
+
+
+def _run_host_dso_verify_unlocked(
     *,
     repo_p: Path,
     out_zip: Path,

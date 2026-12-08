@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-AUD261208-TAKEOVER-STATE-R1-261208",
-  "base_oid": "a43975c218e577918f4de1d1c551a737b6565102",
+  "task_id": "B117-TD177A-DOCKER-SANDBOX-R1-261208",
+  "base_oid": "f6d50811680ad95cbf9a4c5e248de72dbdb31450",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
@@ -10,10 +10,17 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0042.md",
+      "docs/archive/TASKBOARD-RECORDS-0043.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/refactor-backlog.md"
+      "docs/ops/aud-pipeline.md",
+      "docs/refactor-backlog.md",
+      "scripts/aud_pipeline.py",
+      "scripts/docker_verify.py",
+      "scripts/tests/test_aud_pipeline.py",
+      "scripts/tests/test_docker_verify.py",
+      "scripts/verify-runner-image-manifest.json",
+      "scripts/verify-runner.Dockerfile"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
@@ -21,10 +28,17 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0042.md",
+      "docs/archive/TASKBOARD-RECORDS-0043.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/refactor-backlog.md"
+      "docs/ops/aud-pipeline.md",
+      "docs/refactor-backlog.md",
+      "scripts/aud_pipeline.py",
+      "scripts/docker_verify.py",
+      "scripts/tests/test_aud_pipeline.py",
+      "scripts/tests/test_docker_verify.py",
+      "scripts/verify-runner-image-manifest.json",
+      "scripts/verify-runner.Dockerfile"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -37,10 +51,17 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0042.md",
+      "docs/archive/TASKBOARD-RECORDS-0043.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/refactor-backlog.md"
+      "docs/ops/aud-pipeline.md",
+      "docs/refactor-backlog.md",
+      "scripts/aud_pipeline.py",
+      "scripts/docker_verify.py",
+      "scripts/tests/test_aud_pipeline.py",
+      "scripts/tests/test_docker_verify.py",
+      "scripts/verify-runner-image-manifest.json",
+      "scripts/verify-runner.Dockerfile"
     ]
   },
   "evidence": [
