@@ -16,7 +16,48 @@ import os
 import re
 import stat
 import argparse
+import fnmatch
 import json
+from pathlib import Path
+
+SELFCHECK_ITEMS: tuple[tuple[str, str], ...] = (
+    ("E1", "身分宣告"),
+    ("E2", "基準與規格識別"),
+    ("E3", "錨點原文定位"),
+    ("E4", "機器驗證與完成屏障"),
+    ("E5", "`git add` 明確路徑"),
+    ("E6", "結尾格式"),
+    ("E7", "回報通道約束"),
+    ("E8", "三項狀態領域處置"),
+    ("E9", "`git pull`"),
+    ("E10", "零命中自身檢查"),
+    ("E11", "錨點唯一性驗證"),
+    ("E12", "動手前必讀"),
+    ("E13", "配對與覆蓋"),
+    ("E14", "自檢聲明與交付前預檢"),
+    ("E15", "錨點基準來源"),
+    ("E16", "跨檔引用同行"),
+    ("E17", "結構序列與失敗路徑驗收"),
+    ("E18", "機械前置證據"),
+    ("E19", "移除前複查"),
+    ("E20", "規則層模擬授權"),
+    ("E21", "衍生數值不作 blocking truth"),
+    ("E22", "審計狀態權威檢查"),
+    ("E23", "批次規格進 repo"),
+    ("E24", "依賴閉包檢驗"),
+    ("E25", "Execution Contract 完整性"),
+    ("E26", "Plan-vs-Actual / 證據完整性重放"),
+    ("E27", "驗證器類變更之執行前保證"),
+)
+SELFCHECK_TITLES: dict[str, str] = dict(SELFCHECK_ITEMS)
+SELFCHECK_LINE_RE = re.compile(r"(?:PASS|N/A|APPLICABLE_PRE_EXEC_REVIEW) — [^\r\n]+")
+SELFCHECK_STATUS_RE = re.compile(r"^(PASS|N/A|APPLICABLE_PRE_EXEC_REVIEW) — ([^：\r\n]+)：([^\r\n]+)$")
+SELFCHECK_HASH_RE = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{7,64}(?![0-9A-Za-z])")
+SELFCHECK_MODE_BOUND: frozenset[str] = frozenset({"E3", "E11", "E15", "E20", "E23"})
+SELFCHECK_FORBID_NA: frozenset[str] = frozenset({"E1", "E2", "E5", "E12", "E13", "E14", "E16", "E18"})
+E27_TRIGGER_PREFIXES: tuple[str, ...] = ("scripts/", ".github/workflows/", ".agents/rules/", ".claude/rules/")
+E27_TRIGGER_EXACT: frozenset[str] = frozenset({"docs/governance/rule-registry.json"})
+E27_ASSURANCE_TOKENS: tuple[str, ...] = ("測試", "反例", "test", "SO-", "第二意見", "複核", "D-SO", "ablate", "突變")
 
 REQUIRED_KEYS = [
     "schema_version",
@@ -817,10 +858,144 @@ def validate_prompt_manifest(prompt_text: str) -> tuple[bool, str, dict]:
     return True, "", manifest
 
 
+def _import_sibling(mod_name: str):
+    """Import sibling script whether invoked via scripts/<mod>.py or module mode."""
+    scripts_dir = str(Path(__file__).resolve().parent)
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    return __import__(mod_name)
+
+
+def validate_selfcheck_dict(value, base_oid: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
+    """Validate E1..E27 completeness, line shape, stale-hash binding, and canonical item titles."""
+    if not isinstance(value, dict) or set(value) != set(SELFCHECK_TITLES):
+        raise ValueError("AUDITOR_SELFCHECK_INCOMPLETE")
+    statuses: dict[str, str] = {}
+    bodies: dict[str, str] = {}
+    for eid, exp_title in SELFCHECK_ITEMS:
+        raw_val = value.get(eid)
+        if not isinstance(raw_val, str) or len(raw_val) > 400 or not SELFCHECK_LINE_RE.fullmatch(raw_val):
+            raise ValueError("AUDITOR_SELFCHECK_INVALID")
+        if base_oid is not None:
+            for tok in SELFCHECK_HASH_RE.findall(raw_val):
+                if any(ch.isdigit() for ch in tok) and not base_oid.startswith(tok):
+                    raise ValueError("AUDITOR_SELFCHECK_STALE_HASH")
+        m = SELFCHECK_STATUS_RE.fullmatch(raw_val)
+        if not m or m.group(2) != exp_title or not m.group(3).strip():
+            raise ValueError("SELFCHECK_ITEM_MISMATCH")
+        statuses[eid] = m.group(1)
+        bodies[eid] = m.group(3).strip()
+    return statuses, bodies
+
+
+def _read_block_json(lines: list[str], name: str, spec_blocks: dict | None, br):
+    if spec_blocks is not None:
+        return spec_blocks.get(name)
+    try:
+        return br.block_json(lines, name)
+    except br.Halt:
+        return None
+
+
+def _scope_triggers_e27(allowed_scope: list[str], runner_update: bool, verifier_tools: set[str]) -> bool:
+    """True when runner_update or any allowed path/glob intersects verifier tools or gated governance surfaces."""
+    if runner_update:
+        return True
+    targets = E27_TRIGGER_EXACT | set(verifier_tools)
+    for raw in allowed_scope:
+        pat = raw.strip().replace("\\", "/").removeprefix("./")
+        if any(pat.rstrip("/") == p.rstrip("/") or pat.startswith(p) for p in E27_TRIGGER_PREFIXES):
+            return True
+        if any(fnmatch.fnmatch(t, pat) for t in targets):
+            return True
+    return False
+
+
+def cross_check_auditor_selfcheck(
+    prompt_text: str,
+    spec_blocks: dict | None = None,
+    *,
+    repo_root: str | os.PathLike[str] | None = None,
+    verifier_tools: set[str] | frozenset[str] | list[str] | None = None,
+    derived_must_read: set[str] | list[str] | tuple[str, ...] | None = None,
+) -> dict:
+    """Fail-closed mechanical cross-check of AUDITOR_SELFCHECK_JSON against prompt manifest and machine blocks."""
+    br = _import_sibling("batch_runner")
+    lines = prompt_text.split("\n") if "\r" not in prompt_text else []
+    blk = lambda n: _read_block_json(lines, n, spec_blocks, br)
+    fail = lambda code, mm, chk=None: {"ok": False, "error_code": code, "checked_mechanical": chk or [], "mismatches": mm}
+
+    spec = blk("BATCH_SPEC_JSON")
+    if not isinstance(spec, dict):
+        return fail("SELFCHECK_SOURCE_MISSING", ["BATCH_SPEC_JSON_MISSING"])
+    if spec.get("kind") == "promotion":
+        return {"ok": True, "skipped": "promotion_kind", "checked_mechanical": [], "mismatches": []}
+
+    ok_m, err_m, manifest = validate_prompt_manifest(prompt_text)
+    if not ok_m or spec.get("kind") != "production":
+        return fail("SELFCHECK_SOURCE_MISSING", [err_m or "SPEC_KIND_INVALID"])
+    batch_mode, base_oid = manifest["batch_mode"], spec.get("base_oid")
+    e24_val, authors = spec.get("e24"), spec.get("authors")
+    runner_update = spec.get("runner_update", br.RUNNER_REL in authors if isinstance(authors, dict) else None)
+    if (base_oid != manifest["base_oid"].lower() or type(e24_val) is not bool
+            or not isinstance(authors, dict) or not authors
+            or type(runner_update) is not bool or runner_update != (br.RUNNER_REL in authors)):
+        return fail("SELFCHECK_SOURCE_MISSING", ["SPEC_FIELDS_INVALID"])
+
+    scope_blk, plan_blk = blk("ALLOWED_SCOPE_JSON"), blk("PLAN_JSON")
+    raw_scope = (scope_blk.get("allowed_scope") if isinstance(scope_blk, dict) and (e24_val or "allowed_scope" in scope_blk)
+                 else (plan_blk.get("allowed_paths") if isinstance(plan_blk, dict) else None))
+    mr_blk, selfcheck = blk("MUST_READ_JSON"), blk("AUDITOR_SELFCHECK_JSON")
+    mr_files = mr_blk.get("files") if isinstance(mr_blk, dict) else None
+    if not isinstance(raw_scope, list) or not isinstance(mr_files, list) or not isinstance(selfcheck, dict):
+        return fail("SELFCHECK_SOURCE_MISSING", ["REQUIRED_MACHINE_BLOCK_MISSING"])
+
+    try:
+        statuses, bodies = validate_selfcheck_dict(selfcheck, base_oid)
+    except ValueError as exc:
+        code = str(exc)
+        return fail("SELFCHECK_ITEM_MISMATCH" if code == "SELFCHECK_ITEM_MISMATCH" else "SELFCHECK_CROSSCHECK_FAIL", [code])
+
+    mismatches = [f"{e}_FORBIDDEN_NA" for e in sorted(SELFCHECK_FORBID_NA) if statuses[e] == "N/A"]
+    mismatches.extend(f"{e}_MODE_MISMATCH" for e in sorted(SELFCHECK_MODE_BOUND) if (statuses[e] == "N/A") != (batch_mode == "GOAL_SPEC"))
+    if "batch_runner.py" not in prompt_text:
+        mismatches.append("E18_MISSING_ANCHOR")
+
+    expected_mr = set(br.MUST_READ_KERNEL) | set(br.MUST_READ_PRODUCTION)
+    for prefix, extra_rules in br.MUST_READ_BY_PREFIX:
+        if any(p.startswith(prefix) for p in raw_scope):
+            expected_mr.update(extra_rules)
+    if derived_must_read is not None:
+        expected_mr.update(derived_must_read)
+    elif repo_root is not None:
+        try:
+            expected_mr.update(f["path"] for f in br.derive_must_read(str(repo_root), spec)["files"])
+        except br.Halt as exc:
+            mismatches.append(f"E12_DERIVE_FAILED:{exc}")
+    if not expected_mr <= {f["path"] for f in mr_files if isinstance(f, dict) and "path" in f}:
+        mismatches.append("E12_MUST_READ_MISSING_REQUIRED_RULE")
+
+    if e24_val and statuses["E24"] == "N/A":
+        mismatches.append("E24_REQUIRED_FORBIDS_NA")
+
+    ap = _import_sibling("aud_pipeline")
+    v_tools = verifier_tools if verifier_tools is not None else (ap.compute_verifier_tools(repo_root) if repo_root is not None else ap.VERIFIER_TOOLS)
+    if _scope_triggers_e27(raw_scope, runner_update, set(v_tools)):
+        if statuses["E27"] == "N/A":
+            mismatches.append("E27_FORBIDDEN_NA")
+        elif not any(tok in bodies["E27"] for tok in E27_ASSURANCE_TOKENS):
+            mismatches.append("E27_MISSING_ASSURANCE_SUMMARY")
+
+    checked = [eid for eid, _ in SELFCHECK_ITEMS]
+    return fail("SELFCHECK_CROSSCHECK_FAIL", mismatches, checked) if mismatches else {"ok": True, "checked_mechanical": checked, "mismatches": []}
+
+
 def main():
     parser = argparse.ArgumentParser(description="Validate HH.AI prompt manifest.")
     parser.add_argument("--file", help="Path to prompt file (or '-' for stdin)")
     parser.add_argument("--require-contract", action="store_true", help="Require valid execution contract block")
+    parser.add_argument("--check-selfcheck", action="store_true", help="Cross-check AUDITOR_SELFCHECK_JSON for production prompts")
+    parser.add_argument("--repo", default=None, help="Optional repository root for MUST_READ / VERIFIER_TOOLS cross-checks")
     args = parser.parse_args()
 
     if args.file and args.file != "-":
@@ -844,15 +1019,21 @@ def main():
         sys.stderr.write(f"[FAIL] {err_msg}\n")
         sys.exit(1)
 
-    if args.require_contract or has_formal_contract_markers(prompt_text):
+    has_contract = args.require_contract or has_formal_contract_markers(prompt_text)
+    if has_contract:
         c_ok, c_err, contract = validate_execution_contract(prompt_text, manifest)
         if not c_ok:
             sys.stderr.write(f"[FAIL] Execution Contract invalid: {c_err}\n")
             sys.exit(1)
-        print(f"[PASS] Prompt manifest valid (mode={manifest['batch_mode']}, base={manifest['base_oid'][:7]}), Execution contract valid (task={contract['task_id']}).")
-        sys.exit(0)
 
-    print(f"[PASS] Prompt manifest valid (mode={manifest['batch_mode']}, base={manifest['base_oid'][:7]}).")
+    if args.check_selfcheck:
+        sc = cross_check_auditor_selfcheck(prompt_text, repo_root=args.repo)
+        if not sc.get("ok"):
+            sys.stderr.write(f"[FAIL] {sc.get('error_code', 'SELFCHECK_CROSSCHECK_FAIL')}: {sc.get('mismatches')}\n")
+            sys.exit(1)
+
+    suffix = f", Execution contract valid (task={contract['task_id']})" if has_contract else ""
+    print(f"[PASS] Prompt manifest valid (mode={manifest['batch_mode']}, base={manifest['base_oid'][:7]}){suffix}.")
     sys.exit(0)
 
 

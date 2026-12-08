@@ -1531,6 +1531,22 @@
      "unit_bytes": 1818
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0041.md",
+   "batch": "B117-B111-TD021-TD043-TD176-R1-261208",
+   "checkpoint_oid": "9eda306faf86c60d5d270e45a6a95a752f8791b7",
+   "file_sha256": "d11d4129d8a54c6527cced39d5e837e372e4bd66d54bc3ba0881f4a1c80a62bf",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD162-WARM-BASE-CACHE-R2-261205",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "afb352d24c89c8a4ee3509b812ddb2aae2f3912797fa017086b66ebd81661f06",
+     "unit_bytes": 1692
+    }
+   ]
   }
  ]
 }

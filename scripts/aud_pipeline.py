@@ -46,9 +46,11 @@ from typing import Any
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 try:
+    import audit_packet  # noqa: E402
     import batch_runner  # noqa: E402
     import bounded_process  # noqa: E402
     import diff_ast_mutate  # noqa: E402
+    import draft_precheck  # noqa: E402
     import dso_verify  # noqa: E402
 finally:
     sys.path.pop(0)
@@ -610,17 +612,23 @@ def _normalize_repo_relpath(path: str) -> str:
     return norm
 
 
-def _collect_verifier_deps(tree: ast.AST, available: dict[str, str], *, include_dso_subprocs: bool) -> set[str]:
-    """Extract local scripts/*.py imports (and dso_verify Path / 'scripts/*.py' subprocess targets)."""
+_SCRIPT_REF_RE = re.compile(r"^(?:scripts/)?([A-Za-z0-9_]+)\.py$")
+
+
+def _collect_verifier_deps(
+    tree: ast.AST, available: dict[str, str], *, include_dso_subprocs: bool = False, include_string_refs: bool = False,
+) -> set[str]:
+    """Extract local scripts/*.py imports (and string/Path scripts/*.py or bare <name>.py targets)."""
     mods: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             mods.extend(a.name.removeprefix("scripts.").split(".")[0] for a in node.names)
         elif isinstance(node, ast.ImportFrom) and node.module:
-            if node.module == "scripts":
-                mods.extend(a.name for a in node.names)
-            else:
-                mods.append(node.module.removeprefix("scripts.").split(".")[0])
+            mods.extend(a.name for a in node.names) if node.module == "scripts" else mods.append(node.module.removeprefix("scripts.").split(".")[0])
+        elif include_string_refs and isinstance(node, ast.Constant) and isinstance(node.value, str):
+            m = _SCRIPT_REF_RE.fullmatch(node.value.replace("\\", "/"))
+            if m:
+                mods.append(m.group(1))
         elif include_dso_subprocs and isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             val = getattr(node.right, "value", None)
             if isinstance(val, str):
@@ -636,11 +644,12 @@ def compute_verifier_tools(
     *,
     roots: tuple[str, ...] = VERIFIER_TOOL_ROOTS,
 ) -> frozenset[str]:
-    """Mechanically compute local AST import + dso_verify subprocess closure from verifier entrypoints."""
+    """Mechanically compute local AST import + subprocess/string closure + FINGERPRINT_TOOLS from verifier entrypoints."""
     root_p = Path(repo_root).resolve() if repo_root is not None else SCRIPTS_DIR.parent
     scripts_dir = root_p / "scripts"
     available = {p.stem: f"scripts/{p.name}" for p in sorted(scripts_dir.glob("*.py"))} if scripts_dir.is_dir() else {}
-    frontier: set[str] = {_normalize_repo_relpath(r) for r in roots}
+    fp_tools = {f"scripts/{Path(x).name}" for x in getattr(draft_precheck, "FINGERPRINT_TOOLS", ())} & set(available.values())
+    frontier: set[str] = {_normalize_repo_relpath(r) for r in roots} | fp_tools
     seen: set[str] = set()
     for _ in range(len(available) + 1):
         seen.update(frontier)
@@ -650,7 +659,7 @@ def compute_verifier_tools(
             if not fp.is_file():
                 continue
             tree = ast.parse(fp.read_text(encoding="utf-8"), filename=rel)
-            next_frontier.update(_collect_verifier_deps(tree, available, include_dso_subprocs=(rel == "scripts/dso_verify.py")))
+            next_frontier.update(_collect_verifier_deps(tree, available, include_string_refs=True))
         frontier = next_frontier - seen
     return frozenset(seen)
 
@@ -662,10 +671,11 @@ def check_verifier_tools_closure(
     repo_root: str | Path | None = None,
     declared_tools: frozenset[str] | set[str] | tuple[str, ...] = VERIFIER_TOOLS,
 ) -> list[str]:
-    """Return any verifier closure tools missing from declared_tools (empty list == complete)."""
+    """Return any verifier closure or FINGERPRINT_TOOLS entries missing from declared_tools (empty list == complete)."""
     computed = compute_verifier_tools(repo_root)
+    fp_required = {f"scripts/{Path(x).name}" for x in getattr(draft_precheck, "FINGERPRINT_TOOLS", ())}
     declared = {_normalize_repo_relpath(p) for p in declared_tools}
-    return sorted(computed - declared)
+    return sorted((computed | fp_required) - declared)
 
 
 def evaluate_d5_eligibility(
@@ -2843,7 +2853,7 @@ def _run_postmain_audit_packet(
         by_id = {f["id"]: f for f in facts}
         if (
             res.returncode == 0 and not doc["summary"]["conflicts"] and not doc["summary"]["missing"]
-            and len(facts) == 17 and all(f.get("status") == "MATCH" for f in facts)
+            and len(facts) == len(audit_packet.FACT_IDS) and all(f.get("status") == "MATCH" for f in facts)
             and by_id["R_MAIN"]["detail"] == {"at": "candidate", "expect": "candidate"}
             and by_id["I_RUN"]["detail"]["branch"] == "main"
         ):
@@ -2915,7 +2925,7 @@ def _evaluate_postmain_verdict(
         (repo_head_policy != "require_drifted_or_dirty", "POSTMAIN_REPO_HEAD_MISMATCH", EXIT_CHECK_FAIL),
         (ci_state == "valid", f"POSTMAIN_CI_{ci_state.upper()}", EXIT_CHECK_FAIL),
         (audit_state != "timeout", "POSTMAIN_AUDIT_PACKET_TIMEOUT", EXIT_INTERNAL),
-        (audit_state == "all_17_match", "POSTMAIN_AUDIT_PACKET_FAILED", EXIT_CHECK_FAIL),
+        (audit_state == "all_match", "POSTMAIN_AUDIT_PACKET_FAILED", EXIT_CHECK_FAIL),
         (cap_state == "match", "POSTMAIN_CAP_COUNT_MISMATCH", EXIT_CHECK_FAIL),
     ):
         if not ok:

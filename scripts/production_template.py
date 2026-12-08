@@ -22,6 +22,21 @@ _E27 = {'APPLICABLE_PRE_EXEC_REVIEW', 'NOT_APPLICABLE'}
 _BAD = re.compile(r'<<<|BEGIN_HHAI_|END_HHAI_|\{[A-Za-z_][A-Za-z0-9_]*\}|[\x00-\x1f\x7f]')
 
 
+def format_auditor_selfcheck(value):
+    """Ensure every E1..E27 selfcheck string carries its canonical '<title>：' prefix when omitted."""
+    if not isinstance(value, dict):
+        return value
+    out = {}
+    for eid, val in value.items():
+        title = pb.SELFCHECK_TITLES.get(eid)
+        if isinstance(val, str) and title and ' — ' in val and '：' not in val.split(' — ', 1)[1]:
+            status, body = val.split(' — ', 1)
+            out[eid] = f'{status} — {title}：{body}'
+        else:
+            out[eid] = val
+    return out
+
+
 def _single(value, label):
     pb._require(isinstance(value, str) and 1 <= len(value) <= 700 and not _BAD.search(value)
                 and value == value.strip(), label + '_INVALID')
@@ -127,7 +142,7 @@ def auto_production(repo, definition, out_dir):
         ' 對核准離線 uv 快取只允許 uv 寫入自己的中繼資料，其餘不得寫入（docs/ops/g5-native-preview.md）。'
         if preview else '')
     preview_contract = '\nnative_preview_external_write: TEMP_ISOLATED_NATIVE_PREVIEW' if preview else ''
-    selfcheck = d.get('auditor_selfcheck')
+    selfcheck = format_auditor_selfcheck(d.get('auditor_selfcheck'))
     declaration = ''
     if selfcheck is not None:
         pb.validate_auditor_selfcheck(selfcheck, base)

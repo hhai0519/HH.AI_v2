@@ -174,6 +174,9 @@ FAILURE_CLASSES = (
     ('NETWORK_UNAVAILABLE', re.compile(r'Could not resolve host|Failed to connect|Connection timed out|Connection refused')),
     ('FILE_IN_USE', re.compile(r'being used by another process')),
     ('ACCESS_DENIED', re.compile(r'Permission denied|Access is denied')),
+    ('SELFCHECK_SOURCE_MISSING', re.compile(r'SELFCHECK_SOURCE_MISSING')),
+    ('SELFCHECK_ITEM_MISMATCH', re.compile(r'SELFCHECK_ITEM_MISMATCH')),
+    ('SELFCHECK_CROSSCHECK_FAIL', re.compile(r'SELFCHECK_CROSSCHECK_FAIL')),
 )
 # Bounded summaries are printed only when the last line has one of these fixed shapes.
 BUDGET_WARN_RE = re.compile(
@@ -1083,7 +1086,10 @@ class Batch:
         head_blob = git(self.root, 'rev-parse', 'HEAD:' + RUNNER_REL, label='RUNNER_NOT_COMMITTED')
         if git_blob_sha1((Path(self.root) / RUNNER_REL).read_bytes()) != head_blob:
             raise Halt('RUNNER_MODIFIED')
-        run([PY, 'scripts/validate_prompt_manifest.py', '--file', self.prompt_rel, '--require-contract'], 'PROMPT_MANIFEST_FAILED', self.root)
+        manifest_cmd = [PY, 'scripts/validate_prompt_manifest.py', '--file', self.prompt_rel, '--require-contract']
+        if self.spec.get('kind') == 'production':
+            manifest_cmd.extend(['--check-selfcheck', '--repo', '.'])
+        run(manifest_cmd, 'PROMPT_MANIFEST_FAILED', self.root)
         run([PY, 'scripts/governance_preflight.py', '--task-id', self.task_id, '--prompt-file', self.prompt_rel], 'GOVERNANCE_PREFLIGHT_FAILED', self.root)
         run([PY, 'scripts/install_git_hooks.py', '--check'], 'HOOKS_CHECK_FAILED', self.root)
         check_must_read(self.root, self.spec, self.lines)

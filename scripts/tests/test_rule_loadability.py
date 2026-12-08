@@ -50,9 +50,12 @@ def validate_runtime_surface(target_repo_root: Path, policy: dict) -> list[str]:
 
     always_on_files = []
     trigger_always_on_pattern = re.compile(r"trigger:\s*always_on", re.IGNORECASE)
+    forbid_frontmatter = policy.get("rules_activation_policy") == "NO_FRONTMATTER_MUST_READ_ONLY"
 
     for rule_file in rule_files:
         rule_text = rule_file.read_text(encoding="utf-8")
+        if forbid_frontmatter and rule_text.lstrip().startswith("---"):
+            violations.append(f"Rule {rule_file.name} has unverified YAML frontmatter forbidden by NO_FRONTMATTER_MUST_READ_ONLY")
         rule_len = len(rule_text)
         if rule_len > policy["single_rule_max_chars"]:
             violations.append(
@@ -232,6 +235,38 @@ def test_negative_control_always_on_aggregate_exceeds_cap(isolated_fixture):
 
     violations = validate_runtime_surface(repo_dir, custom_policy)
     assert any("always-on aggregate chars exceed limit" in v.lower() for v in violations)
+
+
+def test_vendor_neutrality_in_rules():
+    """B-111: active .agents/rules/*.md and .claude/rules/auditor-protocol.md omit vendor-specific Macro/Claude wording."""
+    for p in list((REPO_ROOT / ".agents" / "rules").glob("*.md")) + [REPO_ROOT / ".claude" / "rules" / "auditor-protocol.md"]:
+        text = p.read_text(encoding="utf-8")
+        assert "Macro/Claude" not in text, f"{p} still contains vendor-bound 'Macro/Claude'"
+        assert "Claude 查驗邊界" not in text, f"{p} still contains 'Claude 查驗邊界'"
+
+
+def test_rules_without_frontmatter_and_must_read_reachable():
+    """B-111 D-B111-FRONTMATTER=A: all .agents/rules/*.md omit YAML frontmatter and belong to batch_runner rule closure."""
+    import sys
+    sys.path.insert(0, str(REPO_ROOT / "scripts"))
+    import batch_runner as br
+
+    policy = load_runtime_surface_policy()
+    assert policy.get("rules_activation_policy") == "NO_FRONTMATTER_MUST_READ_ONLY"
+    mapped = set(br.MUST_READ_KERNEL) | set(br.MUST_READ_PRODUCTION) | {r for _, rules in br.MUST_READ_BY_PREFIX for r in rules}
+    for rule_file in sorted((REPO_ROOT / ".agents" / "rules").glob("*.md")):
+        text = rule_file.read_text(encoding="utf-8")
+        assert not text.lstrip().startswith("---"), f"Unexpected frontmatter in {rule_file.name}"
+        assert f".agents/rules/{rule_file.name}" in mapped
+
+
+def test_negative_control_frontmatter_rejected(isolated_fixture):
+    """F. Adding unverified YAML frontmatter to .agents/rules/*.md fails Option A policy."""
+    repo_dir, policy = isolated_fixture
+    rule_file = repo_dir / ".agents" / "rules" / "frontmattered.md"
+    rule_file.write_text("---\ntrigger: manual\n---\n# Rule\n", encoding="utf-8", newline="\n")
+    violations = validate_runtime_surface(repo_dir, policy)
+    assert any("frontmatter" in v.lower() for v in violations)
 
 
 def test_negative_control_missing_required_anchor(isolated_fixture):

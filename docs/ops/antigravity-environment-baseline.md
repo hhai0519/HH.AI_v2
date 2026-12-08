@@ -1,8 +1,8 @@
-# Antigravity Environment Baseline & Recovery Checklist — IDE 2.5.5
+# Antigravity Environment Baseline & Recovery Checklist — IDE 2.6.0
 
 ## 0. Trigger & Mandatory Pre-Production Prerequisite
 
-本文件為 HH.AI_v2 在 Antigravity IDE 2.5.5 下的環境安全設定與災後恢復檢核清單（Recovery Checklist）。
+本文件為 HH.AI_v2 在 Antigravity IDE 2.6.0（承接並更新原 IDE 2.5.5 基準）下的環境安全設定與災後恢復檢核清單（Recovery Checklist）。
 
 以下事件任一發生時：
 
@@ -28,17 +28,25 @@
 
 本文件不是 secret store。嚴禁放入任何 credential value、token、PAT、OAuth secret、Windows 實際使用者名稱、使用者個人桌面實際目錄路徑、transcript、credential hash / prefix / suffix / length。所有桌面個人資料夾均使用泛稱。
 
-證據來源：`evidence_origin = USER_PROVIDED`，`verified IDE version = 2.5.5`。
+證據來源：`evidence_origin = USER_PROVIDED`，`verified IDE version = 2.6.0`（2026-10-30 `AUD-CLAUDE-261029` `USER_PROVIDED / DIRECT SCREENSHOT` ＋ `2026-12-08` `D-B111-FRONTMATTER=A` 結案）。
 
-### 1.1 Runtime UI & Rules Surface Evidence (IDE 2.5.5)
+### 1.1 Runtime UI & Rules Surface Evidence (IDE 2.6.0 + `D-B111-FRONTMATTER=A`)
 
-- **證據來源**：`USER_PROVIDED / DIRECT SCREENSHOT`，`verified IDE version = 2.5.5`。
-- **Rules UI 視圖**：`Project · AGENTS.md` 狀態為 **OBSERVED_VISIBLE**。
-- **`.agents/rules/*.md`**：未列於該 Rules UI 視圖中。
+- **證據來源**：`USER_PROVIDED / DIRECT SCREENSHOT`，`verified IDE version = 2.6.0`（官方 Rules 文件：`https://antigravity.google/docs/rules`）。
+- **Rules UI 視圖**：`Project · AGENTS.md` 狀態為 **OBSERVED_VISIBLE**；`.agents/rules/*.md` 未列於 Rules UI。
+- **YAML Frontmatter 實證與定案（`D-B111-FRONTMATTER=A`）**：Antigravity 官方規則指出 `.agents/rules/*.md` 必須以帶有效 `trigger` 的 YAML frontmatter 開頭，缺少或 `trigger` 無效時規則會被靜默丟棄，而 `AGENTS.md` 不用 frontmatter 持續生效；過去無 frontmatter 時之 language-service 解析錯誤（`failed to parse frontmatter` 截斷中文字元）亦證實不應依賴未實測之 frontmatter 自動載入。本專案正式定案（`rule-registry.json` `rules_activation_policy = "NO_FRONTMATTER_MUST_READ_ONLY"`、`always_on_rule_allowlist = []`）：`.agents/rules/*.md` 維持**無 YAML frontmatter 的純 UTF-8 Markdown**，刻意不由 IDE 自動注入（避免偷吃常駐額度），100% 透過 Prompt `MUST_READ_JSON`＋Executor 磁碟即時重讀（`targeted fresh disk reread`）與 `E12` 機械檢查載入。
 - **執行期邊界不變量（Evidence Boundary Invariant）**：
-  - 未具備已驗證啟動中繼資料（frontmatter activation metadata）之 `.agents/rules/*.md`，其執行期自動載入狀態為 **NOT_ESTABLISHED**。
-  - **嚴禁反向推論**：不得宣稱其為 `VERIFIED_NOT_LOADED` 或 `runtime absolutely not loaded`。
-  - **操作紀律**：任務必要之規則依賴，一律由 Prompt Manifest / Execution Contract 明確要求，並由執行者自磁碟即時重讀（targeted fresh disk reread）。
+  - 未具備已驗證啟動中繼資料之 `.agents/rules/*.md`，其 IDE 自動載入狀態為 **NOT_ESTABLISHED**；不得宣稱 `VERIFIED_NOT_LOADED`。
+  - 任務必要規則一律由 `MUST_READ_JSON` 與提示詞宣告，並由 `validate_prompt_manifest.py --check-selfcheck` 與 `batch_runner` preflight 機械守護。
+
+### 1.2 IDE 2.6.0 UI 與權限面更新實錄（`AUD-CLAUDE-261029` `USER_PROVIDED / DIRECT SCREENSHOT`）
+
+- **Terminal Command Auto Execution → Permission Preset**：IDE 2.6.0 改版為 `Permission Preset = Turbo`（與原 `Always Proceed` 語意等價性標記為 `UNKNOWN`，以實際跑 `batch_runner` 與 14 Deny entries 守衛為準）。
+- **Tool Permissions 合併視圖**：檔案讀寫（File Reads 8 條、File Writes 10 條，第 1 條全路徑 `USER_ATTESTED`，無違反基準禁止項）、終端機與 MCP 權限合併於 Tool Permissions 頁（實測共 **58 entries**），舊 `Deny List Terminal Commands` 已移除。
+- **Browser Javascript Execution Policy**：設為 **`Disabled`**。
+- **Terminal Commands 14 Deny entries**：逐字保持且重開後持續有效（`--delete`、`git branch -D`、`git checkout`、`git clean`、`git commit --amend`、`git credential`、`git rebase`、`git reset`、`git restore`、`git stash`、`git switch --discard-changes`、`git switch -C`、`gh`、`gh.exe`）。
+- **Execute URLs & Read URLs**：`Execute URLs` 維持 `localhost=Allow`、`github.com=Deny`（重開後 `USER_ATTESTED`，絕不刪除 entry）；`Read URLs` 維持 `github.com`、`raw.githubusercontent.com`、`sinotrade.github.io` `Allow`。
+- **MCP Raw Config 盤點原則**：IDE 2.6.0 介面偶發無法完整載入 `Manage MCP servers` 頁面時，MCP 工具盤點以 `raw config`（如 GitHub `disabledTools` 18 項、Customizations 顯示 24 tools、`google-jules` disabled、`chrome-devtools-mcp` `@latest` 未釘版）為準；**嚴禁將任何明文 PAT / OAuth secret / token（含前綴、後綴、長度）寫入 `raw config` 以外之 repo 或審查紀錄**（若曾外洩須立即撤銷並換發）。
 
 ---
 
@@ -281,8 +289,8 @@ Executor 永遠嚴格遵守：
 
 完成上述設定後，逐項確認以下 14 點：
 
-- [ ] 1. Verified IDE version（2.5.5 或更新紀錄版本）
-- [ ] 2. Terminal Command Auto Execution 設為 `Always Proceed`
+- [ ] 1. Verified IDE version（2.6.0 或更新紀錄版本；對照原 2.5.5 項目含 `Permission Preset = Turbo`、`Tool Permissions` 58 條、`Browser Javascript Execution Policy = Disabled`）
+- [ ] 2. Terminal Command Auto Execution / Permission Preset 設為 `Turbo`（原 `Always Proceed`）
 - [ ] 3. Advanced Command Access → Terminal Commands 包含上述 **14 Deny entries**（12 項 Git 指令 + gh / gh.exe）
 - [ ] 4. `git push` **不存在**於 Deny
 - [ ] 5. `git switch -c` **不存在**於 Deny
@@ -415,5 +423,5 @@ Executor 永遠嚴格遵守：
 - [ ] 2. 確認 Windows 終端機之 Python 具備執行 `scripts/verify_all.py` 之環境
 - [ ] 3. 確認 WSL Ubuntu-24.04 之 `$HOME/.nvm/versions/node/v24.21.0/bin/node` 可執行且版本為 `v24.21.0`
 - [ ] 4. 確認 Git for Windows 正常運作且與 repo 換行符設定相容
-- [ ] 5. 確認 Antigravity 2.5.5 未觸發 IDE_UPDATE_TRIGGER（版本更新時依 §8 重新核驗）
+- [ ] 5. 確認 Antigravity 2.6.0 未觸發 IDE_UPDATE_TRIGGER（版本更新時依 §8 重新核驗，並核對 `.agents/rules/*.md` 維持零 YAML frontmatter）
 - [ ] 6. 依本基準 §6 執行 14 點環境基線核對

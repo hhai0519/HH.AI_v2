@@ -19,15 +19,17 @@ Usage:
 Pre-issue mode (--preissue, before a production prompt is delivered, including a re-finalized revision): P_BASE
 (base_oid is a commit in the repository), P_MAIN (remote main is at base_oid), P_BRANCH_ABSENT (the prompt's own
 branch does not exist remotely), P_NO_SIBLINGS (no other batch branch of the same slice exists remotely, see
-R_SIBLINGS). It needs --remote-refs and takes no candidate, CI or checks. A MATCH only says the supplied snapshot
-holds no such branch: it is not a lock on the remote and does not replace the runner's own live branch checks.
+R_SIBLINGS), P_SELFCHECK (AUDITOR_SELFCHECK_JSON cross-check passes against manifest/blocks). It needs --remote-refs
+and takes no candidate, CI or checks. A MATCH only says the supplied snapshot holds no such branch: it is not a lock on
+the remote and does not replace the runner's own live branch checks.
 
 Facts (each MATCH, CONFLICT or MISSING; nothing is inferred):
   repo     C_FULL_CLONE (not shallow), C_PARENT (the candidate's only parent is base_oid), C_SUBJECT (commit subject
            = spec commit_message), C_PATHS (changed paths base..candidate = PLAN_JSON allowed paths = required paths),
            C_AUTHOR_HASHES (LF SHA-256 of every author blob at the candidate = the spec's value), C_DIFF_CHECK
            (git diff --check base candidate), C_EXEC_RECORD (the candidate's docs/governance/execution-record.json
-           names this task, base and plan, and its actual paths are the real diff).
+           names this task, base and plan, and its actual paths are the real diff), C_SELFCHECK
+           (AUDITOR_SELFCHECK_JSON mechanical cross-check).
   remote   from --remote-refs (MISSING without it): an AUDITOR_PROVIDED_SNAPSHOT of the auditor's own, current and
            unfiltered "git ls-remote origin" output (it must list HEAD and refs/heads/main, else
            REMOTE_REFS_INCOMPLETE; its SHA-256 is recorded in the packet). R_BRANCH (the spec branch points at the
@@ -117,9 +119,9 @@ CHECKS = (
     ('K_FINGERPRINT_VERIFY', ['scripts/fingerprint.py', '--verify']),
 )
 FACT_IDS = ('C_FULL_CLONE', 'C_PARENT', 'C_SUBJECT', 'C_PATHS', 'C_AUTHOR_HASHES', 'C_DIFF_CHECK', 'C_EXEC_RECORD',
-            'R_BRANCH', 'R_MAIN', 'R_SIBLINGS', 'K_CHECK_CONSISTENCY', 'K_EXECUTION_RECORD_VERIFY',
+            'C_SELFCHECK', 'R_BRANCH', 'R_MAIN', 'R_SIBLINGS', 'K_CHECK_CONSISTENCY', 'K_EXECUTION_RECORD_VERIFY',
             'K_FINGERPRINT_VERIFY', 'K_FOCUSED', 'I_RUN', 'I_JOBS', 'I_RAW_MARKERS')
-PREISSUE_FACT_IDS = ('P_BASE', 'P_MAIN', 'P_BRANCH_ABSENT', 'P_NO_SIBLINGS')
+PREISSUE_FACT_IDS = ('P_BASE', 'P_MAIN', 'P_BRANCH_ABSENT', 'P_NO_SIBLINGS', 'P_SELFCHECK')
 
 
 class PacketError(Exception):
@@ -256,6 +258,7 @@ class Packet:
         _require(expect_main in ('base', 'candidate'), 'EXPECT_MAIN_INVALID')
         self.repo = str(Path(repo).resolve())
         self.task, self.prompt_sha, self.spec = read_prompt(prompt)
+        self.prompt_text = Path(prompt).read_bytes().decode('utf-8')
         self.base = self.spec['base_oid']
         self.candidate = candidate
         self.remote_refs, self.remote_sha = read_remote_refs(remote_refs) if remote_refs else (None, None)
@@ -336,6 +339,18 @@ class Packet:
                           and r != own and slice_stem(r[len('refs/heads/'):]) == stem)
         self.fact(fid, CONFLICT if siblings else MATCH, unclassified=False, siblings=siblings)
 
+    def selfcheck_fact(self, fid):
+        from validate_prompt_manifest import cross_check_auditor_selfcheck
+        tracked = self.tree_files(self.base) if self.facts.get('P_BASE', {}).get('status') != CONFLICT else set()
+        scoped = {f"{d.as_posix()}/AGENTS.md" for p in batch_runner.allowed_paths(self.spec)
+                  for d in Path(p).parents if d.parts}.intersection(tracked)
+        res = cross_check_auditor_selfcheck(self.prompt_text, derived_must_read=scoped)
+        if res.get('ok'):
+            self.fact(fid, MATCH, checked=len(res.get('checked_mechanical') or []))
+        else:
+            self.fact(fid, CONFLICT, code=res.get('error_code', 'SELFCHECK_CROSSCHECK_FAIL'),
+                      mismatches=res.get('mismatches') or [])
+
     # -- pre-issue facts ---------------------------------------------------------------------------------
     def preissue_facts(self):
         rc, out = self.run(['git', '--no-replace-objects', '-C', self.repo, 'cat-file', '-t', self.base], self._tmp,
@@ -347,6 +362,7 @@ class Packet:
         own = self.remote_refs.get('refs/heads/' + self.spec['branch'])
         self.fact('P_BRANCH_ABSENT', MATCH if own is None else CONFLICT, present=own is not None)
         self.siblings_fact('P_NO_SIBLINGS')
+        self.selfcheck_fact('P_SELFCHECK')
 
     # -- repository facts --------------------------------------------------------------------------------
     def make_mirror(self):
@@ -543,6 +559,7 @@ class Packet:
             self.preissue_facts()
         else:
             self.repo_facts()
+            self.selfcheck_fact('C_SELFCHECK')
             self.remote_facts()
             self.checks()
             self.ci_facts()

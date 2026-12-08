@@ -265,7 +265,7 @@ def test_preview_lifecycle_checks_source_on_every_exit(tmp_path, source, monkeyp
 def test_macro_declaration_requires_every_current_check():
     import prompt_builder as builder
 
-    declaration = {f'E{i}': 'PASS — verified fixture' for i in range(1, 28)}
+    declaration = {k: f'PASS — {t}：verified fixture' for k, t in builder.SELFCHECK_ITEMS}
     builder.validate_auditor_selfcheck(declaration)
     declaration.pop('E14')
     with pytest.raises(builder.BuildError, match='AUDITOR_SELFCHECK_INCOMPLETE'):
@@ -871,10 +871,10 @@ def test_macro_declaration_rejects_hash_that_is_not_the_base():
     import prompt_builder as builder
 
     base = '004bf2fd1310fd89ae58c8b9434db290e73e6511'
-    declaration = {f'E{i}': 'PASS — verified fixture' for i in range(1, 28)}
-    declaration['E2'] = 'PASS — Base ' + base[:8] + ' matches; full ' + base
+    declaration = {k: f'PASS — {t}：verified fixture' for k, t in builder.SELFCHECK_ITEMS}
+    declaration['E2'] = f'PASS — {builder.SELFCHECK_TITLES["E2"]}：Base ' + base[:8] + ' matches; full ' + base
     builder.validate_auditor_selfcheck(declaration, base)
-    declaration['E2'] = 'PASS — Base 051a8e16 matches'
+    declaration['E2'] = f'PASS — {builder.SELFCHECK_TITLES["E2"]}：Base 051a8e16 matches'
     with pytest.raises(builder.BuildError, match='^AUDITOR_SELFCHECK_STALE_HASH$'):
         builder.validate_auditor_selfcheck(declaration, base)
     builder.validate_auditor_selfcheck(declaration)  # no base: the structural check only
@@ -884,10 +884,10 @@ def test_macro_declaration_hash_check_ignores_words_dates_and_counts():
     import prompt_builder as builder
 
     base = '004bf2fd1310fd89ae58c8b9434db290e73e6511'
-    declaration = {f'E{i}': 'PASS — verified fixture' for i in range(1, 28)}
-    declaration['E3'] = 'PASS — defaced decade 2026-11-13 2603 passed e24-evidence ' + base[:6]
+    declaration = {k: f'PASS — {t}：verified fixture' for k, t in builder.SELFCHECK_ITEMS}
+    declaration['E3'] = f'PASS — {builder.SELFCHECK_TITLES["E3"]}：defaced decade 2026-11-13 2603 passed e24-evidence ' + base[:6]
     builder.validate_auditor_selfcheck(declaration, base)
-    declaration['E3'] = 'PASS — 1234567 is not the base'
+    declaration['E3'] = f'PASS — {builder.SELFCHECK_TITLES["E3"]}：1234567 is not the base'
     with pytest.raises(builder.BuildError, match='^AUDITOR_SELFCHECK_STALE_HASH$'):
         builder.validate_auditor_selfcheck(declaration, base)
 
@@ -896,9 +896,9 @@ def test_macro_declaration_hash_check_pins_prefix_and_length():
     import prompt_builder as builder
 
     base = '004bf2fd1310fd89ae58c8b9434db290e73e6511'
-    declaration = {f'E{i}': 'PASS — verified fixture' for i in range(1, 28)}
+    declaration = {k: f'PASS — {t}：verified fixture' for k, t in builder.SELFCHECK_ITEMS}
     for stale in (base[8:16], 'a' * 63 + '1'):  # inside the Base but not a prefix; a 64-digit SHA-256
-        declaration['E2'] = 'PASS — ' + stale
+        declaration['E2'] = f'PASS — {builder.SELFCHECK_TITLES["E2"]}：' + stale
         with pytest.raises(builder.BuildError, match='^AUDITOR_SELFCHECK_STALE_HASH$'):
             builder.validate_auditor_selfcheck(declaration, base)
 
@@ -908,8 +908,8 @@ def test_prompt_check_applies_hash_rule_with_the_spec_base(monkeypatch):
     import prompt_builder as builder
 
     base = '004bf2fd1310fd89ae58c8b9434db290e73e6511'
-    declaration = {f'E{i}': 'PASS — verified fixture' for i in range(1, 28)}
-    declaration['E2'] = 'PASS — Base 051a8e16 matches'
+    declaration = {k: f'PASS — {t}：verified fixture' for k, t in builder.SELFCHECK_ITEMS}
+    declaration['E2'] = f'PASS — {builder.SELFCHECK_TITLES["E2"]}：Base 051a8e16 matches'
     lines = ['<<<BEGIN AUDITOR_SELFCHECK_JSON>>>', json.dumps(declaration), '<<<END AUDITOR_SELFCHECK_JSON>>>']
     monkeypatch.setattr(builder.batch_runner, 'base_supports_native_preview', lambda repo, oid: True)
     with pytest.raises(builder.BuildError, match='^AUDITOR_SELFCHECK_STALE_HASH$'):
@@ -924,8 +924,8 @@ def test_auto_production_applies_hash_rule_with_the_definition_base(tmp_path, so
     base = git(source, 'rev-parse', 'HEAD')
     git(source, 'update-ref', 'refs/remotes/origin/main', base)
     monkeypatch.setattr(builder.batch_runner, 'base_supports_native_preview', lambda repo, oid: False)
-    declaration = {f'E{i}': 'PASS — verified fixture' for i in range(1, 28)}
-    declaration['E2'] = 'PASS — Base 051a8e16 matches'
+    declaration = {k: f'PASS — {t}：verified fixture' for k, t in builder.SELFCHECK_ITEMS}
+    declaration['E2'] = f'PASS — {builder.SELFCHECK_TITLES["E2"]}：Base 051a8e16 matches'
     (tmp_path / 'final.py').write_bytes(b'VALUE = 2\n')
     definition = {
         'schema_version': 1, 'task_id': 'UNIT-PRODUCTION-261113', 'kind': 'production', 'base_oid': base,

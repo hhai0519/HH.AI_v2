@@ -1,5 +1,5 @@
 {
-  "base_head": "873f4bb",
+  "base_head": "9eda306",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -81,7 +81,7 @@
       "sha256": "ef8cff3eebf54abff0b4a35d01393e8fc37597dc73e07acfc03dda46eafa1d86"
     },
     ".agents/rules/role-boundaries.md": {
-      "fences": 4,
+      "fences": 0,
       "headings": [
         "# 角色邊界規則",
         "## 1. 你的身分",
@@ -102,8 +102,8 @@
         "### 9.4 守衛能力邊界與安全錯誤分類 (Guard Capability Boundary & Safe Diagnostics)",
         "### 9.5 遠端 Actions 證據分工權威 (Remote Actions Log Provenance Division)"
       ],
-      "lines": 252,
-      "sha256": "d9d41154d9528e7887eb1813781685e67a9e366ac8573c764c5ddc99db109e9b"
+      "lines": 237,
+      "sha256": "fb79e0ea478479eb08faee7b8a1ba9a0b7bf804e4134374415400a864d66ebc7"
     },
     ".agents/rules/secret-output-safety.md": {
       "fences": 6,
@@ -217,7 +217,7 @@
         "### 13.8 回覆第一行為產出時間"
       ],
       "lines": 603,
-      "sha256": "762b1baa57a3b380c901aa74b5da02bfe23e9a902e044ac93addcd3a697f79f9"
+      "sha256": "86c342dac3c81070c7db9b8614f46ed3db62dc3486ea8dd8c3dcbd11ce15d927"
     },
     ".claude/rules/auditor-selftest.md": {
       "fences": 0,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 463,
-      "sha256": "2181efc65d4ad1f37aa8ee94eee0e32307f33ff2d38ed04a99fb87d12018b325"
+      "lines": 464,
+      "sha256": "08f25726a0e8e271292b39e1bbe8b420f2198deb4c2fb4a0c0f6545226e108c8"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 433,
-      "sha256": "5fb249dbb536844f71cdd070e43582ef4ad3f5e227f2c6745134fb42bf6ad61f"
+      "lines": 434,
+      "sha256": "a6567164ffc18a61fdb89e01b0af4b10f9fdaca8a679b9ed8d138452370e74af"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "90b78f2cb495a0e13d0f2ec1f79e205d863bdb8847342135440dcc64592f46ab"
+      "sha256": "5cd4ff8ffc8e22a29798ea15273c6168ffab60ede69757e84982c8d6dab303ea"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 235,
-      "sha256": "d3a0d819efb2f5dc35ae8c5a2db0efcfefc2348c5205646e7e018df42dfcde35"
+      "lines": 239,
+      "sha256": "727aa76f12830fedc3695fb2bb1476a83241ff37b201ca18c9ed89b627036184"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6524,
-      "sha256": "31d62ec932f117a34bcee936dbb50578e1498b6dd1f8c722538043781eea98ae"
+      "lines": 6526,
+      "sha256": "6ef631cd58a8023cda669e71a425a7c094bf8edf05316b9f381cd1bda8e39c71"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1167,16 +1167,16 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 3425,
-      "sha256": "2f45f7d7a3d0e277b815a242b20cbd14b68838f44afa0792e4f6ffe45556eff2"
+      "lines": 3435,
+      "sha256": "c029b872200a9687a66fabf0459f654f11f5556b238de86ede27e727f15b8b51"
     },
     "scripts/audit_packet.py": {
       "fences": 0,
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 611,
-      "sha256": "18009fd1e7b503cc87a2e02da67eb2fcae204be7c220c8e77e0eb06ca832bd2d"
+      "lines": 628,
+      "sha256": "ec17cb8342ad839dff0979fdcb9293b3872c2168c8e72670f0021cee729156c8"
     },
     "scripts/batch_runner.py": {
       "fences": 0,
@@ -1221,8 +1221,8 @@
         "# The work tree must show no file change for this long before a native_preview batch may start (formerly the",
         "# hand-run PRESTART block C): an IDE or another tool that still writes into the tree makes the run unsafe."
       ],
-      "lines": 2407,
-      "sha256": "c8d7d89a3d08ed594d724774d1cc2c65b67b156fd8706eef6cdc5c09c5a364a5"
+      "lines": 2413,
+      "sha256": "8c36a27f87e0e2dc1c71af88b1ab07e0d07aa02a3db9f37642b01c4fa413ed25"
     },
     "scripts/batch_sim.py": {
       "fences": 0,
@@ -1531,8 +1531,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 238,
-      "sha256": "71e3e7ef112e4e02c92a3dd837b91047257a1191fb0f6a86f9ba1d4f91e72747"
+      "lines": 253,
+      "sha256": "9f5bdc8f9c038a90aac4baaafedbbc3deedbde65f678823742f6a7dc7d602f46"
     },
     "scripts/promotion_template.py": {
       "fences": 0,
@@ -1554,8 +1554,8 @@
         "# description): the Executor stops, forwards the output verbatim and never repairs the situation itself. Whether a",
         "# new TASK_ID is issued or the USER handles the existing target is decided by the Macro Auditor and the USER."
       ],
-      "lines": 925,
-      "sha256": "328e57baab35ad39d65b42e9f46a2ff45b0b93623c80c13d13417288b10dad42"
+      "lines": 928,
+      "sha256": "90301428d79d442686d4b1b32ce163a5aa9b612c15c7cf4f8cb193c9d22bbe75"
     },
     "scripts/prompt_intake.py": {
       "fences": 0,
@@ -1754,8 +1754,8 @@
         "# -- command line ---------------------------------------------------------------------------------------------",
         "# -- second-opinion counterexamples (replacement objects, source-side settings, output path, slice naming) -------"
       ],
-      "lines": 891,
-      "sha256": "2e18b3871afba863ddc52d6a9179c8b7a6a49ee34a37a06767d3a36ba26ba7eb"
+      "lines": 916,
+      "sha256": "1a11619d620aced4b86156c6a21b9ab6a4abca72f21ca5eab0777cf8f5123f44"
     },
     "scripts/tests/test_b119_ci_run.py": {
       "fences": 0,
@@ -2043,7 +2043,7 @@
         "# ---------------------------------------------------------------------------"
       ],
       "lines": 3085,
-      "sha256": "d7c6d771149b07f48a3253b58055e8ebf7ef64e0d7c5fea1ff14dc561a81edad"
+      "sha256": "9c70d243baffc940f53eec8007488b9e1573e323db23cc36c5eebb8679e085e2"
     },
     "scripts/tests/test_child_pytest_helper.py": {
       "fences": 0,
@@ -2368,7 +2368,7 @@
         "# --- N-2: the uv that runs the rehearsal is exactly the version the Base pyproject pins -------------------------"
       ],
       "lines": 1061,
-      "sha256": "751eef3b4aa5fd3ff9ec349c8ba36678c36ee4c8983aca6e70a3e45d363b447e"
+      "sha256": "271b766ba4bc39c51311d6f29669ce0cd31c76dc3e53aa1e22880e6f06876724"
     },
     "scripts/tests/test_playwright_automation.py": {
       "fences": 0,
@@ -2384,7 +2384,7 @@
         "# -*- coding: utf-8 -*-"
       ],
       "lines": 932,
-      "sha256": "62a89a3833306825569ddba71a7b4ef2ad1f0afc0fec2d3f0f0f24a898b043a6"
+      "sha256": "8524b609a4bc8b04a1a0550036b403834bd9085415efd41cb5025b611f185784"
     },
     "scripts/tests/test_prompt_builder.py": {
       "fences": 0,
@@ -2440,6 +2440,14 @@
       "lines": 882,
       "sha256": "86f4dbed78c5d265b562b6f3bdc96c39d712921d98d52ab7af26c35ff6ee95f2"
     },
+    "scripts/tests/test_r5_b111_selfcheck_td176.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-"
+      ],
+      "lines": 850,
+      "sha256": "3bf7edb4b2863f9b8393d94035e74d2d43b7c3e7a74db46582cebf11faa4bb94"
+    },
     "scripts/tests/test_readonly_probe.py": {
       "fences": 0,
       "headings": [
@@ -2482,8 +2490,8 @@
         "# Deterministic Negative Controls (Section 24 / F3)",
         "# ----------------------------------------------------------------------"
       ],
-      "lines": 246,
-      "sha256": "b8f1b2b3b9279341da49e9be0b79609bc820cd5a01240ee285ca3fc0ead0a4a4"
+      "lines": 281,
+      "sha256": "6691c862a91dcc481687fd679811512b4ebc9dd09617c16dda5fc5df324dc0e5"
     },
     "scripts/tests/test_rule_traceability.py": {
       "fences": 0,
@@ -2803,8 +2811,8 @@
         "# (root AGENTS.md excluded) must be listed in the prompt's single \"動手前必讀\" section, as the leading path",
         "# list of a numbered item (\"4. runtime/channel-gateway/AGENTS.md（說明）\")."
       ],
-      "lines": 860,
-      "sha256": "ab08e9a1d039dfb6e104c230b7e731952620a432b9f4ae3e6ac6add5c9a73a6b"
+      "lines": 1041,
+      "sha256": "42a683aab7f1e686aae56a9b05e7a68d0c495de86056b131b815408b738275f9"
     },
     "scripts/validate_skills.py": {
       "fences": 0,
@@ -2835,7 +2843,7 @@
       "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
     }
   },
-  "generated_at": "2026-12-07T14:31:49Z",
+  "generated_at": "2026-12-08T05:05:57Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

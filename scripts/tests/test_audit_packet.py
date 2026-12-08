@@ -23,6 +23,7 @@ if SCRIPTS_DIR not in sys.path:
 
 import audit_packet as ap  # noqa: E402
 import batch_runner as br  # noqa: E402
+from validate_prompt_manifest import SELFCHECK_ITEMS, SELFCHECK_MODE_BOUND  # noqa: E402
 
 TASK = "UNIT-SLICE-R1-261010"
 BRANCH = "batch/unit-slice-r1-261010"
@@ -37,6 +38,7 @@ BASE_FILES = {
     "scripts/tests/test_ok.py": b"def test_ok():\n    assert True\n",
     "docs/fingerprints/exec-latest.json": b"{}\n",
     "docs/governance/execution-record.json": b"{}\n",
+    **{p: b"# stub rule\n" for p in br.MUST_READ_KERNEL + br.MUST_READ_PRODUCTION},
 }
 FINAL = {"docs/A.md": b"alpha2\n", "scripts/tool.py": b"print(2)\n"}
 ALLOWED = sorted(list(FINAL) + list(br.GENERATED))
@@ -121,8 +123,31 @@ class Fx:
         if kind == "promotion":
             spec = {"schema_version": 1, "task_id": task, "kind": "promotion", "base_oid": base,
                     "candidate_oid": "c" * 40, "candidate_branch": branch}
-        plan = {"task_id": task, "base_oid": base, "allowed_paths": _allowed(authors), "required_paths": _allowed(authors)}
-        text = "prose\n" + _block("BATCH_SPEC_JSON", json.dumps(spec)) + _block("PLAN_JSON", json.dumps(plan))
+            plan = {"task_id": task, "base_oid": base, "allowed_paths": _allowed(authors), "required_paths": _allowed(authors)}
+            text = "prose\n" + _block("BATCH_SPEC_JSON", json.dumps(spec)) + _block("PLAN_JSON", json.dumps(plan))
+        else:
+            plan = {"task_id": task, "base_oid": base, "allowed_paths": _allowed(authors), "required_paths": _allowed(authors)}
+            manifest = (
+                "BEGIN_HHAI_PROMPT_MANIFEST\n"
+                "schema_version: 1\nbatch_mode: GOAL_SPEC\n"
+                f"base_oid: {base}\nfinding_disposition: NONE\n"
+                "backlog_disposition: UPDATE\ntaskboard_disposition: UPDATE\naudit_log_disposition: UPDATE\n"
+                "rules_reread_required: true\nfixed_signature_required: true\ndestructive_git_allowed: false\n"
+                "END_HHAI_PROMPT_MANIFEST\n"
+            )
+            must_read = {
+                "schema_version": 1,
+                "commit": base,
+                "files": [{"path": p, "sha256": hashlib.sha256(BASE_FILES[p]).hexdigest() if p in BASE_FILES else "0" * 64}
+                          for p in br.MUST_READ_KERNEL + br.MUST_READ_PRODUCTION],
+            }
+            selfcheck = {eid: f"{'N/A' if eid in SELFCHECK_MODE_BOUND | {'E24'} else 'PASS'} — {title}：unit 測試與反例"
+                         for eid, title in SELFCHECK_ITEMS}
+            text = ("prose batch_runner.py\n" + manifest
+                    + _block("BATCH_SPEC_JSON", json.dumps(spec))
+                    + _block("PLAN_JSON", json.dumps(plan))
+                    + _block("MUST_READ_JSON", json.dumps(must_read))
+                    + _block("AUDITOR_SELFCHECK_JSON", json.dumps(selfcheck, ensure_ascii=False)))
         path = self.tmp / "prompts" / (task + "-prompt.txt")
         _w(path, text.encode())
         return str(path)

@@ -310,6 +310,8 @@
       "KERNEL-SAFETY-WINS"
     ],
     "rules_without_verified_activation_metadata_must_not_be_treated_as_verified_loaded": true,
+    "rules_activation_policy": "NO_FRONTMATTER_MUST_READ_ONLY",
+    "rules_docs_reference": "https://antigravity.google/docs/rules",
     "runtime_evidence_authority": "docs/ops/antigravity-environment-baseline.md"
   },
   "state_authority_policy": {

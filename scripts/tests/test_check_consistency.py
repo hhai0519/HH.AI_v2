@@ -3082,4 +3082,4 @@ def test_check_32_oversized_row_and_real_repo_control(tmp_path):
         pytest.skip("CHECK 32 archive control not yet applied prior to b3b3-2")
     real_fails, real_infos = check_32_taskboard_row_length_guard(real_root)
     assert real_fails == [], real_fails
-    assert any("過渡例外 9 列" in i for i in real_infos), real_infos
+    assert any("過渡例外 8 列" in i for i in real_infos), real_infos

@@ -178,6 +178,7 @@
 | .agents/rules/role-boundaries.md | 181 | ## 7. 什麼時候該停下來回報，什麼時候該自己處理 | CHECK | CHECK 17 | scripts/check_consistency.py | RESOLVED |
 | .agents/rules/role-boundaries.md | 204 | ## 8. 個人工作資料與日誌邊界（Personal Work Data Boundary — D-U2） | TASK | C-08 | docs/TASKBOARD.md | RESOLVED |
 | .agents/rules/role-boundaries.md | 204 | ## 8. 個人工作資料與日誌邊界（Personal Work Data Boundary — D-U2） | TASK | E-05 | docs/TASKBOARD.md | RESOLVED |
+| .agents/rules/role-boundaries.md | 226 | ### 9.3 治理預檢 CLI 與模式邊界 (Governance Preflight CLI) | FILE | `docs/ops/governance-preflight-cli.md` | docs/ops/governance-preflight-cli.md | RESOLVED |
 | .agents/rules/secret-output-safety.md | 6 | # 機敏資訊與輸出安全守衛規則 (Secret Output Safety Guardrails) | ADR | docs/adr/0016-credential-leak-defense-gap.md | docs/adr/0016-credential-leak-defense-gap.md | RESOLVED |
 | .agents/rules/secret-output-safety.md | 6 | # 機敏資訊與輸出安全守衛規則 (Secret Output Safety Guardrails) | TASK | B-98 | docs/TASKBOARD.md | RESOLVED |
 | .agents/rules/secret-output-safety.md | 52 | ## SECRET-3 — 禁止輸出之表面 (Forbidden Output Surfaces) | FILE | `docs/EXEC-LOG.md` | docs/EXEC-LOG.md | RESOLVED |

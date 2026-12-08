@@ -222,31 +222,16 @@ S1 停止後，回覆只含 runner 已印出的固定行與提示詞規定的區
 6. **Pre-write Check 語意**：`--check-task-artifact` 支援寫入前預檢（destination 尚不存在時驗證 parent containment 與檔名規範，且不建立該檔案）。已有檔案必須為合法 regular file，嚴禁目錄、symlink、Windows directory junction 或 reparse point。
 
 ### 9.3 治理預檢 CLI 與模式邊界 (Governance Preflight CLI)
-1. **Current Prompt Binding 模式**：
-   ```bash
-   〈PY〉 scripts/governance_preflight.py --task-id <task-id> --prompt-file .git/<task-id>-prompt.txt
-   ```
-   - 僅接受安全 ASCII task-id（無路徑分隔符、磁碟機代號、空白或 traversal）。
-   - 僅讀取 repo 內部之 `.git/<task-id>-prompt.txt`；禁止讀取任意外部路徑。
-   - 驗證 Prompt Manifest、Execution Contract v2 與 task_id 三方一致，且 21 項機械治理規則全部 PASS。
-   - 嚴禁用 `--prompt-file -`（stdin）作為 production 授權預檢；stdin 輸入必 fail-fast 報告 `S1 CONTEXT_LOSS`。
-   - Macro/Claude 產出草案時，得先將草案保存至其 local clone 的 `.git/<task-id>-prompt.txt`，再以本 CLI 預檢結構與邊界（若已有同名產物先確認屬本批，禁覆寫他批；預檢不給予執行授權）。
-2. **Task Artifact Guard 模式**：
-   ```bash
-   〈PY〉 scripts/governance_preflight.py --task-id <task-id> --check-task-artifact <artifact-path>
-   ```
-   - 先驗證當前任務 prompt 授權（若失效報告 `S1 CONTEXT_LOSS`），再驗證產物路徑合規性（若不合規報告 `S1 TASK_ARTIFACT_SCOPE`）。
-3. **Push 驗證與敏感操作授權模式**：
-   - `--verify-push <remote-name> <remote-url>` 為 Git pre-push hook 唯一專用 stdin 模式。
-   - `--create-main-auth` 與 `--create-delete-auth` 維持單次 exact-SHA / exact-set 授權消耗。
-   - Bare invocation（無參數）一律 argparse fail-fast 退出碼 2，不讀取 stdin，不阻塞管線。
+1. Production 預檢須以 `<PY> scripts/governance_preflight.py --task-id <task-id> --prompt-file .git/<task-id>-prompt.txt`（安全 ASCII `task-id`、`--check-task-artifact <path>`）驗證 Manifest、Contract v2 與機械規則；嚴禁以 `--prompt-file -` 作授權預檢（`S1 CONTEXT_LOSS`）。
+2. 宏觀審計官草案先存 local clone `.git/<task-id>-prompt.txt` 預檢結構（禁覆寫他批；預檢不授權）。範例見 `docs/ops/governance-preflight-cli.md`。
+3. `--verify-push` 為 hook 專用 stdin 模式；`--create-main-auth`／`--create-delete-auth` 為單次授權消耗；無參數 exit 2。
 
 ### 9.4 守衛能力邊界與安全錯誤分類 (Guard Capability Boundary & Safe Diagnostics)
-1. **非全域攔截器**：`--check-task-artifact` 為執行者主動執行的輸入路徑守衛（input path guard），非作業系統層級或 IDE 底層全域檔案存取攔截器；亦不宣稱消除了檢查後外部竄改或一般 TOCTOU。
-2. **資訊最小化與安全錯誤分類**：CLI caller（包含 `--prompt-file` 與 `--check-task-artifact`）在驗證失敗時，嚴格採固定安全 reason code／分類（如 `S1 CONTEXT_LOSS` 或 `S1 TASK_ARTIFACT_SCOPE`），絕對不得在 stdout/stderr 回顯不可信 Manifest／Contract 欄位內容、requested/received 值、validator error 原始文字、fail_lines 拼接、外部完整路徑或 prompt/檔案內容（避免 sentinel 字串外洩）。
+1. **非全域攔截器**：`--check-task-artifact` 為輸入路徑守衛，非 OS 或 IDE 全域檔案攔截器，亦不宣稱消除 TOCTOU。
+2. **資訊最小化與安全錯誤分類**：CLI caller 驗證失敗僅採固定 reason code（如 `S1 CONTEXT_LOSS`、`S1 TASK_ARTIFACT_SCOPE`），嚴禁於 stdout/stderr 回顯不可信欄位、validator 原始文字、fail_lines、外部完整路徑或檔案內容。
 
 ### 9.5 遠端 Actions 證據分工權威 (Remote Actions Log Provenance Division)
-1. **執行者邊界**：執行者（Executor）身分固定為 `EXTERNAL_MACRO_ONLY`，嚴禁讀取 GitHub Actions raw log、嚴禁攜帶 Authorization header 或訪問機敏 credentials，僅得以公開匿名 exact-SHA metadata 查驗 workflow 完成狀態。
-2. **Macro 審計官親讀權**：`ACTIVE_MACRO_AUDITOR`（外部審計官）在實際可讀取 GitHub raw log 時，應自行讀取 raw log，並在審計紀錄明確標示「Macro 親讀」（如 ALL 5 GATES PASSED、測試數與耗時）。
-3. **Claude 查驗邊界**：Claude 僅於需要時提供 cross-check / second opinion，不取得裁決權。若新 session 或權限變動無法親讀 raw log，必須按實際來源真實標示（如「未親讀」或 `CLAUDE-VERIFIED RAW`），不得宣稱永久可讀，亦不得改寫歷史記錄。
-4. **Windows 證據分層 (N2 Tier)**：Windows 本機結果記 `MACHINE_CAPTURED_RAW by Executor`，明標 Linux CI 未覆蓋 Windows junction/reparse 等原生平台特性；本機與 CI verification_status 分離。
+1. **執行者邊界**：Executor（`EXTERNAL_MACRO_ONLY`）嚴禁讀 Actions raw log、帶 Authorization header 或存憑證，僅能查公開匿名 exact-SHA metadata。
+2. **Macro 審計官親讀權**：`ACTIVE_MACRO_AUDITOR` 可讀時應親讀 raw log 並標示「Macro 親讀」（ALL 5 GATES PASSED、測試數與耗時）。
+3. **第二意見查驗邊界**：第二意見僅必要時提供 cross-check，無裁決權；無法親讀時如實標示，不得改寫歷史。
+4. **Windows 證據分層 (N2 Tier)**：本機結果記 `MACHINE_CAPTURED_RAW by Executor`，明標 Linux CI 未覆蓋 Windows junction/reparse，兩者狀態分離。

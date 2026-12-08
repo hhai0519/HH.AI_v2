@@ -219,7 +219,7 @@ def _patch_subtools(
     ap_conflict: str | None = None,
     ap_drift_detail: bool = False,
     ap_missing: list[str] | None = None,
-    ap_fact_count: int = 17,
+    ap_fact_count: int = 18,
     ap_bad_status_only: bool = False,
     ap_bad_r_main_only: bool = False,
     ap_bad_i_run_only: bool = False,
@@ -254,7 +254,7 @@ def _patch_subtools(
             out_idx = cmd_l.index("--out") + 1
             fact_ids = (
                 "C_FULL_CLONE", "C_PARENT", "C_SUBJECT", "C_PATHS", "C_AUTHOR_HASHES", "C_DIFF_CHECK", "C_EXEC_RECORD",
-                "R_BRANCH", "R_MAIN", "R_SIBLINGS", "K_CHECK_CONSISTENCY", "K_EXECUTION_RECORD_VERIFY",
+                "C_SELFCHECK", "R_BRANCH", "R_MAIN", "R_SIBLINGS", "K_CHECK_CONSISTENCY", "K_EXECUTION_RECORD_VERIFY",
                 "K_FINGERPRINT_VERIFY", "K_FOCUSED", "I_RUN", "I_JOBS", "I_RAW_MARKERS",
             )[:ap_fact_count]
             facts = [
@@ -654,13 +654,13 @@ def test_fast_unit_td031_td133_exhaustive_864_state_matrix() -> None:
         ("pass", "ci_pending", "failed", "timeout"),
         ("no_require_match", "require_aligned", "require_drifted_or_dirty"),
         ("valid", "branch_mismatch", "event_mismatch", "run_id_mismatch", "job_mismatch", "log_sha_missing"),
-        ("all_17_match", "conflict_or_missing", "timeout"),
+        ("all_match", "conflict_or_missing", "timeout"),
         ("match", "mismatch"),
     ))
     assert len(combos) == 864
     for pb, rs, rp, cs, as_, cps in combos:
         status, rc = ap._evaluate_postmain_verdict(pb, rs, rp, cs, as_, cps)
-        all_ok = (pb == "match" and rs == "pass" and rp != "require_drifted_or_dirty" and cs == "valid" and as_ == "all_17_match" and cps == "match")
+        all_ok = (pb == "match" and rs == "pass" and rp != "require_drifted_or_dirty" and cs == "valid" and as_ == "all_match" and cps == "match")
         if all_ok:
             assert (status, rc) == ("PASS", 0)
         elif pb != "match":
@@ -671,7 +671,7 @@ def test_fast_unit_td031_td133_exhaustive_864_state_matrix() -> None:
             assert rc == 1
         elif cs != "valid":
             assert rc == 1
-        elif as_ != "all_17_match":
+        elif as_ != "all_match":
             assert rc == (3 if as_ == "timeout" else 1)
         else:
             assert rc == 1

@@ -78,6 +78,7 @@ try:
     import audit_packet  # noqa: E402 - share the exact sibling classification contract
     import check16_preflight  # noqa: E402 - reuse CHECK 16 on a disposable prospective commit
     import taskboard_archive  # noqa: E402 - the one-liner rules are shared with CHECK 29 and CHECK 26
+    import validate_prompt_manifest  # noqa: E402 - single source for E1-E27 selfcheck items and cross-check
 finally:
     sys.path.pop(0)
 
@@ -151,29 +152,28 @@ def require_classifiable_branch(branch):
              and audit_packet.branch_classified(branch) is True, 'BRANCH_UNCLASSIFIABLE')
 
 
-SELFCHECK_HASH_RE = re.compile(r'(?<![0-9A-Za-z])[0-9a-f]{7,64}(?![0-9A-Za-z])')
+SELFCHECK_HASH_RE = validate_prompt_manifest.SELFCHECK_HASH_RE
+SELFCHECK_ITEMS = validate_prompt_manifest.SELFCHECK_ITEMS
+SELFCHECK_TITLES = validate_prompt_manifest.SELFCHECK_TITLES
 
 
 def validate_auditor_selfcheck(value, base_oid=None):
-    _require(isinstance(value, dict) and set(value) == {f'E{i}' for i in range(1, 28)},
-             'AUDITOR_SELFCHECK_INCOMPLETE')
-    for result in value.values():
-        _require(isinstance(result, str) and len(result) <= 400 and
-                 re.fullmatch(r'(?:PASS|N/A|APPLICABLE_PRE_EXEC_REVIEW) — [^\r\n]+', result),
-                 'AUDITOR_SELFCHECK_INVALID')
-        if base_oid is not None:
-            # A hash that is not this batch's Base is a stale copy from an earlier definition.
-            # Tokens without a digit are ordinary words, never object ids.
-            for token in SELFCHECK_HASH_RE.findall(result):
-                _require(not any(ch.isdigit() for ch in token) or base_oid.startswith(token),
-                         'AUDITOR_SELFCHECK_STALE_HASH')
+    try:
+        validate_prompt_manifest.validate_selfcheck_dict(value, base_oid)
+    except ValueError as exc:
+        raise BuildError(str(exc)) from None
 
 
-def check_auditor_selfcheck(repo, spec, lines):
-    if (batch_runner.base_supports_native_preview(repo, spec['base_oid'])
+def check_auditor_selfcheck(repo, spec, lines, prompt_text=None):
+    has_block = '<<<BEGIN AUDITOR_SELFCHECK_JSON>>>' in lines
+    if (has_block
+            or batch_runner.base_supports_native_preview(repo, spec['base_oid'])
             or 'scripts/native_preview.py' in spec['authors']):
         validate_auditor_selfcheck(batch_runner.block_json(lines, 'AUDITOR_SELFCHECK_JSON'),
                                    spec['base_oid'])
+        if prompt_text is not None:
+            res = validate_prompt_manifest.cross_check_auditor_selfcheck(prompt_text, repo_root=repo)
+            _require(res.get('ok'), res.get('error_code') or 'SELFCHECK_CROSSCHECK_FAIL')
 
 
 # What an Executor is ever told to run: the single command that does the whole batch, and the read-only check that
@@ -603,7 +603,7 @@ def build(repo, definition_path):
         spec_loaded = batch_runner.load_spec(lines, task)
         if kind == 'production':
             check_preview_contract(text, spec_loaded)
-            check_auditor_selfcheck(repo, spec_loaded, lines)
+            check_auditor_selfcheck(repo, spec_loaded, lines, prompt_text=text)
     except batch_runner.Halt as h:
         raise BuildError('RUNNER_SPEC_REJECTED_' + str(h))
     try:
@@ -798,7 +798,7 @@ def check(repo, prompt_path, runner=subprocess.run):
             batch_runner.verify_preview_binding(repo, spec)
             batch_runner.verify_w2_focused_binding(repo, spec)
             check_preview_contract(data.decode('utf-8'), spec)
-            check_auditor_selfcheck(repo, spec, lines)
+            check_auditor_selfcheck(repo, spec, lines, prompt_text=data.decode('utf-8'))
             changed_tests = sorted(p for p in spec['authors']
                                    if p.startswith('scripts/tests/') and p.endswith('.py'))
             if changed_tests:
@@ -840,7 +840,10 @@ def check(repo, prompt_path, runner=subprocess.run):
     try:
         rel = '.git/' + task + '-prompt.txt'
         py = sys.executable
-        for args in ([py, 'scripts/validate_prompt_manifest.py', '--file', rel, '--require-contract'],
+        manifest_cmd = [py, 'scripts/validate_prompt_manifest.py', '--file', rel, '--require-contract']
+        if spec['kind'] == 'production' and '<<<BEGIN AUDITOR_SELFCHECK_JSON>>>' in lines:
+            manifest_cmd.extend(['--check-selfcheck', '--repo', '.'])
+        for args in (manifest_cmd,
                      [py, 'scripts/governance_preflight.py', '--task-id', task, '--prompt-file', rel]):
             try:
                 r = runner(args, cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
