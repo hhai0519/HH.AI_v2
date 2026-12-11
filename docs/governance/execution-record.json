@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-TD177A-DOCKER-SANDBOX-R1-261208",
-  "base_oid": "f6d50811680ad95cbf9a4c5e248de72dbdb31450",
+  "task_id": "B117-TD177B-DOCKER-GUARD-MATRIX-R1-261211",
+  "base_oid": "47a2877c7843b9c9879c03038105e021dc101d50",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
@@ -10,7 +10,7 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0043.md",
+      "docs/archive/TASKBOARD-RECORDS-0044.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
       "docs/ops/aud-pipeline.md",
@@ -18,9 +18,7 @@
       "scripts/aud_pipeline.py",
       "scripts/docker_verify.py",
       "scripts/tests/test_aud_pipeline.py",
-      "scripts/tests/test_docker_verify.py",
-      "scripts/verify-runner-image-manifest.json",
-      "scripts/verify-runner.Dockerfile"
+      "scripts/tests/test_docker_verify.py"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
@@ -28,7 +26,7 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0043.md",
+      "docs/archive/TASKBOARD-RECORDS-0044.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
       "docs/ops/aud-pipeline.md",
@@ -36,9 +34,7 @@
       "scripts/aud_pipeline.py",
       "scripts/docker_verify.py",
       "scripts/tests/test_aud_pipeline.py",
-      "scripts/tests/test_docker_verify.py",
-      "scripts/verify-runner-image-manifest.json",
-      "scripts/verify-runner.Dockerfile"
+      "scripts/tests/test_docker_verify.py"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -51,7 +47,7 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0043.md",
+      "docs/archive/TASKBOARD-RECORDS-0044.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
       "docs/ops/aud-pipeline.md",
@@ -59,9 +55,7 @@
       "scripts/aud_pipeline.py",
       "scripts/docker_verify.py",
       "scripts/tests/test_aud_pipeline.py",
-      "scripts/tests/test_docker_verify.py",
-      "scripts/verify-runner-image-manifest.json",
-      "scripts/verify-runner.Dockerfile"
+      "scripts/tests/test_docker_verify.py"
     ]
   },
   "evidence": [

@@ -1115,6 +1115,7 @@ def _docker_run_isolated(
     cpus: int = 2,
     expected_image_id: str | None = None,
     host_lock_path: Path | str | None = None,
+    proc_list_fn: Any = None,
 ) -> dict[str, Any]:
     """Run Option A read-only container via single entrypoint docker_verify.run_isolated_container."""
     dinfo = validate_docker_image_ref(docker_ref)
@@ -1123,7 +1124,7 @@ def _docker_run_isolated(
             docker_ref=str(dinfo["ref"]), sh_cmd=sh_cmd, work_dir=work_dir, timeout=timeout,
             in_files=list(in_files), required_outputs=list(required_outputs), out_dir_dest=out_dir_dest,
             deps_volume=deps_volume, name_prefix=name_prefix, cpus=cpus,
-            expected_image_id=expected_image_id, host_lock_path=host_lock_path,
+            expected_image_id=expected_image_id, host_lock_path=host_lock_path, proc_list_fn=proc_list_fn,
         )
     except docker_verify.DockerVerifyError as exc:
         raise PipelineError(exc.exit_code, exc.reason_code, exc.detail) from None
@@ -1191,6 +1192,70 @@ def _docker_archive_and_run(
             res_dict["env_matrix_result_json"] = str(docker_artifact_json_out)
         return res_dict
 
+
+def _docker_verify_all_and_run(
+    *,
+    repo_p: Path,
+    base_oid: str,
+    patch_path: Path | None,
+    docker_image: str | None,
+    image_manifest: Path,
+    verify_mode: str,
+    node_track: str,
+    docker_timeout: float,
+    host_tested_tree_oid: str,
+    host_lock_path: Path | str | None = None,
+    docker_artifact_json_out: Path | None = None,
+) -> dict[str, Any]:
+    """Slip #10: Run full verify_all.py inside Option A verify-runner across selected Node tracks."""
+    t0 = time.monotonic()
+    try:
+        mf = docker_verify.load_image_manifest(image_manifest)
+    except docker_verify.DockerVerifyError as exc:
+        raise PipelineError(exc.exit_code, exc.reason_code, exc.detail) from None
+    expected_id = str(mf["verify_runner"]["image_id"])
+    docker_ref = docker_image or expected_id
+    with tempfile.TemporaryDirectory(prefix="hhai-dva-") as td:
+        src_tree = Path(td) / "tree"
+        _clone_isolated(repo_p, src_tree, td, "GIT_CLONE_FAILED", "docker-verify-all clone failed")
+        _run_git_bounded(src_tree, ["checkout", "-q", "-B", "main", base_oid])
+        if patch_path is not None and patch_path.read_bytes().strip():
+            _run_git_bounded(src_tree, ["apply", "--index", str(patch_path.resolve())])
+            _run_git_bounded(src_tree, ["add", "-A"])
+            _run_git_bounded(src_tree, ["-c", "user.name=aud", "-c", "user.email=aud@local", "commit", "-q", "-m", "snapshot"])
+        bundle_p = Path(td) / "repo.bundle"
+        _run_git_bounded(src_tree, ["bundle", "create", str(bundle_p), "HEAD", "refs/heads/main"])
+        nvmrc_ver = (src_tree / ".nvmrc").read_text(encoding="utf-8").strip()
+        lts_ver = (src_tree / ".node-lts-version").read_text(encoding="utf-8").strip()
+        all_tracks = [("nvmrc", nvmrc_ver, "/opt/node-nvmrc/bin"), ("lts", lts_ver, "/opt/node-lts/bin")]
+        tracks = all_tracks if node_track == "both" else [t for t in all_tracks if t[0] == node_track]
+        art_dir = Path(td) / "art"
+        ctr_res = _docker_run_isolated(
+            docker_ref=docker_ref,
+            sh_cmd=docker_verify.build_verify_all_sh(host_tested_tree_oid=host_tested_tree_oid, tracks=tracks, verify_mode=verify_mode),
+            work_dir=Path(td), timeout=docker_timeout,
+            in_files=[(bundle_p, "repo.bundle")], required_outputs=["verify_all_result.json"],
+            out_dir_dest=art_dir, name_prefix="hhai-envm", cpus=4,
+            expected_image_id=expected_id, host_lock_path=host_lock_path,
+        )
+        res_file = art_dir / "verify_all_result.json"
+        if docker_artifact_json_out is not None:
+            docker_artifact_json_out.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(res_file, docker_artifact_json_out)
+        try:
+            vdoc = docker_verify.validate_verify_all_result(
+                res_file, expected_tracks=[(t[0], t[1]) for t in tracks], verify_mode=verify_mode,
+            )
+        except docker_verify.DockerVerifyError as exc:
+            raise PipelineError(exc.exit_code, exc.reason_code, exc.detail) from None
+        return {
+            "rc": ctr_res["rc"], "elapsed_sec": round(time.monotonic() - t0, 3), "tested_tree_oid": host_tested_tree_oid,
+            "verify_mode": verify_mode, "node_track": node_track, "image_id": ctr_res["image_id"],
+            "runs": vdoc["runs"], "probe_metrics": ctr_res.get("probe_metrics"),
+            "clock_skew_sec": ctr_res.get("clock_skew_sec"),
+            **({"env_matrix_result_json": str(docker_artifact_json_out)} if docker_artifact_json_out is not None else {}),
+        }
+
 def _count_pytest_skipped(output_text: str) -> int:
     clean = ANSI_RE.sub("", output_text)
     return max((int(m.group(1)) for m in PYTEST_SKIPPED_RE.finditer(clean)), default=0)
@@ -1255,11 +1320,28 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
     td_path, _ = ensure_safe_temp_dir(ns.temp_dir, [repo_p], max_rel_len=EMX_PATCH_MAX_REL_LEN if patch_p is not None else 60)
     temp_dir = str(td_path)
 
+    mode = getattr(ns, "mode", None)
     test_targets = list(ns.tests or [])
-    if not test_targets:
+    if mode != "docker-verify-all" and not test_targets:
         raise PipelineError(EXIT_INVALID_ARGS, "NO_TESTS_SPECIFIED", "--tests required for env-matrix")
 
-    mode = ns.mode
+    if mode == "docker-verify-all":
+        _, tested_tree_oid = compute_tested_tree_oid(repo_p, base_oid, patch_p)
+        mf_p = Path(ns.image_manifest).resolve() if getattr(ns, "image_manifest", None) else (repo_p / "scripts" / "verify-runner-image-manifest.json")
+        res = _docker_verify_all_and_run(
+            repo_p=repo_p, base_oid=base_oid, patch_path=patch_p, docker_image=ns.docker_image,
+            image_manifest=mf_p, verify_mode=getattr(ns, "verify_mode", "sequential"),
+            node_track=getattr(ns, "node_track", "both"), docker_timeout=docker_to,
+            host_tested_tree_oid=tested_tree_oid, host_lock_path=getattr(ns, "host_lock_path", None),
+            docker_artifact_json_out=Path(ns.docker_artifact_json_out).resolve() if ns.docker_artifact_json_out else None,
+        )
+        checks = [{"name": "docker_verify_all", "status": "PASS", "reason_code": "OK", "elapsed_sec": res["elapsed_sec"], "details": res}]
+        return _build_envelope(
+            subcommand="env-matrix", base_oid=base_oid, candidate_sha=None,
+            overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks,
+            cache_block={"enabled": False, "hit": False, "cache_kind": None, "cache_key": None, "source_payload_sha256": None, "tested_tree_oid": tested_tree_oid, "bypass_reason": "NOT_ENABLED"},
+        )
+
     if mode == "docker-linux":
         _, tested_tree_oid = compute_tested_tree_oid(repo_p, base_oid, patch_p)
         dinfo = validate_docker_image_ref(ns.docker_image or "")
@@ -1632,10 +1714,11 @@ def _format_dso_result(
     return res
 
 
-def _run_host_dso_verify(**kwargs: Any) -> dict[str, Any]:
-    """Run Base dso_verify under shared OS host heavy lock (D8)."""
+def _run_host_dso_verify(*, proc_list_fn: Any = None, **kwargs: Any) -> dict[str, Any]:
+    """Run Base dso_verify under shared OS host heavy lock + C4(a) executor guard (D8)."""
     try:
         with docker_verify.host_heavy_lock():
+            docker_verify.check_host_executor_busy(proc_list_fn=proc_list_fn)
             return _run_host_dso_verify_unlocked(**kwargs)
     except docker_verify.DockerVerifyError as exc:
         raise PipelineError(exc.exit_code, exc.reason_code, exc.detail) from None
@@ -1807,6 +1890,14 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
                 overall_status=tmap_res["reason_code"], exit_code=tmap_res["exit_code"],
                 elapsed_sec=time.monotonic() - t0, checks=checks,
             )
+        ev_map = stage_dir / "evidence" / "mutate_test_map.json"
+        ev_map.parent.mkdir(exist_ok=True)
+        raw_tm = test_map_p.read_bytes()
+        if ev_map.exists() and ev_map.read_bytes() != raw_tm:
+            raise PipelineError(EXIT_INVALID_ARGS, "TEST_MAP_CONFLICT", "evidence/mutate_test_map.json conflicts with --test-map")
+        ev_map.write_bytes(raw_tm)
+        tmap_details["test_map_pack_relpath"] = "evidence/mutate_test_map.json"
+        tmap_details["test_map_sha256"] = _sha256_bytes(raw_tm)
 
     # Build EVIDENCE_MANIFEST.json + SHA256SUMS.txt inside stage_dir
     files_meta: dict[str, dict[str, Any]] = {}
@@ -3244,12 +3335,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_pl.add_argument("--fast-timeout", type=float, default=DEFAULT_PYTEST_TIMEOUT)
     p_pl.add_argument("--json-out")
 
-    p_em = sub.add_parser("env-matrix", help="Run min-env, docker-linux, or output-form matrix")
+    p_em = sub.add_parser("env-matrix", help="Run min-env, docker-linux, docker-verify-all, or output-form matrix")
     p_em.add_argument("--repo", default=".")
     p_em.add_argument("--base", default="HEAD")
     p_em.add_argument("--patch")
-    p_em.add_argument("--mode", choices=["min-env", "docker-linux", "output-form"], required=True)
-    p_em.add_argument("--tests", nargs="+", required=True)
+    p_em.add_argument("--mode", choices=["min-env", "docker-linux", "docker-verify-all", "output-form"], required=True)
+    p_em.add_argument("--tests", nargs="+")
+    p_em.add_argument("--verify-mode", choices=["sequential", "grouped"], default="sequential")
+    p_em.add_argument("--node-track", choices=["nvmrc", "lts", "both"], default="both")
+    p_em.add_argument("--image-manifest")
+    p_em.add_argument("--host-lock-path")
     p_em.add_argument("--docker-image")
     p_em.add_argument("--deps-volume")
     p_em.add_argument("--prepare-deps-volume", action="store_true")

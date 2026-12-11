@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Option A hardware-isolated Docker sandbox engine (TD-177a / Slip v2)."""
+"""Option A hardware-isolated Docker sandbox engine (TD-177a / TD-177b / Slip v2)."""
 
 from __future__ import annotations
 
@@ -21,6 +21,12 @@ import bounded_process  # noqa: E402
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 DIGEST_REF_RE = re.compile(r"^[a-z0-9][a-z0-9._/-]*(?::[A-Za-z0-9._-]+)?@sha256:[0-9a-f]{64}$")
 ID_REF_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
+BENCH_NAME_PREFIXES = ("hhai-bench-", "hhai-dso-", "hhai-envm-", "hhai-ctr-")
+EXECUTOR_CMDLINE_RE = re.compile(r"(?:^|[\s\"'/])(?:scripts/)?(?:batch_runner|prompt_intake)\.py(?=$|[\s\"'])", re.IGNORECASE)
+WIN_PROC_PS_CMD = (
+    "Get-CimInstance Win32_Process | Select-Object ProcessId,CommandLine | "
+    "ForEach-Object { if ($_.CommandLine) { ('{0}' + [char]9 + '{1}') -f $_.ProcessId, ($_.CommandLine -replace '[\\r\\n]+',' ') } }"
+)
 
 
 class DockerVerifyError(Exception):
@@ -108,7 +114,7 @@ def _flock_op(fd: int, lock: bool) -> None:
 
 @contextlib.contextmanager
 def host_heavy_lock(lock_path: Path | str | None = None):
-    """#11: OS non-blocking lock shared across Docker & host dso_verify (released by kernel on crash)."""
+    """#11 + NB#1: OS non-blocking lock shared across Docker & host dso_verify; body OSError propagates."""
     lp = Path(lock_path) if lock_path else default_host_lock_path()
     lp.parent.mkdir(parents=True, exist_ok=True)
     if lp.is_symlink():
@@ -116,11 +122,12 @@ def host_heavy_lock(lock_path: Path | str | None = None):
     fd = os.open(str(lp), os.O_CREAT | os.O_RDWR, 0o600)
     locked = False
     try:
-        _flock_op(fd, True)
+        try:
+            _flock_op(fd, True)
+        except OSError as exc:
+            raise DockerVerifyError("HOST_HEAVY_VERIFY_BUSY", f"heavy lock busy ({lp}): {exc}", exit_code=1) from None
         locked = True
         yield lp
-    except OSError as exc:
-        raise DockerVerifyError("HOST_HEAVY_VERIFY_BUSY", f"heavy lock busy ({lp}): {exc}", exit_code=1) from None
     finally:
         if locked:
             try:
@@ -128,6 +135,57 @@ def host_heavy_lock(lock_path: Path | str | None = None):
             except OSError:
                 pass
         os.close(fd)
+
+
+def list_host_processes(
+    *,
+    is_windows: bool | None = None,
+    runner_fn: Callable[[list[str], str, float], tuple[int | None, bool, str | None, str]] = default_runner,
+    proc_root: Path = Path("/proc"),
+    cwd: str = ".",
+) -> list[tuple[int, str]]:
+    """C4(a): Read-only host process table via Win32_Process (Windows) or /proc|ps (POSIX)."""
+    win = (os.name == "nt") if is_windows is None else bool(is_windows)
+    if win:
+        rc, to, err, out = runner_fn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WIN_PROC_PS_CMD], cwd, 15.0)
+        if rc != 0 or to or err:
+            raise DockerVerifyError("DOCKER_PROBE_FAILED", f"Win32_Process failed: {out}")
+        rows = []
+        for ln in out.splitlines():
+            p_s, sep, cmd = ln.partition("\t")
+            if sep and p_s.strip().isdigit():
+                rows.append((int(p_s.strip()), cmd))
+        return rows
+    if proc_root.is_dir():
+        rows = []
+        for ent in proc_root.iterdir():
+            if ent.name.isdigit():
+                try:
+                    raw = (ent / "cmdline").read_bytes()
+                    rows.append((int(ent.name), raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()))
+                except OSError:
+                    pass
+        return rows
+    rc, to, err, out = runner_fn(["ps", "-eo", "pid=,args="], cwd, 15.0)
+    if rc != 0 or to or err:
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", f"ps failed: {out}")
+    return [(int(ps[0]), ps[1]) for ln in out.splitlines() if len(ps := ln.strip().split(None, 1)) == 2 and ps[0].isdigit()]
+
+
+def check_host_executor_busy(
+    *,
+    is_windows: bool | None = None,
+    proc_list_fn: Callable[[], list[tuple[int, str]]] | None = None,
+    runner_fn: Callable[[list[str], str, float], tuple[int | None, bool, str | None, str]] = default_runner,
+    current_pid: int | None = None,
+    cwd: str = ".",
+) -> None:
+    """C4(a): Fail-closed HOST_EXECUTOR_BUSY if batch_runner.py or prompt_intake.py is running."""
+    self_pid = os.getpid() if current_pid is None else int(current_pid)
+    procs = proc_list_fn() if proc_list_fn is not None else list_host_processes(is_windows=is_windows, runner_fn=runner_fn, cwd=cwd)
+    for pid, cmdline in procs:
+        if pid != self_pid and EXECUTOR_CMDLINE_RE.search(cmdline.replace("\\", "/")):
+            raise DockerVerifyError("HOST_EXECUTOR_BUSY", f"active executor pid={pid}", exit_code=1)
 
 
 def wait_docker_ready(
@@ -190,6 +248,160 @@ def verify_image_id(
     if target and actual != target:
         raise DockerVerifyError("DOCKER_IMAGE_ID_MISMATCH", f"actual={actual} expected={target}", exit_code=1)
     return actual
+
+
+def sweep_stale_bench_containers(
+    runner_fn: Callable[[list[str], str, float], tuple[int | None, bool, str | None, str]],
+    *,
+    session_id: str,
+    now_epoch: float,
+    stale_sec: float = 7200.0,
+    cwd: str = ".",
+) -> list[str]:
+    """Slip #2: Sweep only hhai.bench=1 containers owned by session_id or stale/invalid started."""
+    fmt = '{{.ID}}\t{{.Names}}\t{{.State}}\t{{.Label "hhai.bench"}}\t{{.Label "hhai.session"}}\t{{.Label "hhai.started"}}'
+    rc, to, err, out = runner_fn(["docker", "ps", "-a", "--format", fmt], cwd, 15.0)
+    if rc != 0 or to or err:
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", f"docker ps -a failed: {out}")
+    removed: list[str] = []
+    for ln in out.splitlines():
+        cols = (ln.split("\t") + ["", "", "", "", "", ""])[:6]
+        cid, _nm, _st, bench_lbl, sess_lbl, started_lbl = (c.strip() for c in cols)
+        if bench_lbl != "1":
+            continue
+        stale = (not started_lbl.isdigit()) or (int(now_epoch) - int(started_lbl) > stale_sec)
+        if cid and (sess_lbl == session_id or stale):
+            r_rc, r_to, r_err, r_out = runner_fn(["docker", "rm", "-f", cid], cwd, 30.0)
+            if r_rc != 0 or r_to or r_err:
+                raise DockerVerifyError("DOCKER_PROBE_FAILED", f"docker rm -f {cid} failed: {r_out}")
+            removed.append(cid)
+    return removed
+
+
+def check_busy_bench_containers(
+    runner_fn: Callable[[list[str], str, float], tuple[int | None, bool, str | None, str]],
+    *,
+    cwd: str = ".",
+) -> None:
+    """Slip #1: Reject active bench containers (hhai.bench=1 or bench prefixes); ignore hhai-dashboard."""
+    fmt = '{{.ID}}\t{{.Names}}\t{{.Label "hhai.bench"}}'
+    rc, to, err, out = runner_fn(["docker", "ps", "--format", fmt], cwd, 15.0)
+    if rc != 0 or to or err:
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", f"docker ps failed: {out}")
+    for ln in out.splitlines():
+        cols = (ln.split("\t") + ["", "", ""])[:3]
+        _cid, raw_name, bench_lbl = (c.strip() for c in cols)
+        cname = raw_name.lstrip("/")
+        if bench_lbl == "1" or cname.startswith(BENCH_NAME_PREFIXES):
+            raise DockerVerifyError("DOCKER_VERIFY_BUSY", f"busy container: {cname}", exit_code=1)
+
+
+def check_container_clock_skew(
+    docker_ref: str,
+    runner_fn: Callable[[list[str], str, float], tuple[int | None, bool, str | None, str]],
+    *,
+    wall_fn: Callable[[], float] = time.time,
+    ctr_uid: int = 1000,
+    ctr_gid: int = 1000,
+    role: str = "auditor",
+    session_id: str = "clock",
+    max_skew_sec: float = 5.0,
+    cwd: str = ".",
+) -> float:
+    """Slip #3: Verify interval-bounded host-vs-container UTC clock skew <= 5.0s."""
+    t0 = wall_fn()
+    cmd = [
+        "docker", "run", "--rm", "--init", "--network=none", "--user", f"{ctr_uid}:{ctr_gid}",
+        "--memory=128m", "--pids-limit=64", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only",
+        "--label", "hhai.bench=1", "--label", f"hhai.role={role}", "--label", f"hhai.session={session_id}",
+        "--label", f"hhai.started={int(t0)}", docker_ref, "date", "-u", "+%s",
+    ]
+    rc, to, err, out = runner_fn(cmd, cwd, 20.0)
+    t1 = wall_fn()
+    tok = out.strip().splitlines()[-1].strip() if out.strip() else ""
+    if rc != 0 or to or err or not tok.isdigit():
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", f"clock probe failed: {out!r}")
+    ctr_epoch = int(tok)
+    skew = max(0.0, t0 - ctr_epoch, ctr_epoch - t1)
+    if skew > max_skew_sec:
+        raise DockerVerifyError("DOCKER_CLOCK_SKEW", f"clock skew {skew:.2f}s > {max_skew_sec}s", exit_code=1)
+    return skew
+
+
+def build_verify_all_sh(*, host_tested_tree_oid: str, tracks: list[tuple[str, str, str]], verify_mode: str) -> str:
+    """Slip #10 + R2: Build container script running verify_all.py across selected Node tracks once each."""
+    inner_py = (
+        "import glob,json,os,re,shutil,subprocess,sys,time\n"
+        f"oid,tracks,mode={host_tested_tree_oid!r},{tracks!r},{verify_mode!r}\n"
+        "def clean():\n"
+        "  for p in ['/tmp/pyc','/tmp/g4dur',*glob.glob('/tmp/pytest-of-*'),*glob.glob('/tmp/g4dur.*'),*glob.glob('/tmp/hhai-gate4-*')]:\n"
+        "    shutil.rmtree(p,ignore_errors=True) if os.path.isdir(p) else (os.unlink(p) if os.path.lexists(p) else None)\n"
+        "def parse_sum(txt):\n"
+        "  g4,sep,g5=txt.partition('[GATE] Running webapp_tests:')\n"
+        "  mw=re.search(r'(\\d+) passed',g5) if sep else None; wp=int(mw.group(1)) if mw else None\n"
+        "  mg=re.search(r'GATE4_GROUPS_RESULT status=\\w+ collected=\\d+ counted=\\d+ passed=(\\d+) skipped=(\\d+) failures=(\\d+) errors=(\\d+)',g4)\n"
+        "  if mg: return {'passed':int(mg.group(1)),'skipped':int(mg.group(2)),'failed':int(mg.group(3)),'errors':int(mg.group(4)),'webapp_passed':wp,'reason':'parsed'},'parsed'\n"
+        "  ms=re.findall(r'^(\\d+ (?:passed|failed|skipped|error)[^\\n]*) in [0-9.]+s',g4,re.M)\n"
+        "  if ms:\n"
+        "    d={'passed':0,'skipped':0,'failed':0,'errors':0}\n"
+        "    for tk in ms[-1].split(','):\n"
+        "      m=re.match(r'\\s*(\\d+)\\s+(passed|skipped|failed|errors?)',tk)\n"
+        "      if m: k=m.group(2); d['errors' if k.startswith('error') else k]=int(m.group(1))\n"
+        "    return {**d,'webapp_passed':wp,'reason':'parsed'},'parsed'\n"
+        "  return None,'unparsed'\n"
+        "clean()\n"
+        "subprocess.run(['git','clone','-q','-c','core.autocrlf=false','/work_in/repo.bundle','/tmp/work'],check=True)\n"
+        "toid=subprocess.check_output(['git','-C','/tmp/work','rev-parse','HEAD^{tree}'],text=True).strip()\n"
+        "print('CONTAINER_TREE_OID='+toid,flush=True)\n"
+        "if toid!=oid: print('TREE_OID_MISMATCH',flush=True); sys.exit(9)\n"
+        "runs=[]\n"
+        "for tname,ever,nbin in tracks:\n"
+        "  clean(); subprocess.run(['git','-C','/tmp/work','clean','-fdx','-q'],check=True); os.makedirs('/tmp/pyc',exist_ok=True)\n"
+        "  env={'PATH':nbin+':/usr/local/bin:/usr/bin:/bin','HOME':'/home/tester','USER':'tester','LOGNAME':'tester','PYTHONPYCACHEPREFIX':'/tmp/pyc','LANG':'C.UTF-8','PYTHONUTF8':'1','PYTHONIOENCODING':'utf-8','PYTHON_CPU_COUNT':os.environ.get('PYTHON_CPU_COUNT','4')}\n"
+        "  if mode=='grouped': env['HHAI_GATE_DURATIONS_PREFIX']='/tmp/g4dur'\n"
+        "  else: env['CI']='true'; env['GITHUB_ACTIONS']='true'\n"
+        "  nv=subprocess.check_output(['node','--version'],env=env,text=True).strip()\n"
+        "  print(f'NODE_TRACK={tname} EXPECTED=v{ever} ACTUAL={nv}',flush=True)\n"
+        "  if nv!=f'v{ever}': sys.exit(8)\n"
+        "  st=time.monotonic()\n"
+        "  p=subprocess.run(['python3','scripts/verify_all.py'],cwd='/tmp/work',env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')\n"
+        "  el=round(time.monotonic()-st,3); sys.stdout.write(p.stdout); sys.stdout.flush()\n"
+        "  ps,pr=parse_sum(p.stdout)\n"
+        "  runs.append({'track':tname,'expected_node_version':ever,'actual_node_version':nv,'rc':p.returncode,'attempt_count':1,'has_all_5_gates_passed':'ALL 5 GATES PASSED' in p.stdout,'has_gate4_groups_pass':'GATE4_GROUPS_RESULT status=PASS' in p.stdout,'pytest_summary':ps,'pytest_summary_reason':pr,'elapsed_sec':el,'output_tail':p.stdout.splitlines()[-15:]})\n"
+        "  clean()\n"
+        "open('/work_out/verify_all_result.json','w',encoding='utf-8').write(json.dumps({'schema_version':1,'verify_mode':mode,'tested_tree_oid':toid,'runs':runs},indent=2))\n"
+        "sys.exit(0 if all(r['rc']==0 for r in runs) else 1)\n"
+    )
+    b64 = base64.b64encode(inner_py.encode("utf-8")).decode("ascii")
+    return f"python3 -c \"import base64; exec(base64.b64decode('{b64}').decode())\""
+
+
+def validate_verify_all_result(
+    result_path: Path,
+    *,
+    expected_tracks: list[tuple[str, str]],
+    verify_mode: str,
+) -> dict[str, Any]:
+    """Slip #10 + R2: Validate verify_all_result.json fail-closed without retry; keep pytest_summary non-gating."""
+    if result_path.is_symlink():
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", "verify_all_result.json symlink")
+    try:
+        doc = json.loads(result_path.read_bytes().decode("utf-8"))
+        runs = doc["runs"]
+        if doc.get("schema_version") != 1 or not isinstance(runs, list):
+            raise ValueError("invalid verify_all_result schema")
+    except (OSError, ValueError, TypeError, KeyError, UnicodeDecodeError) as exc:
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", f"corrupt verify_all_result.json: {exc}") from None
+    if len(runs) != len(expected_tracks):
+        raise DockerVerifyError("DOCKER_VERIFY_ALL_FAILED", f"tracks len={len(runs)} expected={len(expected_tracks)}", exit_code=1)
+    for row, (tname, ever) in zip(runs, expected_tracks):
+        if row.get("track") != tname or row.get("attempt_count") != 1 or row.get("actual_node_version") != f"v{ever}":
+            raise DockerVerifyError("DOCKER_VERIFY_ALL_FAILED", f"track/node/attempt mismatch: {row.get('track')}", exit_code=1)
+        if row.get("rc") != 0:
+            raise DockerVerifyError("DOCKER_VERIFY_ALL_FAILED", f"verify_all rc={row.get('rc')} on {tname}", exit_code=1)
+        if not row.get("has_all_5_gates_passed") or (verify_mode == "grouped" and not row.get("has_gate4_groups_pass")):
+            raise DockerVerifyError("DOCKER_VERIFY_ALL_MARKER_MISSING", f"missing gate pass marker on {tname}", exit_code=1)
+    return doc
 
 
 def _probe_wrapper_sh(inner_timeout: int, sh_cmd: str) -> str:
@@ -274,31 +486,42 @@ def run_isolated_container(
     runner_fn: Callable[[list[str], str, float], tuple[int | None, bool, str | None, str]] = default_runner,
     clock_fn: Callable[[], float] = time.monotonic,
     sleep_fn: Callable[[float], None] = time.sleep,
-    wall_fn: Callable[[], float] = time.time,
+    wall_fn: Callable[[], float] | None = None,
     is_windows: bool | None = None,
     uid_gid_fn: Callable[[], tuple[int, int]] | None = None,
     chown_fn: Callable[[Path, int, int], None] | None = None,
+    proc_list_fn: Callable[[], list[tuple[int, str]]] | None = None,
 ) -> dict[str, Any]:
-    """Run Option A read-only container with host lock, post-run probes, and guaranteed rm -f before unlock."""
+    """Run Option A read-only container with C4(a), C1 sweep->busy order, #3 clock, rm -f, and OBS#1 cleanup."""
     inner_to = compute_inner_timeout(timeout, inner_timeout)
     sess = session_id or f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    wf = wall_fn or time.time
     work_dir.mkdir(parents=True, exist_ok=True)
-    run_dir = Path(tempfile.mkdtemp(prefix="hhai-run-", dir=str(work_dir)))
     cname = f"{name_prefix}-{os.getpid()}-{uuid.uuid4().hex[:8]}"
 
     with host_heavy_lock(host_lock_path):
+        check_host_executor_busy(is_windows=is_windows, proc_list_fn=proc_list_fn, runner_fn=runner_fn, cwd=str(work_dir))
         docker_ver = wait_docker_ready(runner_fn, cwd=str(work_dir), clock_fn=clock_fn, sleep_fn=sleep_fn)
         actual_id = verify_image_id(docker_ref, runner_fn, cwd=str(work_dir), expected_image_id=expected_image_id)
-        in_dir, out_dir, ctr_uid, ctr_gid = prepare_bind_dirs(run_dir, list(in_files), is_windows=is_windows, uid_gid_fn=uid_gid_fn, chown_fn=chown_fn)
-        c_cmd = build_create_cmd(
-            cname=cname, docker_ref=docker_ref, wrapped_sh=_probe_wrapper_sh(inner_to, sh_cmd),
-            in_dir=in_dir, out_dir=out_dir, ctr_uid=ctr_uid, ctr_gid=ctr_gid,
-            cpus=cpus, role=role, session_id=sess, started_epoch=int(wall_fn()), deps_volume=deps_volume,
-        )
-        rc, to, err, out = runner_fn(c_cmd, str(work_dir), 60.0)
-        if rc != 0 or to or err:
-            raise DockerVerifyError("DOCKER_UNAVAILABLE", out)
+        sweep_stale_bench_containers(runner_fn, session_id=sess, now_epoch=wf(), cwd=str(work_dir))
+        check_busy_bench_containers(runner_fn, cwd=str(work_dir))
+        run_dir = Path(tempfile.mkdtemp(prefix="hhai-run-", dir=str(work_dir)))
+        created = False
+        ok_return = False
         try:
+            in_dir, out_dir, ctr_uid, ctr_gid = prepare_bind_dirs(run_dir, list(in_files), is_windows=is_windows, uid_gid_fn=uid_gid_fn, chown_fn=chown_fn)
+            clock_skew = check_container_clock_skew(
+                docker_ref, runner_fn, wall_fn=wf, ctr_uid=ctr_uid, ctr_gid=ctr_gid, role=role, session_id=sess, cwd=str(work_dir),
+            )
+            c_cmd = build_create_cmd(
+                cname=cname, docker_ref=docker_ref, wrapped_sh=_probe_wrapper_sh(inner_to, sh_cmd),
+                in_dir=in_dir, out_dir=out_dir, ctr_uid=ctr_uid, ctr_gid=ctr_gid,
+                cpus=cpus, role=role, session_id=sess, started_epoch=int(wf()), deps_volume=deps_volume,
+            )
+            rc, to, err, out = runner_fn(c_cmd, str(work_dir), 60.0)
+            if rc != 0 or to or err:
+                raise DockerVerifyError("DOCKER_UNAVAILABLE", out)
+            created = True
             s_rc, s_to, s_err, s_out = runner_fn(["docker", "start", "-a", cname], str(work_dir), timeout)
             i_rc, i_to, i_err, i_out = runner_fn(["docker", "inspect", "--format", "{{json .State}}", cname], str(work_dir), 20.0)
             if i_rc != 0 or i_to or i_err:
@@ -327,10 +550,14 @@ def run_isolated_container(
                 if out_dir_dest is not None:
                     shutil.copy2(src_p, dst_p)
                 copied_out[req] = dst_p
+            ok_return = True
             return {
                 "rc": 0 if s_rc is None else int(s_rc), "stdout": s_out, "container_name": cname, "docker_version": docker_ver,
-                "image_id": actual_id, "probe_metrics": probe, "out_dir": str(out_dir),
+                "image_id": actual_id, "clock_skew_sec": round(clock_skew, 3), "probe_metrics": probe, "out_dir": str(out_dir),
                 "outputs": {k: str(v) for k, v in copied_out.items()},
             }
         finally:
-            runner_fn(["docker", "rm", "-f", cname], str(work_dir), 30.0)
+            if created:
+                runner_fn(["docker", "rm", "-f", cname], str(work_dir), 30.0)
+            if (not ok_return) or (out_dir_dest is not None) or (not required_outputs):
+                shutil.rmtree(run_dir, ignore_errors=not ok_return)

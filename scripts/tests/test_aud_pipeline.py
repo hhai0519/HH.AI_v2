@@ -30,6 +30,7 @@ import aud_pipeline as ap  # noqa: E402
 @pytest.fixture(autouse=True)
 def _isolate_heavy_verify_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HHAI_HEAVY_VERIFY_LOCK", str(tmp_path / "ap_heavy_verify.lock"))
+    monkeypatch.setattr(ap.docker_verify, "list_host_processes", lambda **kw: [])
 
 
 def _init_mini_repo(repo: Path, files: dict[str, bytes]) -> str:
@@ -2418,6 +2419,10 @@ def test_fast_unit_docker_finally_cp_on_fail_and_timeout(tmp_path: Path, monkeyp
                 return _br(0, stdout=b"29.10.1\n")
             if cmd[:3] == ["docker", "image", "inspect"]:
                 return _br(0, stdout=("sha256:" + "a" * 64 + "\n").encode())
+            if cmd[:2] == ["docker", "ps"]:
+                return _br(0, stdout=b"")
+            if cmd[:2] == ["docker", "run"]:
+                return _br(0, stdout=b"1235\n")
             if cmd[:2] == ["docker", "create"]:
                 return bad_create
             return _br(0)
@@ -2441,6 +2446,10 @@ def test_fast_unit_docker_finally_cp_on_fail_and_timeout(tmp_path: Path, monkeyp
             return _br(0, stdout=b"29.10.1\n")
         if cmd[:3] == ["docker", "image", "inspect"]:
             return _br(0, stdout=("sha256:" + "a" * 64 + "\n").encode())
+        if cmd[:2] == ["docker", "ps"]:
+            return _br(0, stdout=b"")
+        if cmd[:2] == ["docker", "run"]:
+            return _br(0, stdout=b"1235\n")
         if cmd[:2] == ["docker", "inspect"]:
             return _br(0, stdout=b'{"OOMKilled": false}')
         if cmd[:2] == ["docker", "start"]:

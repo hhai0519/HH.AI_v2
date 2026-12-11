@@ -18,10 +18,13 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import aud_pipeline as ap  # noqa: E402
 import docker_verify as dv  # noqa: E402
 
+ORIG_LIST_HOST_PROCS = dv.list_host_processes
+
 
 @pytest.fixture(autouse=True)
 def _isolate_heavy_verify_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HHAI_HEAVY_VERIFY_LOCK", str(tmp_path / "dv_heavy_verify.lock"))
+    monkeypatch.setattr(dv, "list_host_processes", lambda **kw: [])
 
 
 def _make_fake_runner(
@@ -29,6 +32,9 @@ def _make_fake_runner(
     info_outcomes: list[tuple[int | None, bool, str | None, str]] | None = None,
     create_cmds: list[list[str]] | None = None,
     image_id_out: str = "sha256:" + "a" * 64,
+    ps_res: tuple[int | None, bool, str | None, str] = (0, False, None, ""),
+    ps_all_res: tuple[int | None, bool, str | None, str] = (0, False, None, ""),
+    clock_res: tuple[int | None, bool, str | None, str] | None = None,
     start_res: tuple[int | None, bool, str | None, str] = (0, False, None, "ALL OK\n"),
     inspect_res: tuple[int | None, bool, str | None, str] = (0, False, None, '{"OOMKilled": false}'),
     probe_doc: dict[str, Any] | None = None,
@@ -50,6 +56,12 @@ def _make_fake_runner(
             return iq.pop(0) if len(iq) > 1 else iq[0]
         if cmd[:3] == ["docker", "image", "inspect"]:
             return (0, False, None, image_id_out + "\n")
+        if cmd[:3] == ["docker", "ps", "-a"]:
+            return ps_all_res
+        if cmd[:2] == ["docker", "ps"]:
+            return ps_res
+        if cmd[:2] == ["docker", "run"]:
+            return clock_res if clock_res is not None else (0, False, None, "1700000000\n")
         if cmd[:2] == ["docker", "create"]:
             last_create.append(list(cmd))
             if create_cmds is not None:
@@ -126,7 +138,6 @@ def test_fast_unit_c1_posix_identity_permissions_and_cleanup(tmp_path: Path, mon
     assert "--user 1001:1001" in " ".join(create_cmds[0]) and "--cpuset-cpus=0,1" in create_cmds[0]
     assert "uid=1001,gid=1001" in " ".join(create_cmds[0])
     run_root = Path(res["out_dir"]).parent
-    shutil.rmtree(run_root)
     assert not run_root.exists()
 
 
@@ -457,6 +468,25 @@ def test_fast_unit_option_a_mounts_readonly_and_missing_output_fails(tmp_path: P
     assert "--read-only" in create_cmds[0] and "--cpus=4" in create_cmds[0] and "--cpuset-cpus=0,1" not in create_cmds[0]
     assert "type=bind" in cc and "readonly" in cc and "target=/work_out" in cc and "target=/opt/deps,readonly" in cc
 
+    # Default wall_fn=None uses time.time, clock_skew_sec rounds to 3 decimals, pre-create error does NOT docker rm -f
+    with monkeypatch.context() as mp:
+        mp.setattr(dv.time, "time", iter([1700000000.0, 1700000002.12349, 1700000002.2, 1700000002.2]).__next__)
+        r_wf = dv.run_isolated_container(
+            docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=tmp_path / "wwf", timeout=90.0,
+            host_lock_path=tmp_path / "lwf.lock",
+            runner_fn=_make_fake_runner(clock_res=(0, False, None, "1700000001\n")),
+        )
+        assert r_wf["clock_skew_sec"] == 1.123
+    pre_calls: list[list[str]] = []
+    with pytest.raises(dv.DockerVerifyError) as e_pre:
+        dv.run_isolated_container(
+            docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=tmp_path / "wpre", timeout=90.0,
+            host_lock_path=tmp_path / "lpre.lock",
+            runner_fn=_make_fake_runner(call_log=pre_calls, clock_res=(0, False, None, "1700000099\n")),
+            wall_fn=lambda: 1700000000.0,
+        )
+    assert e_pre.value.reason_code == "DOCKER_CLOCK_SKEW" and not any(c[:2] == ["docker", "rm"] for c in pre_calls)
+
     # Re-running with already-existing work_dir & out_dir_dest + default cpus=2 + explicit session_id + rc=2
     c2: list[list[str]] = []
     r2 = dv.run_isolated_container(
@@ -470,15 +500,28 @@ def test_fast_unit_option_a_mounts_readonly_and_missing_output_fails(tmp_path: P
         docker_ref="sha256:" + "a" * 64, sh_cmd="false", work_dir=wd, timeout=90.0,
         host_lock_path=tmp_path / "l1c.lock",
         runner_fn=_make_fake_runner(start_res=(2, False, None, "err2")),
+        wall_fn=lambda: 1700000000.0,
     )
     assert r_rc2["rc"] == 2
+
+    def _bad_cr_runner(bad_r):
+        def _fn(c, w, to):
+            if c[:2] == ["docker", "info"]:
+                return (0, False, None, "29.1")
+            if c[:2] == ["docker", "image"]:
+                return (0, False, None, "sha256:" + "a" * 64)
+            if c[:2] == ["docker", "ps"]:
+                return (0, False, None, "")
+            if c[:2] == ["docker", "run"]:
+                return (0, False, None, "1700000000\n")
+            return bad_r
+        return _fn
 
     for bad_cr in ((1, False, None, "bad"), (0, True, None, "to"), (0, False, "err", "e")):
         with pytest.raises(dv.DockerVerifyError) as e_cr:
             dv.run_isolated_container(
                 docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=tmp_path / "wcr", timeout=90.0,
-                host_lock_path=tmp_path / "lcr.lock",
-                runner_fn=lambda c, w, to, r=bad_cr: (0, False, None, "29.1") if c[:2] == ["docker", "info"] else ((0, False, None, "sha256:" + "a" * 64) if c[:2] == ["docker", "image"] else r),
+                host_lock_path=tmp_path / "lcr.lock", runner_fn=_bad_cr_runner(bad_cr), wall_fn=lambda: 1700000000.0,
             )
         assert e_cr.value.reason_code == "DOCKER_UNAVAILABLE"
 
@@ -487,6 +530,7 @@ def test_fast_unit_option_a_mounts_readonly_and_missing_output_fails(tmp_path: P
             docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=tmp_path / "wse", timeout=90.0,
             host_lock_path=tmp_path / "lse.lock",
             runner_fn=_make_fake_runner(start_res=(0, False, "boom", "")),
+            wall_fn=lambda: 1700000000.0,
         )
     assert e_se.value.reason_code == "DOCKER_TIMEOUT"
 
@@ -496,6 +540,7 @@ def test_fast_unit_option_a_mounts_readonly_and_missing_output_fails(tmp_path: P
                 docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=tmp_path / "wbi", timeout=90.0,
                 host_lock_path=tmp_path / "lbi.lock",
                 runner_fn=_make_fake_runner(inspect_res=bad_insp),
+                wall_fn=lambda: 1700000000.0,
             )
         assert e_bi.value.reason_code == "DOCKER_PROBE_FAILED"
 
@@ -515,6 +560,7 @@ def test_fast_unit_option_a_mounts_readonly_and_missing_output_fails(tmp_path: P
                 docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=tmp_path / "wsym", timeout=90.0,
                 required_outputs=["out.json"], host_lock_path=tmp_path / "lsym.lock",
                 runner_fn=_make_fake_runner(create_out_files={"out.json": "{}"}),
+                wall_fn=lambda: 1700000000.0,
             )
         assert e_osym.value.reason_code == "DOCKER_OUTPUT_MISSING"
 
@@ -595,3 +641,427 @@ def test_fast_unit_option_a_mounts_readonly_and_missing_output_fails(tmp_path: P
     with monkeypatch.context() as mp:
         mp.setattr(ap, "_run_host_dso_verify_unlocked", lambda **kw: {"ok": 42})
         assert ap._run_host_dso_verify(repo_p=tmp_path, out_zip=oz, dso_timeout=60.0) == {"ok": 42}
+
+
+def test_fast_unit_slip1_busy_bench_containers() -> None:
+    """Slip #1 + A1: non-bench hhai-dashboard allowed; hhai.bench=1 or bench prefix -> DOCKER_VERIFY_BUSY."""
+    dv.check_busy_bench_containers(lambda c, w, to: (0, False, None, "\n9f\t/hhai-dashboard\t\n23\thhai-hub\t0\n"))
+    for line in (
+        "1a\t/custom_worker\t1\n",
+        "2b\t/hhai-ctr-123\t\n",
+        "3c\thhai-dso-9\t\n",
+        "4d\thhai-envm-1\t\n",
+        "5e\thhai-bench-2\t\n",
+    ):
+        with pytest.raises(dv.DockerVerifyError) as exc:
+            dv.check_busy_bench_containers(lambda c, w, to, l=line: (0, False, None, l))
+        assert exc.value.reason_code == "DOCKER_VERIFY_BUSY" and exc.value.exit_code == 1
+    for bad in ((1, False, None, "err"), (0, True, None, ""), (0, False, "enoent", "")):
+        with pytest.raises(dv.DockerVerifyError) as e_p:
+            dv.check_busy_bench_containers(lambda c, w, to, b=bad: b)
+        assert e_p.value.reason_code == "DOCKER_PROBE_FAILED" and e_p.value.exit_code == 3
+
+
+def test_fast_unit_slip2_sweep_stale_bench_containers() -> None:
+    """Slip #2 + A2: sweep ONLY hhai.bench=1 own session, >7200s, or invalid started; keep active & unlabeled."""
+    rm_ids: list[str] = []
+    ps_rows = "\n".join([
+        "",
+        "c_own\thhai-ctr-1\trunning\t1\tsess-me\t1700000000",
+        "c_stale\thhai-dso-2\texited\t1\tsess-other\t1699992799",
+        "c_bad_ts\thhai-ctr-3\texited\t1\tsess-other\tabc",
+        "c_no_ts\thhai-ctr-4\texited\t1\tsess-other\t",
+        "c_active\thhai-ctr-5\trunning\t1\tsess-other\t1699992800",
+        "c_unlbl\thhai-ctr-6\trunning\t\tsess-me\t100",
+        "\thhai-ctr-nocid\texited\t1\tsess-me\t100",
+    ])
+
+    def _sweep_run(c, w, to):
+        if c[:3] == ["docker", "ps", "-a"]:
+            return (0, False, None, ps_rows)
+        if c[:2] == ["docker", "rm"]:
+            rm_ids.append(c[-1])
+            return (0, False, None, c[-1])
+        return (0, False, None, "")
+
+    removed = dv.sweep_stale_bench_containers(_sweep_run, session_id="sess-me", now_epoch=1700000000.0)
+    assert removed == ["c_own", "c_stale", "c_bad_ts", "c_no_ts"] and rm_ids == ["c_own", "c_stale", "c_bad_ts", "c_no_ts"]
+    for bad in ((1, False, None, "ps_err"), (0, True, None, ""), (0, False, "e", "")):
+        with pytest.raises(dv.DockerVerifyError) as e_ps:
+            dv.sweep_stale_bench_containers(lambda c, w, to, b=bad: b, session_id="s", now_epoch=100.0)
+        assert e_ps.value.reason_code == "DOCKER_PROBE_FAILED"
+    for rm_bad in ((1, False, None, "rm_err"), (0, True, None, ""), (0, False, "e", "")):
+        with pytest.raises(dv.DockerVerifyError) as e_rm:
+            dv.sweep_stale_bench_containers(
+                lambda c, w, to, b=rm_bad: (0, False, None, "c1\tn\trunning\t1\ts\t1") if c[:2] == ["docker", "ps"] else b,
+                session_id="s", now_epoch=100.0,
+            )
+        assert e_rm.value.reason_code == "DOCKER_PROBE_FAILED"
+
+
+def test_fast_unit_c1_sweep_runs_before_busy_check(tmp_path: Path) -> None:
+    """C1 + A_C1_ORDER: running stale (>7200s) hhai.bench=1 orphan is swept BEFORE #1 busy check."""
+    state = {"rows": [("c_stale_run", "hhai-ctr-old", "running", "1", "other-sess", "1699992799")]}
+    cmds: list[list[str]] = []
+
+    def _c1_runner(c, w, to):
+        cmds.append(list(c))
+        if c[:2] == ["docker", "info"]:
+            return (0, False, None, "29.10.1")
+        if c[:3] == ["docker", "image", "inspect"]:
+            return (0, False, None, "sha256:" + "a" * 64)
+        if c[:3] == ["docker", "ps", "-a"]:
+            return (0, False, None, "\n".join("\t".join(r) for r in state["rows"]))
+        if c[:2] == ["docker", "ps"]:
+            return (0, False, None, "\n".join(f"{r[0]}\t{r[1]}\t{r[3]}" for r in state["rows"] if r[2] == "running"))
+        if c[:2] == ["docker", "rm"]:
+            state["rows"] = [r for r in state["rows"] if r[0] != c[-1]]
+            return (0, False, None, c[-1])
+        if c[:2] == ["docker", "run"]:
+            return (0, False, None, "1700000000\n")
+        if c[:2] == ["docker", "create"]:
+            out_dir = Path([a for a in c if "target=/work_out" in a][0].split("source=", 1)[1].split(",", 1)[0])
+            (out_dir / "_probe_metrics.json").write_bytes(b'{"memory_events":{"oom_kill":0}}')
+            return (0, False, None, "cid")
+        if c[:2] == ["docker", "inspect"]:
+            return (0, False, None, '{"OOMKilled": false}')
+        return (0, False, None, "")
+
+    res = dv.run_isolated_container(
+        docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=tmp_path / "wc1a", timeout=90.0,
+        session_id="my-sess", host_lock_path=tmp_path / "lc1a.lock", runner_fn=_c1_runner, wall_fn=lambda: 1700000000.0,
+    )
+    assert res["rc"] == 0 and state["rows"] == []
+    ps_a_idx = next(i for i, c in enumerate(cmds) if c[:3] == ["docker", "ps", "-a"])
+    ps_idx = next(i for i, c in enumerate(cmds) if c[:2] == ["docker", "ps"] and "-a" not in c)
+    assert ps_a_idx < ps_idx
+
+    # Active (<= 7200s) other-session running container is NOT swept and blocks via DOCKER_VERIFY_BUSY
+    state["rows"] = [("c_active_run", "hhai-ctr-act", "running", "1", "other-sess", "1699999400")]
+    with pytest.raises(dv.DockerVerifyError) as e_act:
+        dv.run_isolated_container(
+            docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=tmp_path / "wc1b", timeout=90.0,
+            session_id="my-sess", host_lock_path=tmp_path / "lc1b.lock", runner_fn=_c1_runner, wall_fn=lambda: 1700000000.0,
+        )
+    assert e_act.value.reason_code == "DOCKER_VERIFY_BUSY" and len(state["rows"]) == 1
+
+
+def test_fast_unit_slip3_clock_skew_fails_closed() -> None:
+    """Slip #3 + A3: interval clock skew <= 5.0s passes even under slow cold start; > 5.0s or probe error fails."""
+    t_slow = iter([1000.0, 1012.0]).__next__
+    assert dv.check_container_clock_skew("img", lambda c, w, to: (0, False, None, "1006\n"), wall_fn=t_slow) == 0.0
+    assert dv.check_container_clock_skew("img", lambda c, w, to: (0, False, None, "1005\n"), wall_fn=iter([1000.0, 1000.0]).__next__) == 5.0
+    seen_cmd: list[list[str]] = []
+    assert dv.check_container_clock_skew("img", lambda c, w, to: seen_cmd.append(list(c)) or (0, False, None, "1003\n"), wall_fn=iter([1000.0, 1000.0]).__next__, session_id="s-clk") == 3.0
+    assert "--rm" in seen_cmd[0] and "--network=none" in seen_cmd[0] and "hhai.bench=1" in seen_cmd[0] and "hhai.session=s-clk" in seen_cmd[0]
+    assert seen_cmd[0][seen_cmd[0].index("--user") + 1] == "1000:1000"
+    for ctr_out, wt in (("1060\n", (1000.0, 1000.0)), ("994\n", (1000.0, 1000.0))):
+        with pytest.raises(dv.DockerVerifyError) as exc:
+            dv.check_container_clock_skew("img", lambda c, w, to, o=ctr_out: (0, False, None, o), wall_fn=iter(wt).__next__)
+        assert exc.value.reason_code == "DOCKER_CLOCK_SKEW" and exc.value.exit_code == 1
+    for bad in ((1, False, None, "1000"), (0, True, None, "1000"), (0, False, "e", "1000"), (0, False, None, "not-int"), (0, False, None, "")):
+        with pytest.raises(dv.DockerVerifyError) as e_p:
+            dv.check_container_clock_skew("img", lambda c, w, to, b=bad: b, wall_fn=lambda: 1000.0)
+        assert e_p.value.reason_code == "DOCKER_PROBE_FAILED" and e_p.value.exit_code == 3
+
+
+def test_fast_unit_c4a_host_executor_busy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """C4(a) + A_C4A: host executor guard across Windows/POSIX /proc/ps, run_isolated_container & _run_host_dso_verify."""
+    win_out = "111\tC:\\py.exe scripts\\batch_runner.py run\nnotint\tbad\n999\n222\tpython scripts/tests/test_batch_runner.py\n"
+    assert ORIG_LIST_HOST_PROCS(is_windows=True, runner_fn=lambda c, w, to: (0, False, None, win_out)) == [
+        (111, "C:\\py.exe scripts\\batch_runner.py run"), (222, "python scripts/tests/test_batch_runner.py"),
+    ]
+    for bad in ((1, False, None, "fail"), (0, True, None, ""), (0, False, "e", "")):
+        with pytest.raises(dv.DockerVerifyError) as ew:
+            ORIG_LIST_HOST_PROCS(is_windows=True, runner_fn=lambda c, w, to, b=bad: b)
+        assert ew.value.reason_code == "DOCKER_PROBE_FAILED"
+
+    proc_dir = tmp_path / "proc"
+    (proc_dir / "333").mkdir(parents=True)
+    (proc_dir / "333" / "cmdline").write_bytes(b"python3\x00scripts/prompt_intake.py\x00")
+    (proc_dir / "notnum").mkdir()
+    (proc_dir / "444").mkdir()  # missing cmdline triggers OSError -> tolerated
+    assert ORIG_LIST_HOST_PROCS(is_windows=False, proc_root=proc_dir) == [(333, "python3 scripts/prompt_intake.py")]
+    with monkeypatch.context() as mp:
+        mp.setattr(dv.os, "name", "nt")
+        assert ORIG_LIST_HOST_PROCS(runner_fn=lambda c, w, to: (0, False, None, win_out) if c[0] == "powershell.exe" else (1, False, None, ""))[0][0] == 111
+        mp.setattr(dv.os, "name", "posix")
+        assert ORIG_LIST_HOST_PROCS(proc_root=proc_dir) == [(333, "python3 scripts/prompt_intake.py")]
+
+    ps_out = "  555 python3 -B scripts/batch_runner.py run\n  bad x\n"
+    assert ORIG_LIST_HOST_PROCS(is_windows=False, proc_root=tmp_path / "no_proc", runner_fn=lambda c, w, to: (0, False, None, ps_out)) == [
+        (555, "python3 -B scripts/batch_runner.py run"),
+    ]
+    for ps_bad in ((1, False, None, "err"), (0, True, None, "ok"), (0, False, "e", "ok")):
+        with pytest.raises(dv.DockerVerifyError) as eps:
+            ORIG_LIST_HOST_PROCS(is_windows=False, proc_root=tmp_path / "no_proc", runner_fn=lambda c, w, to, b=ps_bad: b)
+        assert eps.value.reason_code == "DOCKER_PROBE_FAILED"
+
+    with monkeypatch.context() as mp:
+        mp.setattr(dv, "list_host_processes", lambda **kw: [(os.getpid(), "python scripts/batch_runner.py"), (901, "pytest scripts/tests/test_batch_runner.py"), (902, "pytest scripts/tests/test_prompt_intake.py")])
+        dv.check_host_executor_busy()
+    dv.check_host_executor_busy(proc_list_fn=lambda: [(99, "python scripts/batch_runner.py")], current_pid=99)
+
+    for bad_cmd in ("python scripts/batch_runner.py run", "C:\\x\\py.exe prompt_intake.py --file a"):
+        with pytest.raises(dv.DockerVerifyError) as e_bus:
+            dv.check_host_executor_busy(proc_list_fn=lambda bc=bad_cmd: [(999999, bc)], current_pid=1)
+        assert e_bus.value.reason_code == "HOST_EXECUTOR_BUSY" and e_bus.value.exit_code == 1
+        with pytest.raises(dv.DockerVerifyError) as e_ctr:
+            dv.run_isolated_container(
+                docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=tmp_path / "wc4", timeout=90.0,
+                host_lock_path=tmp_path / "lc4.lock", proc_list_fn=lambda bc=bad_cmd: [(999999, bc)],
+            )
+        assert e_ctr.value.reason_code == "HOST_EXECUTOR_BUSY"
+        with pytest.raises(ap.PipelineError) as e_hdso:
+            ap._run_host_dso_verify(repo_p=tmp_path, out_zip=tmp_path / "x.zip", dso_timeout=60.0, proc_list_fn=lambda bc=bad_cmd: [(999999, bc)])
+        assert e_hdso.value.reason_code == "HOST_EXECUTOR_BUSY"
+
+
+def test_fast_unit_nb1_lock_body_oserror_propagates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """NB #1 + A_NB1: OSError/FileNotFoundError inside with host_heavy_lock propagates untouched & releases lock."""
+    lp = tmp_path / "nb1.lock"
+    ops: list[bool] = []
+    orig_flock = dv._flock_op
+    with monkeypatch.context() as mp:
+        mp.setattr(dv, "_flock_op", lambda fd, lk: (ops.append(lk), orig_flock(fd, lk))[-1])
+        with pytest.raises(FileNotFoundError, match="copy failed: no such file"):
+            with dv.host_heavy_lock(lp):
+                raise FileNotFoundError("copy failed: no such file")
+    assert ops == [True, False]
+    with dv.host_heavy_lock(lp):
+        with pytest.raises(dv.DockerVerifyError) as e_busy:
+            with dv.host_heavy_lock(lp):
+                pass
+        assert e_busy.value.reason_code == "HOST_HEAVY_VERIFY_BUSY"
+
+
+def test_fast_unit_obs1_run_dir_auto_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """OBS #1 + A_OBS1: clean run_dir on out_dir_dest, empty required_outputs, or error; keep when out_dir_dest=None & required_outputs."""
+    w = tmp_path / "wobs"
+    # 1. out_dir_dest provided -> cleaned up
+    r1 = dv.run_isolated_container(
+        docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=w, timeout=90.0,
+        required_outputs=["a.json"], out_dir_dest=tmp_path / "dst1", host_lock_path=tmp_path / "lo1.lock",
+        runner_fn=_make_fake_runner(create_out_files={"a.json": "{}"}), wall_fn=lambda: 1700000000.0,
+    )
+    assert not Path(r1["out_dir"]).parent.exists()
+    # 2. required_outputs empty -> cleaned up
+    r2 = dv.run_isolated_container(
+        docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=w, timeout=90.0,
+        required_outputs=[], out_dir_dest=None, host_lock_path=tmp_path / "lo2.lock",
+        runner_fn=_make_fake_runner(), wall_fn=lambda: 1700000000.0,
+    )
+    assert not Path(r2["out_dir"]).parent.exists()
+    # 3. failure path -> cleaned up with ignore_errors=True so OSError never masks original DockerVerifyError
+    w_err = tmp_path / "werr"
+    seen_ig: list[bool] = []
+    orig_rmtree = dv.shutil.rmtree
+    with monkeypatch.context() as mp:
+        def _chk_rm(p, ignore_errors=False):
+            seen_ig.append(ignore_errors)
+            if not ignore_errors:
+                raise OSError("masked")
+            orig_rmtree(p, ignore_errors=True)
+        mp.setattr(dv.shutil, "rmtree", _chk_rm)
+        with pytest.raises(dv.DockerVerifyError) as e_obs:
+            dv.run_isolated_container(
+                docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=w_err, timeout=90.0,
+                required_outputs=["missing.json"], out_dir_dest=None, host_lock_path=tmp_path / "lo3.lock",
+                runner_fn=_make_fake_runner(), wall_fn=lambda: 1700000000.0,
+            )
+    assert e_obs.value.reason_code == "DOCKER_OUTPUT_MISSING" and seen_ig == [True] and list(w_err.glob("hhai-run-*")) == []
+    # 4. out_dir_dest=None + non-empty required_outputs -> preserved so caller can read output
+    r4 = dv.run_isolated_container(
+        docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=w, timeout=90.0,
+        required_outputs=["keep.json"], out_dir_dest=None, host_lock_path=tmp_path / "lo4.lock",
+        runner_fn=_make_fake_runner(create_out_files={"keep.json": "{}"}), wall_fn=lambda: 1700000000.0,
+    )
+    assert Path(r4["outputs"]["keep.json"]).is_file()
+    shutil.rmtree(Path(r4["out_dir"]).parent)
+
+
+def test_fast_unit_slip10_docker_verify_all_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Slip #10 + R2 + A10: validate_verify_all_result, build_verify_all_sh & _env_matrix_exec docker-verify-all."""
+    sh_seq = dv.build_verify_all_sh(host_tested_tree_oid="a" * 40, tracks=[("nvmrc", "24.21.0", "/opt/node-nvmrc/bin")], verify_mode="sequential")
+    sh_grp = dv.build_verify_all_sh(host_tested_tree_oid="a" * 40, tracks=[("lts", "26.13.0", "/opt/node-lts/bin")], verify_mode="grouped")
+    assert "python3 -c" in sh_seq and "python3 -c" in sh_grp and sh_seq != sh_grp
+
+    rj = tmp_path / "res.json"
+    base_doc = {
+        "schema_version": 1, "verify_mode": "sequential", "tested_tree_oid": "a" * 40,
+        "runs": [
+            {"track": "nvmrc", "expected_node_version": "24.21.0", "actual_node_version": "v24.21.0", "rc": 0, "attempt_count": 1, "has_all_5_gates_passed": True, "has_gate4_groups_pass": False, "pytest_summary": {"passed": 4101, "skipped": 28, "failed": 0, "errors": 0, "webapp_passed": 13, "reason": "parsed"}, "pytest_summary_reason": "parsed"},
+            {"track": "lts", "expected_node_version": "26.13.0", "actual_node_version": "v26.13.0", "rc": 0, "attempt_count": 1, "has_all_5_gates_passed": True, "has_gate4_groups_pass": False, "pytest_summary": None, "pytest_summary_reason": "unparsed"},
+        ],
+    }
+    rj.write_bytes(json.dumps(base_doc).encode("utf-8"))
+    v_ok = dv.validate_verify_all_result(rj, expected_tracks=[("nvmrc", "24.21.0"), ("lts", "26.13.0")], verify_mode="sequential")
+    assert v_ok["runs"][0]["pytest_summary"]["passed"] == 4101 and v_ok["runs"][1]["pytest_summary"] is None
+
+    # R2: grouped requires GATE4_GROUPS_RESULT status=PASS; missing ALL 5 GATES PASSED even when rc=0 fails
+    rj.write_bytes(json.dumps({**base_doc, "runs": [{**base_doc["runs"][0], "has_all_5_gates_passed": False}]}).encode("utf-8"))
+    with pytest.raises(dv.DockerVerifyError) as e_mk:
+        dv.validate_verify_all_result(rj, expected_tracks=[("nvmrc", "24.21.0")], verify_mode="sequential")
+    assert e_mk.value.reason_code == "DOCKER_VERIFY_ALL_MARKER_MISSING" and e_mk.value.exit_code == 1
+
+    rj.write_bytes(json.dumps({**base_doc, "runs": [{**base_doc["runs"][0], "has_gate4_groups_pass": False}]}).encode("utf-8"))
+    with pytest.raises(dv.DockerVerifyError) as e_gm:
+        dv.validate_verify_all_result(rj, expected_tracks=[("nvmrc", "24.21.0")], verify_mode="grouped")
+    assert e_gm.value.reason_code == "DOCKER_VERIFY_ALL_MARKER_MISSING"
+
+    for bad_run, exp_code in (
+        ({**base_doc["runs"][0], "rc": 1}, "DOCKER_VERIFY_ALL_FAILED"),
+        ({**base_doc["runs"][0], "attempt_count": 2}, "DOCKER_VERIFY_ALL_FAILED"),
+        ({**base_doc["runs"][0], "actual_node_version": "v99.0.0"}, "DOCKER_VERIFY_ALL_FAILED"),
+        ({**base_doc["runs"][0], "track": "wrong"}, "DOCKER_VERIFY_ALL_FAILED"),
+    ):
+        rj.write_bytes(json.dumps({**base_doc, "runs": [bad_run]}).encode("utf-8"))
+        with pytest.raises(dv.DockerVerifyError) as e_br:
+            dv.validate_verify_all_result(rj, expected_tracks=[("nvmrc", "24.21.0")], verify_mode="sequential")
+        assert e_br.value.reason_code == exp_code
+
+    rj.write_bytes(json.dumps({**base_doc, "runs": []}).encode("utf-8"))
+    with pytest.raises(dv.DockerVerifyError) as e_len:
+        dv.validate_verify_all_result(rj, expected_tracks=[("nvmrc", "24.21.0")], verify_mode="sequential")
+    assert e_len.value.reason_code == "DOCKER_VERIFY_ALL_FAILED"
+
+    for bad_doc in (b"{bad", json.dumps({"schema_version": 2, "runs": []}).encode("utf-8"), json.dumps({"schema_version": 1, "runs": "bad"}).encode("utf-8")):
+        rj.write_bytes(bad_doc)
+        with pytest.raises(dv.DockerVerifyError) as e_cor:
+            dv.validate_verify_all_result(rj, expected_tracks=[("nvmrc", "24.21.0")], verify_mode="sequential")
+        assert e_cor.value.reason_code == "DOCKER_PROBE_FAILED"
+
+    rj.write_bytes(json.dumps(base_doc).encode("utf-8"))
+    with monkeypatch.context() as mp:
+        orig_sym = Path.is_symlink
+        mp.setattr(Path, "is_symlink", lambda self: True if self == rj else orig_sym(self))
+        with pytest.raises(dv.DockerVerifyError) as e_sym:
+            dv.validate_verify_all_result(rj, expected_tracks=[("nvmrc", "24.21.0")], verify_mode="sequential")
+        assert e_sym.value.reason_code == "DOCKER_PROBE_FAILED"
+
+    # CLI parser contract + Non-docker-verify-all --tests check
+    with pytest.raises(SystemExit):
+        ap.build_parser().parse_args(["env-matrix", "--repo", "."])
+    ns_hl = ap.build_parser().parse_args(["env-matrix", "--repo", ".", "--mode", "docker-verify-all", "--host-lock-path", str(tmp_path / "hl.lock")])
+    assert ns_hl.host_lock_path == str(tmp_path / "hl.lock")
+
+    em_tmp = ("C:\\t\\em10" if os.name == "nt" else "/tmp/em10")
+    repo_fake = tmp_path / "repo10"
+    (repo_fake / "scripts").mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / ".nvmrc", repo_fake / ".nvmrc")
+    shutil.copy2(REPO_ROOT / ".node-lts-version", repo_fake / ".node-lts-version")
+    shutil.copy2(REPO_ROOT / "scripts/verify-runner-image-manifest.json", repo_fake / "scripts/verify-runner-image-manifest.json")
+    img_id = json.loads((repo_fake / "scripts/verify-runner-image-manifest.json").read_text(encoding="utf-8"))["verify_runner"]["image_id"]
+
+    with monkeypatch.context() as mp:
+        git_logs: list[list[str]] = []
+        mp.setattr(ap, "_run_git_bounded", lambda r, args, timeout=120.0: (git_logs.append(list(args)), ("1" * 40 + "\n").encode("utf-8"))[-1])
+        mp.setattr(ap, "compute_tested_tree_oid", lambda r, b, p: ("2" * 40, "2" * 40))
+        def _fake_clone(r, dst, td, c, m):
+            Path(dst).mkdir(parents=True, exist_ok=True)
+            shutil.copy2(repo_fake / ".nvmrc", Path(dst) / ".nvmrc")
+            shutil.copy2(repo_fake / ".node-lts-version", Path(dst) / ".node-lts-version")
+        mp.setattr(ap, "_clone_isolated", _fake_clone)
+
+        ns_no_t = ap.build_parser().parse_args(["env-matrix", "--repo", str(repo_fake), "--mode", "docker-linux", "--temp-dir", em_tmp])
+        with pytest.raises(ap.PipelineError) as e_nt:
+            ap._env_matrix_exec(ns_no_t)
+        assert e_nt.value.reason_code == "NO_TESTS_SPECIFIED" and e_nt.value.exit_code == 2
+
+        with monkeypatch.context() as mp_dl:
+            mp_dl.setattr(ap, "validate_docker_image_ref", lambda r: {"ref": img_id, "image_id": img_id, "repo_digest": None})
+            mp_dl.setattr(ap, "_docker_archive_and_run", lambda **kw: {"rc": 0, "elapsed_sec": 0.1})
+            res_dl = ap._env_matrix_exec(ap.build_parser().parse_args(["env-matrix", "--repo", str(repo_fake), "--mode", "docker-linux", "--tests", "scripts/tests/t.py", "--temp-dir", em_tmp]))
+            assert res_dl["exit_code"] == 0
+
+        dva_calls: list[dict[str, Any]] = []
+        def _fake_dva_ctr(**kw):
+            dva_calls.append(kw)
+            kw["out_dir_dest"].mkdir(parents=True, exist_ok=True)
+            is_single = kw.get("expected_image_id") == img_id and len(dva_calls) >= 2
+            runs_ok = [{"track": "nvmrc", "expected_node_version": "24.21.0", "actual_node_version": "v24.21.0", "rc": 0, "attempt_count": 1, "has_all_5_gates_passed": True, "has_gate4_groups_pass": False, "pytest_summary": {"passed": 4101, "skipped": 28, "failed": 0, "errors": 0, "webapp_passed": 13, "reason": "parsed"}, "pytest_summary_reason": "parsed"}]
+            if not is_single:
+                runs_ok.append({"track": "lts", "expected_node_version": "26.13.0", "actual_node_version": "v26.13.0", "rc": 0, "attempt_count": 1, "has_all_5_gates_passed": True, "has_gate4_groups_pass": True, "pytest_summary": {"passed": 4101, "skipped": 28, "failed": 0, "errors": 0, "webapp_passed": 13, "reason": "parsed"}, "pytest_summary_reason": "parsed"})
+                runs_ok[0]["has_gate4_groups_pass"] = True
+            out_doc = {"schema_version": 1, "verify_mode": "sequential" if is_single else "grouped", "tested_tree_oid": "2" * 40, "runs": runs_ok}
+            (kw["out_dir_dest"] / "verify_all_result.json").write_bytes(json.dumps(out_doc).encode("utf-8"))
+            return {"rc": 0, "stdout": "", "container_name": "dva", "image_id": img_id, "probe_metrics": {"memory_events": {"oom_kill": 0}}, "clock_skew_sec": 0.1}
+
+        mp.setattr(ap, "_docker_run_isolated", _fake_dva_ctr)
+        art_p = tmp_path / "d1" / "d2" / "result.json"
+        ns_dva = ap.build_parser().parse_args(["env-matrix", "--repo", str(repo_fake), "--mode", "docker-verify-all", "--verify-mode", "grouped", "--node-track", "both", "--temp-dir", em_tmp, "--docker-artifact-json-out", str(art_p)])
+        with monkeypatch.context() as mp_t:
+            mp_t.setattr(ap.time, "monotonic", iter([10.0, 20.0, 20.1234, 10.4564]).__next__)
+            res_dva = ap._env_matrix_exec(ns_dva)
+        assert res_dva["exit_code"] == 0 and res_dva["overall_status"] == "PASS" and art_p.is_file()
+        assert round(res_dva["elapsed_sec"], 3) == 0.456 and res_dva["checks"][0]["details"]["elapsed_sec"] == 0.123
+        assert res_dva["cache"]["enabled"] is False and res_dva["cache"]["hit"] is False
+        assert res_dva["checks"][0]["details"]["env_matrix_result_json"] == str(art_p.resolve())
+        assert dva_calls[0]["cpus"] == 4 and dva_calls[0]["name_prefix"] == "hhai-envm" and dva_calls[0]["docker_ref"] == img_id and dva_calls[0]["expected_image_id"] == img_id and dva_calls[0]["required_outputs"] == ["verify_all_result.json"]
+        assert any(c[:3] == ["checkout", "-q", "-B"] and c[3] == "main" for c in git_logs)
+        assert any(c[:2] == ["bundle", "create"] and c[-2:] == ["HEAD", "refs/heads/main"] for c in git_logs)
+
+        # Re-run to existing nested art_p (exist_ok=True) with whitespace-only patch (skips git apply)
+        patch_empty = tmp_path / "empty.patch"
+        patch_empty.write_bytes(b"   \n")
+        git_logs.clear()
+        res_empty = ap._env_matrix_exec(ap.build_parser().parse_args(["env-matrix", "--repo", str(repo_fake), "--patch", str(patch_empty), "--mode", "docker-verify-all", "--verify-mode", "sequential", "--node-track", "nvmrc", "--temp-dir", em_tmp, "--docker-artifact-json-out", str(art_p)]))
+        assert res_empty["exit_code"] == 0 and not any(c[:1] == ["apply"] for c in git_logs)
+
+        patch_f = tmp_path / "p.patch"
+        patch_f.write_bytes(b"diff --git a/x b/x\n")
+        git_logs.clear()
+        ns_p = ap.build_parser().parse_args(["env-matrix", "--repo", str(repo_fake), "--patch", str(patch_f), "--mode", "docker-verify-all", "--verify-mode", "sequential", "--node-track", "nvmrc", "--docker-image", "repo/img@sha256:" + "c" * 64, "--temp-dir", em_tmp])
+        res_p = ap._env_matrix_exec(ns_p)
+        assert res_p["exit_code"] == 0 and "env_matrix_result_json" not in res_p["checks"][0]["details"]
+        assert dva_calls[-1]["docker_ref"] == "repo/img@sha256:" + "c" * 64 and dva_calls[-1]["expected_image_id"] == img_id
+        assert any(c[:1] == ["apply"] for c in git_logs) and any(c[:1] == ["add"] for c in git_logs) and any("commit" in c for c in git_logs)
+
+        # Bad manifest & validation failure paths in _docker_verify_all_and_run
+        bad_mf = tmp_path / "bad_dva_mf.json"
+        bad_mf.write_bytes(b"{}")
+        ns_bmf = ap.build_parser().parse_args(["env-matrix", "--repo", str(repo_fake), "--mode", "docker-verify-all", "--image-manifest", str(bad_mf), "--temp-dir", em_tmp])
+        with pytest.raises(ap.PipelineError) as e_bmf:
+            ap._env_matrix_exec(ns_bmf)
+        assert e_bmf.value.reason_code == "DOCKER_IMAGE_MANIFEST_INVALID" and e_bmf.value.exit_code == 2
+
+        mp.setattr(dv, "validate_verify_all_result", lambda *a, **k: (_ for _ in ()).throw(dv.DockerVerifyError("DOCKER_VERIFY_ALL_MARKER_MISSING", "no marker", exit_code=1)))
+        with pytest.raises(ap.PipelineError) as e_vm:
+            ap._env_matrix_exec(ns_dva)
+        assert e_vm.value.reason_code == "DOCKER_VERIFY_ALL_MARKER_MISSING" and e_vm.value.exit_code == 1
+
+
+def test_fast_unit_nb2_dso_pack_includes_test_map(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """NB #2 + A_NB2: dso-pack copies exact --test-map into evidence/mutate_test_map.json & manifests it."""
+    ext_repo = tmp_path / "repo_nb2"
+    ext_repo.mkdir()
+    stg = tmp_path / "stg_nb2"
+    stg.mkdir()
+    tm_p = tmp_path / "tm_src.json"
+    tm_bytes = b'{\n  "files": {"scripts/a.py": ["scripts/tests/test_a.py"]}\n}\n'
+    tm_p.write_bytes(tm_bytes)
+    oz = tmp_path / "pack_nb2.zip"
+    rep_j = tmp_path / "rep_nb2.json"
+
+    with monkeypatch.context() as mp:
+        mp.setattr(ap, "_run_git_bounded", lambda r, a, timeout=120.0: ("1" * 40 + "\n").encode("utf-8"))
+        mp.setattr(ap, "check_spec_review_gate", lambda *a, **kw: {"status": "EXEMPT"})
+        mp.setattr(ap, "check_test_map_baseline_budget", lambda **kw: {"status": "PASS", "reason_code": "OK", "exit_code": 0, "elapsed_sec": 0.1, "details": {"mapped_test_files": ["scripts/tests/test_a.py"]}})
+        mp.setattr(ap, "evaluate_d5_eligibility", lambda *a, **kw: {"eligible": True, "reasons": []})
+        mp.setattr(ap, "compute_verifier_tools", lambda *a, **kw: set())
+        assert ap.main(["dso-pack", "--repo", str(ext_repo), "--task-id", "T-NB2", "--stage-dir", str(stg), "--out-zip", str(oz), "--test-map", str(tm_p), "--json-out", str(rep_j)]) == 0
+        import zipfile as zf
+        with zf.ZipFile(oz) as z:
+            assert z.read("evidence/mutate_test_map.json") == tm_bytes
+            mf_doc = json.loads(z.read("EVIDENCE_MANIFEST.json").decode("utf-8"))
+            sums_txt = z.read("SHA256SUMS.txt").decode("utf-8")
+        exp_sha = hashlib.sha256(tm_bytes).hexdigest()
+        assert mf_doc["files"]["evidence/mutate_test_map.json"]["sha256"] == exp_sha
+        assert f"{exp_sha}  evidence/mutate_test_map.json" in sums_txt
+        assert mf_doc["test_map_baseline_guard"]["test_map_pack_relpath"] == "evidence/mutate_test_map.json"
+        assert mf_doc["test_map_baseline_guard"]["test_map_sha256"] == exp_sha
+
+        # Identical existing file succeeds; conflicting existing file raises TEST_MAP_CONFLICT
+        assert ap.main(["dso-pack", "--repo", str(ext_repo), "--task-id", "T-NB2", "--stage-dir", str(stg), "--out-zip", str(oz), "--test-map", str(tm_p)]) == 0
+        (stg / "evidence" / "mutate_test_map.json").write_bytes(b"{}")
+        assert ap.main(["dso-pack", "--repo", str(ext_repo), "--task-id", "T-NB2", "--stage-dir", str(stg), "--out-zip", str(oz), "--test-map", str(tm_p)]) == 2
