@@ -32,3 +32,9 @@ Executor 立即停止，保留本批 .git 證據和 %TEMP% 目錄，將 runner �
 
 - **固定工作區與使用者根目錄陷阱攔截**：`scripts/delivery_pack.py` 新增 `validate_workspace_policy(workspace, expected_workspace=..., require_exists=..., probe_fn=...)`（`build`、`render-reply` 與 `verify-reply` 支援 `--expected-workspace`；`build` 與 `render-reply` 支援 `--require-workspace-exists`）；凡傳入 bare 使用者根目錄誤寫（`C:\Users\HH.AI_v2_W2` 或 `C:\Users\HH.AI_v2`）或與 `--expected-workspace` 正規化後不符者一律 fail-closed 回 `WORKSPACE_CANONICAL_MISMATCH`（不影響既有單元測試與自訂路徑呼叫），啟用存在性檢核時依序驗證目錄存在（`WORKSPACE_NOT_FOUND`）、無 symlink／reparse point（`WORKSPACE_REPARSE_FORBIDDEN`）與具備 `.git`（`WORKSPACE_NOT_GIT_REPO`）。
 - **回覆全文工作區一致性與幽靈檔名守衛（含 `R3(b)`）**：`verify_reply --strict-structure` 與 `compose_delivery_reply` 固定呼叫 `verify_reply_workspace_and_files`，掃描整份回覆中所有 `HH.AI_v2`／`HH.AI_v2_W2` 工作區路徑（任何不符 `PACK_WORKSPACE` 者一律回 `REPLY_WORKSPACE_CONTRADICTION`），並檢查圍欄外 prose 不得出現未納入實際交付清單之 `PRESTART.txt`／`EXECUTOR-START.txt`（`REPLY_PHANTOM_DELIVERABLE`）。**`R3(b)` 範本紀律**：所有交付回覆正文與範本一律只書寫目標工作區路徑，**禁止於回覆正文提及 W1 路徑**（即使採「不要使用 W1」之禁止句亦會觸發 `REPLY_WORKSPACE_CONTRADICTION` fail-closed 攔截）。
+
+
+## 交付腳本固定旗標與 RUN-REPORT 接續檢查（`O1`；`B117-TD156-TD158-RUNREPORT-GATE-R1-261211`）
+
+- **固定帶工作區旗標（`M-261211-1838-SO-1 O1`）**：`TD-184` 之固定工作區比對與存在性檢核只在傳入旗標時生效，故自本批晉級後的下一批起，審查官於 repo 外之交付腳本，呼叫 `scripts/delivery_pack.py` 的 `build`、`render-reply` 與 `verify-reply` 時固定帶 `--expected-workspace C:\Users\HH.AI_260806\Desktop\HH.AI_v2_W2`，其中 `build` 與 `render-reply` 另帶 `--require-workspace-exists`；不帶旗標時只剩使用者根目錄陷阱會無條件攔截。本批交付 Executor 時所用之工具仍為 Base 版，不適用。
+- **接續 RUN-REPORT 檢查**：`render-reply` 之後，交付腳本另行執行 `python scripts/run_report_gate.py check --recv-time <收件時間> --reply <回覆檔> [--run-report <RUN-REPORT 檔>]`（契約見 `docs/ops/aud-pipeline.md`），結果非 `PASS` 即不得交付。

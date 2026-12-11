@@ -66,3 +66,17 @@ SHA 格式 lint：只掃作者 patch **新增的四份狀態文件行**；`SHA25
 - **動態逾時預算（`--timeout 1..14400`）**：未指定 `--timeout` 時，依據 `scripts/gate4_timings.json` 計算預期總時長並乘以 `2.5`、夾於 `[floor, 7200]`（`grouped` 下限 `3600`、`sequential` 下限 `1800`；無表或 `--fast` 回退 `3600`／`1800`）；顯式 `--timeout` 須為 `1..14400` 整數（非布林），否則 `INVALID_TIMEOUT`。`draft-state.json`、`draft-result.json`（及 `--fast` 之 `fast-result.json`）與標準輸出皆固定記錄 `EFFECTIVE_TIMEOUT_SEC`、`TIMEOUT_SOURCE`、`GATE4_MODE` 與 `BASE_CACHE` 狀態。
 
 後續待辦（E27 N2–N6，NON_BLOCKING／NOT IMPLEMENTED）：N2 E24 衍生來源直接取用 `generate_rule_traceability.SCAN_SCOPE_PATTERNS`；N3 workdir 排他鎖；N4 環境指紋加 pytest／套件版本；N5 canonical MINISIM 可選 `--minisim` 階段；N6 CHECK20 `_c20_column_failures` 公開穩定 API。以上不得在本批報作已完成。
+
+
+## TD-156 負例邊界固定檢核清單（`SPEC_TABLES` 送審必核八項；`B117-TD156-TD158-RUNREPORT-GATE-R1-261211` 落地）
+
+凡驗證器類批次於作者化前送審之 `SPEC_TABLES`，固定逐項核對下列八項負例邊界，並於規格表逐項寫明「適用或不適用＋理由」與對應負例測試名稱，以減少 D-SO 往返與 W2 首次踩雷。本清單為單一權威；`TD-158` 之 `scripts/run_report_gate.py` 測試（`scripts/tests/test_td158_run_report.py`）為首次逐項落地範例。
+
+1. **環境變數隔離**：子行程與工具輸出須在 `FORCE_COLOR`／`PY_COLORS`／`CLICOLOR_FORCE`／`CI` 被污染下仍穩定（斷言輸出不含 ANSI 跳脫字元），且不得依賴預設 `TEMP`／`TMP`（必要時以專屬短 ASCII 路徑隔離）。
+2. **Windows 短路徑與長路徑**：涉及路徑長度之規則須含 8.3 短路徑與超長路徑兩類負例，並確認不以 `Path.resolve()` 改寫使用者輸入。
+3. **CRLF 與 BOM**：被解析的文字檔須含 CRLF、UTF-8 BOM、無效 UTF-8 三類負例，且各自回固定錯誤碼；寫檔一律明確指定換行（`newline="\n"` 或位元組寫入）。
+4. **非 ASCII**：路徑、檔名與內容須含中文目錄名稱等非 ASCII 負例，確認讀寫與比對不因編碼而誤判。
+5. **逾時與子行程輸出完整性**：呼叫子行程須有逾時；失敗時 `stdout`／`stderr` 須完整保留供斷言（斷言失敗訊息不得被截斷，退出碼斷言使用 `assert_child_returncode`，禁止裸 `returncode` 斷言）。
+6. **浮點計時斷言改用區間**：計時類斷言一律使用區間（例如 `0.0 <= waited_sec < poll_sec`），不得精確比較 `== 0.0`；時間邊界另須含 `-1`、`0`、閾值前一秒、閾值、閾值後一秒（本批：`5399`／`5400`／`7200`／`7201` 秒）。
+7. **原始日誌素材須擬真**：以原始日誌為輸入之解析器，測試素材須含真實 ISO 時間戳與 Windows 帶引號 git 路徑，不得僅用簡化字串。
+8. **必要 API 欄位禁設預設值**：驗證器之必要欄位（例如收件時間）不得設預設值而默默放行；缺漏或格式錯誤一律 fail-closed 並回固定錯誤碼。
