@@ -645,7 +645,8 @@ def test_verify_all_ci_and_direct_runs_stay_sequential(monkeypatch):
     ran = []
     monkeypatch.setattr(verify_all.subprocess, 'run', lambda cmd, **kw: ran.append(cmd) or SimpleNamespace(returncode=0))
     assert verify_all.run_gate(unit_gate(), {'CI': 'true', 'GITHUB_ACTIONS': 'true'}, REPO_ROOT) == 0
-    assert verify_all.run_gate(unit_gate(), {}, REPO_ROOT) == 0 and ran == [unit_gate()['cmd']] * 2
+    assert verify_all.run_gate(unit_gate(), {}, REPO_ROOT) == 0
+    assert ran == [unit_gate()['cmd'] + list(verify_all.SKIP_REPORT_ARGS), unit_gate()['cmd']]
 
 
 def test_verify_all_collect_only_variant_is_never_grouped(monkeypatch):

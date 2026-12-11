@@ -193,7 +193,7 @@ def plan_groups(files, timings, n_groups, sequential=SEQUENTIAL_FILES):
 # row, so the rows after the first were not counted (GitHub Actions: 1 of 4). A -r in PYTEST_ADDOPTS changes which rows the
 # summary lists (-rf drops the ERROR rows, -rE the FAILED rows, -rN and -rs list none; the last -r wins, and the command line
 # comes after PYTEST_ADDOPTS). The local producers pass all three options, which override those environment variables (-rfE
-# is the pytest default); the CI command stays unchanged. Collection output (--collect-only -q) is not affected by the CI and
+# is the pytest default); CI unit_tests runs append verify_all.SKIP_REPORT_ARGS instead. Collection output (--collect-only -q) is not affected by the CI and
 # colour variables, see test_collection_is_not_affected_by_the_ci_and_colour_forms; a PYTEST_ADDOPTS that changes it (-q, -v,
 # -p no:terminal) fails closed on the total count (COLLECT_COUNT_MISMATCH).
 SHORT_SUMMARY = '--force-short-summary'

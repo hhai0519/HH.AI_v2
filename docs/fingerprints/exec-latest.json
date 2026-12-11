@@ -1,5 +1,5 @@
 {
-  "base_head": "47a2877",
+  "base_head": "4db16b7",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 467,
-      "sha256": "6bb41558da00cde435549c935d826ffd062578e5d440bc9a10cf3f4e49fe3432"
+      "lines": 468,
+      "sha256": "c57b8ec7d101d893fbee089a657e981bc0aa1c576deb22a475fd9ae0273a5be9"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 437,
-      "sha256": "4fb64ac75e55e1b6cb3a4bf1c4b7b3a632177778c72603fb9fb5140c46f37095"
+      "lines": 438,
+      "sha256": "094b1c2e80d43e46cc8fc2bcc962aad047a6e45939c69d8962531889219b9456"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "e1888429aefd0289415d705915f06851d7eb2f264a41e98a35e82477407e2908"
+      "sha256": "1ac018144ea8914abec604c38c66d4be1539825df15b824c04859c3d185cfc1c"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -641,7 +641,7 @@
         "## 五、清冊"
       ],
       "lines": 244,
-      "sha256": "317341974f6509a397e7615b04a3e8f92a69a8e4530039d8d440203a04f86b6b"
+      "sha256": "50fde235d6821c071b2234f285df326efe7ec3d46c9e906be65620ee87d61902"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6529,
-      "sha256": "212869fbef8b4a5ce06312df392237c88151299d69b771d8474ff0a6d9574394"
+      "lines": 6530,
+      "sha256": "8c64e0a339efb0b1f0e5b5c33aa701ed7e283f9b1fedd875b3f20e767032b5e4"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1167,8 +1167,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 3497,
-      "sha256": "991d0b7c9eb8ad7262b312412c93f6d87d0e50b0a5b86da5afcb1181eabb944c"
+      "lines": 3570,
+      "sha256": "e169daceb6dd2d3c29481fcaf796bca56f67b0af51ad963a14744e9e18df065b"
     },
     "scripts/audit_packet.py": {
       "fences": 0,
@@ -1353,8 +1353,8 @@
         "# -- G3 R2 TD-103: Downloads precheck, safe-create staging, verify & formatting --------------------------",
         "# -- verify-reply and G3 R2 TD-036 two-layer reply composer/structure verifier ----------------------------"
       ],
-      "lines": 1043,
-      "sha256": "ae6b75c414e40acaa0787de4cbc83839c5cd1224a8434ff5eb93f46f6b6ff923"
+      "lines": 1111,
+      "sha256": "e73b32d04ed5274c74782a9308fd6918495ebb8a0c9c6f2bc020a8d198e0d160"
     },
     "scripts/diff_ast_mutate.py": {
       "fences": 0,
@@ -1367,8 +1367,8 @@
     "scripts/docker_verify.py": {
       "fences": 0,
       "headings": [],
-      "lines": 563,
-      "sha256": "5e28e112e2e1559406abba20109f471f019739ff5cced53a3670b691ab5dade9"
+      "lines": 752,
+      "sha256": "2a043c18f391c76acf2a7ec063015b61219199e5c3a0b85b5c3fcd2f349ac82b"
     },
     "scripts/draft_precheck.py": {
       "fences": 0,
@@ -1417,12 +1417,12 @@
         "# row, so the rows after the first were not counted (GitHub Actions: 1 of 4). A -r in PYTEST_ADDOPTS changes which rows the",
         "# summary lists (-rf drops the ERROR rows, -rE the FAILED rows, -rN and -rs list none; the last -r wins, and the command line",
         "# comes after PYTEST_ADDOPTS). The local producers pass all three options, which override those environment variables (-rfE",
-        "# is the pytest default); the CI command stays unchanged. Collection output (--collect-only -q) is not affected by the CI and",
+        "# is the pytest default); CI unit_tests runs append verify_all.SKIP_REPORT_ARGS instead. Collection output (--collect-only -q) is not affected by the CI and",
         "# colour variables, see test_collection_is_not_affected_by_the_ci_and_colour_forms; a PYTEST_ADDOPTS that changes it (-q, -v,",
         "# -p no:terminal) fails closed on the total count (COLLECT_COUNT_MISMATCH)."
       ],
       "lines": 678,
-      "sha256": "2aa7d129f4d737cb94e6e4b666acf52dfdb49a66914d5a2f554d21dd9be2bd2e"
+      "sha256": "04959861e319cacd86e4f148c931016b49facfead1a53cc3558d4955bbb08eaa"
     },
     "scripts/gate_durations.py": {
       "fences": 0,
@@ -2127,8 +2127,8 @@
     "scripts/tests/test_docker_verify.py": {
       "fences": 0,
       "headings": [],
-      "lines": 1067,
-      "sha256": "c2f807b404dbc0a7d0b66a9c9b9d6528985773acc4f0da92b509007816295b3f"
+      "lines": 1413,
+      "sha256": "027f6deeb80590f2d02ffc1d5fd406b5af0c7d5d98746b99521757c8e5c1c380"
     },
     "scripts/tests/test_draft_precheck.py": {
       "fences": 0,
@@ -2238,8 +2238,8 @@
         "#   C12e verify_all hands its start time to the grouped run                         test_verify_all_passes_*",
         "# ---- Failed artifact preservation tests (TD-135 R2) ------------------------------------------------------------------"
       ],
-      "lines": 1195,
-      "sha256": "645ecae686d89aee419a339656aeef85211adce0c25d0eca42b7fb51caa88700"
+      "lines": 1196,
+      "sha256": "0dce8c86a01d4a741f5f5b1aed5656e6ef4cf8278d7f5aea9a5a83949ab0eab9"
     },
     "scripts/tests/test_gate_durations.py": {
       "fences": 0,
@@ -2255,8 +2255,8 @@
         "# -*- coding: utf-8 -*-",
         "# Variables that change how pytest prints; every test starts without them and adds exactly the form under test."
       ],
-      "lines": 176,
-      "sha256": "502113e236def6c6639b8d63fe9a5d44cd13346c04ee4f9d119eef36b58a8945"
+      "lines": 180,
+      "sha256": "36f23affc6df7fb0edafe4b7ad82f54c075dbf78e904816d9e92f6bb45b50b05"
     },
     "scripts/tests/test_gate_report.py": {
       "fences": 0,
@@ -2688,6 +2688,14 @@
       "lines": 1011,
       "sha256": "597e72b653ef43cdcfaf00cc5073841ff10668ecf19f5a73bc9c15ecb9be50b1"
     },
+    "scripts/tests/test_td184_delivery_pack.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-"
+      ],
+      "lines": 217,
+      "sha256": "e36269dbb795aa6ca647e34dc75d96b25c5a2a574b0e587897b38da289e6dfaa"
+    },
     "scripts/tests/test_todo_ledger_check.py": {
       "fences": 0,
       "headings": [
@@ -2791,8 +2799,8 @@
         "# B117 R3 — stdout visibility and slow-test diagnostics for Windows.",
         "# X batch: preview quick mode of gate 4."
       ],
-      "lines": 105,
-      "sha256": "933fc67b7b419a87b0029e15a30577a88693a1461e0f7bc942cb7fc6b3463947"
+      "lines": 163,
+      "sha256": "6354a77cf6ae65fb35f6ed85c887da26979a750910692a0b5613ad04ba1a5382"
     },
     "scripts/tests/test_w2_focused.py": {
       "fences": 0,
@@ -2851,11 +2859,11 @@
         "# Start of this process on the monotonic clock: the grouped gate 4 counts its internal deadline from here, because",
         "# the runner's limit (3600 seconds) counts from the start of verify_all, not from the start of gate 4 (TD-104)."
       ],
-      "lines": 131,
-      "sha256": "8597e282fed71298b01430659fae7cdfedf4a20f8be0267d662f8f1da8ff23e8"
+      "lines": 141,
+      "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-11T05:47:45Z",
+  "generated_at": "2026-12-11T12:08:28Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

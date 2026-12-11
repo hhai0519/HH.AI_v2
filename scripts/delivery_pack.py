@@ -100,13 +100,22 @@ _REPLY_META_KEYS = frozenset({
     'layer1_bullets', 'layer2_sections', 'exec_status', 'target_role',
     'second_opinion', 'manual_step', 'est_executor', 'est_auditor',
 })
+_BARE_ROOT_WS_RE = re.compile(r'^[A-Za-z]:\\Users\\HH\.AI_v2(?:_W2)?$', re.IGNORECASE)
+_REPLY_WS_PATH_RE = re.compile(
+    r'(?<![A-Za-z0-9_])[A-Za-z]:\\(?:[^\s`\'",;()（）「」]+\\)*HH\.AI_v2(?:_W2)?(?![A-Za-z0-9_])',
+    re.IGNORECASE,
+)
+_PHANTOM_DELIV_NAMES = (PRESTART_NAME, EXECUTOR_START_NAME)
 _CLI_SPEC = (
     ('build', (('--prompt', 'req'), ('--role-code', 'req'), ('--download-dir', 'req'),
-               ('--workspace', 'req'), ('--out-dir', 'req'), ('--ledger', 'opt'), ('--no-ledger', 'flag'))),
+               ('--workspace', 'req'), ('--out-dir', 'req'), ('--ledger', 'opt'), ('--no-ledger', 'flag'),
+               ('--expected-workspace', 'opt'), ('--require-workspace-exists', 'flag'))),
     ('stage', (('--pack-dir', 'req'), ('--download-dir', 'req'), ('--ledger', 'opt'), ('--json-out', 'opt'))),
     ('render-reply', (('--pack-dir', 'req'), ('--meta-json', 'req'), ('--out', 'req'),
-                      ('--stage-download-dir', 'opt'), ('--not-run-reason', 'opt'), ('--ledger', 'opt'))),
-    ('verify-reply', (('--pack-dir', 'req'), ('--reply', 'req'), ('--ledger', 'opt'), ('--strict-structure', 'flag'))),
+                      ('--stage-download-dir', 'opt'), ('--not-run-reason', 'opt'), ('--ledger', 'opt'),
+                      ('--expected-workspace', 'opt'), ('--require-workspace-exists', 'flag'))),
+    ('verify-reply', (('--pack-dir', 'req'), ('--reply', 'req'), ('--ledger', 'opt'), ('--strict-structure', 'flag'),
+                      ('--expected-workspace', 'opt'))),
 )
 
 
@@ -514,11 +523,56 @@ def _write_new(path, data):
         f.write(data)
 
 
+def _probe_workspace_dir(ws):
+    p = Path(ws)
+    is_rep = _has_reparse_or_symlink(p)
+    is_dir = p.is_dir()
+    has_git = (p / '.git').exists()
+    return is_dir, is_rep, has_git
+
+
+def _win_ws_key(path):
+    return str(path).rstrip('\\').lower()
+
+
+def validate_workspace_policy(workspace, *, expected_workspace=None, require_exists=False, probe_fn=None):
+    """TD-184: Reject bare user-root trap and enforce fixed canonical workspace + existence when requested."""
+    ws = prompt_builder.windows_dir(workspace, 'WORKSPACE_INVALID')
+    _require(_BARE_ROOT_WS_RE.fullmatch(ws) is None, 'WORKSPACE_CANONICAL_MISMATCH')
+    if expected_workspace is not None:
+        exp = prompt_builder.windows_dir(expected_workspace, 'WORKSPACE_EXPECTED_INVALID')
+        _require(_win_ws_key(ws) == _win_ws_key(exp), 'WORKSPACE_CANONICAL_MISMATCH')
+    if require_exists:
+        is_dir, is_rep, has_git = (probe_fn or _probe_workspace_dir)(ws)
+        _require(is_dir, 'WORKSPACE_NOT_FOUND')
+        _require(not is_rep, 'WORKSPACE_REPARSE_FORBIDDEN')
+        _require(has_git, 'WORKSPACE_NOT_GIT_REPO')
+    return ws
+
+
+def verify_reply_workspace_and_files(reply_text, expected_workspace, deliverable_names=()):
+    """TD-184: Reject workspace path contradictions in reply text and phantom deliverable names in prose."""
+    want = _win_ws_key(expected_workspace)
+    for m in _REPLY_WS_PATH_RE.finditer(reply_text):
+        _require(_win_ws_key(m.group(0)) == want, 'REPLY_WORKSPACE_CONTRADICTION')
+    _, outside = fenced_blocks(reply_text.split('\n'))
+    prose = '\n'.join(reply_text.split('\n')[i] for i in outside)
+    for fname in _PHANTOM_DELIV_NAMES:
+        if fname not in deliverable_names:
+            _require(fname not in prose, 'REPLY_PHANTOM_DELIVERABLE')
+    return True
+
+
 def build(prompt_path, role_code, download_dir, workspace, out_dir, now=None,
-          ledger_dir=None, allow_no_ledger=False):
+          ledger_dir=None, allow_no_ledger=False, expected_workspace=None,
+          require_workspace_exists=False, workspace_probe_fn=None):
     _require(not (ledger_dir is not None and allow_no_ledger), 'LEDGER_FLAGS_CONFLICT')
     _require(ledger_dir is not None or allow_no_ledger, 'LEDGER_REQUIRED')
-    files = assemble(prompt_path, role_code, download_dir, workspace, taiwan_stamp(now))
+    ws = validate_workspace_policy(
+        workspace, expected_workspace=expected_workspace,
+        require_exists=require_workspace_exists, probe_fn=workspace_probe_fn,
+    )
+    files = assemble(prompt_path, role_code, download_dir, ws, taiwan_stamp(now))
     out = Path(out_dir)
     _require(not out.exists() or (out.is_dir() and not any(out.iterdir())), 'OUT_DIR_NOT_EMPTY')
     prompt_name = next(n for n in files if n.endswith('-prompt.txt'))
@@ -921,10 +975,12 @@ def verify_reply_blocks(blocks3, reply_text, prestart=None):
     return True
 
 
-def verify_reply(pack_dir, reply_text, ledger_dir=None, strict_structure=False):
+def verify_reply(pack_dir, reply_text, ledger_dir=None, strict_structure=False, expected_workspace=None):
     blocks3 = rebuild_pack(pack_dir)                 # the pack equals its rebuild, so PRESTART.txt is the template
+    header, *_ = parse_delivery((Path(pack_dir) / DELIVERY_NAME).read_bytes().decode('utf-8'))
+    if expected_workspace is not None:
+        validate_workspace_policy(header['PACK_WORKSPACE'], expected_workspace=expected_workspace)
     if ledger_dir is not None:
-        header, *_ = parse_delivery((Path(pack_dir) / DELIVERY_NAME).read_bytes().decode('utf-8'))
         task = header['PACK_TASK']
         prompt_sha = hashlib.sha256((Path(pack_dir) / (task + '-prompt.txt')).read_bytes()).hexdigest().upper()
         verify_delivery_ledger(ledger_dir, task, prompt_sha)
@@ -933,15 +989,22 @@ def verify_reply(pack_dir, reply_text, ledger_dir=None, strict_structure=False):
     verify_reply_blocks(blocks3, reply_text, prestart)
     if strict_structure:
         verify_reply_structure(reply_text)
+        verify_reply_workspace_and_files(reply_text, header['PACK_WORKSPACE'])
     return True
 
 
-def compose_delivery_reply(pack_dir, meta, *, staged_result=None, not_run_reason=None, ledger_dir=None, now=None):
+def compose_delivery_reply(pack_dir, meta, *, staged_result=None, not_run_reason=None, ledger_dir=None, now=None,
+                           expected_workspace=None, require_workspace_exists=False, workspace_probe_fn=None):
     """Deterministically compose and self-verify a strict two-layer delivery reply."""
     _require((staged_result is None) != (not_run_reason is None), 'STAGE_MODE_CONFLICT')
     validate_reply_meta(meta)
     pack = Path(pack_dir)
     header, raw = _deliverable_items(pack_dir, ledger_dir=ledger_dir)
+    if expected_workspace is not None or require_workspace_exists:
+        validate_workspace_policy(
+            header['PACK_WORKSPACE'], expected_workspace=expected_workspace,
+            require_exists=require_workspace_exists, probe_fn=workspace_probe_fn,
+        )
     items = [(n, s, sz) for n, s, sz, _ in raw]
     _, spec_base = prestart_spec(str(pack / (header['PACK_TASK'] + '-prompt.txt')))
     _require(spec_base == meta['base_oid'], 'REPLY_META_BASE_MISMATCH')
@@ -997,7 +1060,9 @@ def main(argv=None):
         if args.cmd == 'build':
             path, zip_name, zip_sha, prompt_sha = build(args.prompt, args.role_code, args.download_dir,
                                                         args.workspace, args.out_dir,
-                                                        ledger_dir=args.ledger, allow_no_ledger=args.no_ledger)
+                                                        ledger_dir=args.ledger, allow_no_ledger=args.no_ledger,
+                                                        expected_workspace=args.expected_workspace,
+                                                        require_workspace_exists=args.require_workspace_exists)
             print('DELIVERY_PACK BUILT ' + str(path))
             print('PACK_PROMPT_SHA256=' + prompt_sha)
             print('PACK_ZIP=' + zip_name + ' sha256=' + zip_sha)
@@ -1023,7 +1088,9 @@ def main(argv=None):
                 raise PackError('REPLY_META_INVALID')
             staged = stage_pack(args.pack_dir, args.stage_download_dir, ledger_dir=args.ledger) if args.stage_download_dir else None
             text = compose_delivery_reply(args.pack_dir, meta, staged_result=staged,
-                                          not_run_reason=args.not_run_reason, ledger_dir=args.ledger)
+                                          not_run_reason=args.not_run_reason, ledger_dir=args.ledger,
+                                          expected_workspace=args.expected_workspace,
+                                          require_workspace_exists=args.require_workspace_exists)
             _write_new(out_path, text.encode('utf-8'))
             print(f'DELIVERY_REPLY RENDERED {out_path} set={set_id([h for h, _ in WANT_RE.findall(text)])}')
         else:
@@ -1031,7 +1098,8 @@ def main(argv=None):
                 reply = Path(args.reply).read_bytes().decode('utf-8')
             except (OSError, UnicodeDecodeError):
                 raise PackError('REPLY_UNREADABLE')
-            verify_reply(args.pack_dir, reply, ledger_dir=args.ledger, strict_structure=args.strict_structure)
+            verify_reply(args.pack_dir, reply, ledger_dir=args.ledger, strict_structure=args.strict_structure,
+                         expected_workspace=args.expected_workspace)
             print('DELIVERY_REPLY PASS')
     except (PackError, prompt_builder.BuildError) as e:
         print('DELIVERY_PACK FAIL ' + str(e))

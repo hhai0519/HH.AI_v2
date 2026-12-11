@@ -13,8 +13,18 @@ import shutil
 import tempfile
 import time
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable
+
+DEFAULT_EXPECTED_SKIP_DELTA: dict[str, int] = {}
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_TS_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+Z\s+")
+_HEX40_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_CHECKOUT_SHA_RE = re.compile(r"git checkout --progress --force ([0-9a-fA-F]{40})\b")
+_TRACK_SPLIT_RE = re.compile(r"^NODE_VERSION_ACTUAL=(v\d+\.\d+\.\d+)$", re.MULTILINE)
+_CHECK18_CNT_RE = re.compile(r"audited-\* tag 共 (\d+) 個")
+_CHECK18_NONE_RE = re.compile(r"repo 中無 audited-\* tag")
 
 import bounded_process  # noqa: E402
 
@@ -328,11 +338,55 @@ def check_container_clock_skew(
     return skew
 
 
-def build_verify_all_sh(*, host_tested_tree_oid: str, tracks: list[tuple[str, str, str]], verify_mode: str) -> str:
-    """Slip #10 + R2: Build container script running verify_all.py across selected Node tracks once each."""
+def _slice_gate4_text(txt: str) -> str:
+    g4 = "\n".join(_TS_PREFIX_RE.sub("", _ANSI_RE.sub("", ln)) for ln in txt.replace("\r\n", "\n").splitlines())
+    _, sep, rest = g4.partition("[GATE] Running unit_tests:")
+    return (rest if sep else g4).partition("[GATE] Running webapp_tests:")[0]
+
+
+def _extract_check18_tag_info(txt: str) -> tuple[str | None, int | None]:
+    m = _CHECK18_CNT_RE.search(txt)
+    if m:
+        return m.group(0), int(m.group(1))
+    m0 = _CHECK18_NONE_RE.search(txt)
+    if m0:
+        return m0.group(0), 0
+    return None, None
+
+
+def parse_pytest_skipped_entries(txt: str) -> tuple[dict[str, int], int]:
+    """C2: Parse unfolded 'SKIPPED <nodeid> - <reason>' rows in Gate 4 summaries."""
+    counts: dict[str, int] = {}
+    in_sum = False
+    for raw in _slice_gate4_text(txt).splitlines():
+        s = raw.strip()
+        if re.match(r"^=+ short test summary info =+$", s):
+            in_sum = True
+        elif not in_sum:
+            continue
+        elif s.startswith(("===", "[GATE]")) or re.match(r"^\d+\s+(?:passed|failed|skipped|error)", s):
+            in_sum = False
+        else:
+            m = re.match(r"^SKIPPED\s+(.+)$", s)
+            if m:
+                head, sep, tail = m.group(1).split(" - ", 1)[0].strip().partition("::")
+                key = head.replace("\\", "/").removeprefix("./") + sep + tail
+                counts[key] = counts.get(key, 0) + 1
+    sorted_counts = dict(sorted(counts.items()))
+    return sorted_counts, sum(sorted_counts.values())
+
+
+def build_verify_all_sh(
+    *,
+    host_tested_tree_oid: str,
+    tracks: list[tuple[str, str, str]],
+    verify_mode: str,
+    expected_audited_tag_count: int | None = None,
+) -> str:
+    """Slip #10 + R2 + N1 + C2: Build container script running verify_all.py across selected Node tracks."""
     inner_py = (
         "import glob,json,os,re,shutil,subprocess,sys,time\n"
-        f"oid,tracks,mode={host_tested_tree_oid!r},{tracks!r},{verify_mode!r}\n"
+        f"oid,tracks,mode,exp_tags={host_tested_tree_oid!r},{tracks!r},{verify_mode!r},{expected_audited_tag_count!r}\n"
         "def clean():\n"
         "  for p in ['/tmp/pyc','/tmp/g4dur',*glob.glob('/tmp/pytest-of-*'),*glob.glob('/tmp/g4dur.*'),*glob.glob('/tmp/hhai-gate4-*')]:\n"
         "    shutil.rmtree(p,ignore_errors=True) if os.path.isdir(p) else (os.unlink(p) if os.path.lexists(p) else None)\n"
@@ -349,16 +403,27 @@ def build_verify_all_sh(*, host_tested_tree_oid: str, tracks: list[tuple[str, st
         "      if m: k=m.group(2); d['errors' if k.startswith('error') else k]=int(m.group(1))\n"
         "    return {**d,'webapp_passed':wp,'reason':'parsed'},'parsed'\n"
         "  return None,'unparsed'\n"
+        "def parse_skips(txt):\n"
+        "  g4=txt.partition('[GATE] Running webapp_tests:')[0]; c={}; ins=False\n"
+        "  for ln in g4.splitlines():\n"
+        "    s=ln.strip()\n"
+        "    if re.match(r'^=+ short test summary info =+$',s): ins=True; continue\n"
+        "    if not ins: continue\n"
+        "    if s.startswith('===') or re.match(r'^\\d+\\s+(?:passed|failed|skipped|error)',s): ins=False; continue\n"
+        "    m=re.match(r'^SKIPPED\\s+(.+)$',s)\n"
+        "    if m: k=m.group(1).split(' - ',1)[0].strip(); c[k]=c.get(k,0)+1\n"
+        "  sc={k:c[k] for k in sorted(c)}; return sc,sum(sc.values())\n"
         "clean()\n"
         "subprocess.run(['git','clone','-q','-c','core.autocrlf=false','/work_in/repo.bundle','/tmp/work'],check=True)\n"
         "toid=subprocess.check_output(['git','-C','/tmp/work','rev-parse','HEAD^{tree}'],text=True).strip()\n"
-        "print('CONTAINER_TREE_OID='+toid,flush=True)\n"
+        "ctags=len([l for l in subprocess.check_output(['git','-C','/tmp/work','tag','-l','audited-*'],text=True).splitlines() if l.strip()])\n"
+        "print(f'CONTAINER_TREE_OID={toid} CONTAINER_AUDITED_TAGS={ctags}',flush=True)\n"
         "if toid!=oid: print('TREE_OID_MISMATCH',flush=True); sys.exit(9)\n"
         "runs=[]\n"
         "for tname,ever,nbin in tracks:\n"
         "  clean(); subprocess.run(['git','-C','/tmp/work','clean','-fdx','-q'],check=True); os.makedirs('/tmp/pyc',exist_ok=True)\n"
         "  env={'PATH':nbin+':/usr/local/bin:/usr/bin:/bin','HOME':'/home/tester','USER':'tester','LOGNAME':'tester','PYTHONPYCACHEPREFIX':'/tmp/pyc','LANG':'C.UTF-8','PYTHONUTF8':'1','PYTHONIOENCODING':'utf-8','PYTHON_CPU_COUNT':os.environ.get('PYTHON_CPU_COUNT','4')}\n"
-        "  if mode=='grouped': env['HHAI_GATE_DURATIONS_PREFIX']='/tmp/g4dur'\n"
+        "  if mode=='grouped': env['HHAI_GATE_DURATIONS_PREFIX']='/tmp/g4dur'; env['HHAI_REPORT_SKIPPED']='1'\n"
         "  else: env['CI']='true'; env['GITHUB_ACTIONS']='true'\n"
         "  nv=subprocess.check_output(['node','--version'],env=env,text=True).strip()\n"
         "  print(f'NODE_TRACK={tname} EXPECTED=v{ever} ACTUAL={nv}',flush=True)\n"
@@ -366,32 +431,28 @@ def build_verify_all_sh(*, host_tested_tree_oid: str, tracks: list[tuple[str, st
         "  st=time.monotonic()\n"
         "  p=subprocess.run(['python3','scripts/verify_all.py'],cwd='/tmp/work',env=env,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,encoding='utf-8',errors='replace')\n"
         "  el=round(time.monotonic()-st,3); sys.stdout.write(p.stdout); sys.stdout.flush()\n"
-        "  ps,pr=parse_sum(p.stdout)\n"
-        "  runs.append({'track':tname,'expected_node_version':ever,'actual_node_version':nv,'rc':p.returncode,'attempt_count':1,'has_all_5_gates_passed':'ALL 5 GATES PASSED' in p.stdout,'has_gate4_groups_pass':'GATE4_GROUPS_RESULT status=PASS' in p.stdout,'pytest_summary':ps,'pytest_summary_reason':pr,'elapsed_sec':el,'output_tail':p.stdout.splitlines()[-15:]})\n"
+        "  ps,pr=parse_sum(p.stdout); sk,skc=parse_skips(p.stdout)\n"
+        "  mc=re.search(r'audited-\\* tag 共 (\\d+) 個',p.stdout); mn=re.search(r'repo 中無 audited-\\* tag',p.stdout)\n"
+        "  tinfo,tcnt=(mc.group(0),int(mc.group(1))) if mc else ((mn.group(0),0) if mn else (None,None))\n"
+        "  runs.append({'track':tname,'expected_node_version':ever,'actual_node_version':nv,'rc':p.returncode,'attempt_count':1,'has_all_5_gates_passed':'ALL 5 GATES PASSED' in p.stdout,'has_gate4_groups_pass':'GATE4_GROUPS_RESULT status=PASS' in p.stdout,'pytest_summary':ps,'pytest_summary_reason':pr,'check18_audited_tag_info':tinfo,'check18_audited_tag_count':tcnt,'skipped_entries':sk,'skipped_entries_count':skc,'elapsed_sec':el,'output_tail':p.stdout.splitlines()[-15:]})\n"
         "  clean()\n"
-        "open('/work_out/verify_all_result.json','w',encoding='utf-8').write(json.dumps({'schema_version':1,'verify_mode':mode,'tested_tree_oid':toid,'runs':runs},indent=2))\n"
+        "open('/work_out/verify_all_result.json','w',encoding='utf-8').write(json.dumps({'schema_version':1,'verify_mode':mode,'tested_tree_oid':toid,'expected_audited_tag_count':exp_tags,'container_audited_tag_count':ctags,'runs':runs},indent=2))\n"
         "sys.exit(0 if all(r['rc']==0 for r in runs) else 1)\n"
     )
     b64 = base64.b64encode(inner_py.encode("utf-8")).decode("ascii")
     return f"python3 -c \"import base64; exec(base64.b64decode('{b64}').decode())\""
 
 
-def validate_verify_all_result(
-    result_path: Path,
+def _validate_verify_all_doc(
+    doc: Any,
     *,
     expected_tracks: list[tuple[str, str]],
     verify_mode: str,
+    expected_audited_tag_count: int | None = None,
 ) -> dict[str, Any]:
-    """Slip #10 + R2: Validate verify_all_result.json fail-closed without retry; keep pytest_summary non-gating."""
-    if result_path.is_symlink():
-        raise DockerVerifyError("DOCKER_PROBE_FAILED", "verify_all_result.json symlink")
-    try:
-        doc = json.loads(result_path.read_bytes().decode("utf-8"))
-        runs = doc["runs"]
-        if doc.get("schema_version") != 1 or not isinstance(runs, list):
-            raise ValueError("invalid verify_all_result schema")
-    except (OSError, ValueError, TypeError, KeyError, UnicodeDecodeError) as exc:
-        raise DockerVerifyError("DOCKER_PROBE_FAILED", f"corrupt verify_all_result.json: {exc}") from None
+    if not isinstance(doc, dict) or doc.get("schema_version") != 1 or not isinstance(doc.get("runs"), list):
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", "corrupt verify_all_result.json schema")
+    runs = doc["runs"]
     if len(runs) != len(expected_tracks):
         raise DockerVerifyError("DOCKER_VERIFY_ALL_FAILED", f"tracks len={len(runs)} expected={len(expected_tracks)}", exit_code=1)
     for row, (tname, ever) in zip(runs, expected_tracks):
@@ -401,7 +462,135 @@ def validate_verify_all_result(
             raise DockerVerifyError("DOCKER_VERIFY_ALL_FAILED", f"verify_all rc={row.get('rc')} on {tname}", exit_code=1)
         if not row.get("has_all_5_gates_passed") or (verify_mode == "grouped" and not row.get("has_gate4_groups_pass")):
             raise DockerVerifyError("DOCKER_VERIFY_ALL_MARKER_MISSING", f"missing gate pass marker on {tname}", exit_code=1)
+    if expected_audited_tag_count is not None:
+        if doc.get("container_audited_tag_count") != expected_audited_tag_count:
+            raise DockerVerifyError("DOCKER_VERIFY_ALL_TAG_MISMATCH", f"container tags={doc.get('container_audited_tag_count')} expected={expected_audited_tag_count}", exit_code=1)
+        for row in runs:
+            if row.get("check18_audited_tag_count") != expected_audited_tag_count:
+                raise DockerVerifyError("DOCKER_VERIFY_ALL_TAG_MISMATCH", f"check18 tags={row.get('check18_audited_tag_count')} expected={expected_audited_tag_count}", exit_code=1)
     return doc
+
+
+def validate_verify_all_result(
+    result_path: Path,
+    *,
+    expected_tracks: list[tuple[str, str]],
+    verify_mode: str,
+    expected_audited_tag_count: int | None = None,
+) -> dict[str, Any]:
+    """Slip #10 + R2 + N1: Validate verify_all_result.json fail-closed without retry."""
+    if result_path.is_symlink():
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", "verify_all_result.json symlink")
+    try:
+        doc = json.loads(result_path.read_bytes().decode("utf-8"))
+    except (OSError, ValueError, TypeError, UnicodeDecodeError) as exc:
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", f"corrupt verify_all_result.json: {exc}") from None
+    return _validate_verify_all_doc(
+        doc, expected_tracks=expected_tracks, verify_mode=verify_mode,
+        expected_audited_tag_count=expected_audited_tag_count,
+    )
+
+
+def _parse_sequential_gate4_counts(seg_txt: str) -> tuple[int, int, int, int]:
+    g4_txt = _slice_gate4_text(seg_txt)
+    ms = re.findall(r"^(\d+ (?:passed|failed|skipped|error)[^\n]*) in [0-9.]+s", g4_txt, re.M)
+    if not ms:
+        raise DockerVerifyError("PARITY_CI_LOG_INVALID", "missing Gate 4 pytest summary line", exit_code=1)
+    d = {"passed": 0, "skipped": 0, "failed": 0, "errors": 0}
+    for tk in ms[-1].split(","):
+        m = re.match(r"\s*(\d+)\s+(passed|skipped|failed|errors?)", tk)
+        if m:
+            k = m.group(2)
+            d["errors" if k.startswith("error") else k] = int(m.group(1))
+    return d["passed"], d["skipped"], d["failed"], d["errors"]
+
+
+def parse_ci_verify_log_tracks(ci_log_bytes: bytes) -> tuple[list[str], dict[str, dict[str, Any]]]:
+    """C1 + N2: Extract checkout SHAs and per-Node verify stats from raw GitHub verify log."""
+    norm_txt = "\n".join(_TS_PREFIX_RE.sub("", _ANSI_RE.sub("", ln)) for ln in ci_log_bytes.decode("utf-8", errors="replace").splitlines())
+    seen_shas = list(dict.fromkeys(m.group(1).lower() for m in _CHECKOUT_SHA_RE.finditer(norm_txt)))
+    parts = _TRACK_SPLIT_RE.split(norm_txt)
+    tracks: dict[str, dict[str, Any]] = {}
+    for idx in range(1, len(parts), 2):
+        ver, seg = parts[idx], parts[idx + 1]
+        passed, skipped, failed, errors = _parse_sequential_gate4_counts(seg)
+        _, sep, g5 = seg.partition("[GATE] Running webapp_tests:")
+        mw = re.search(r"(\d+)\s+passed\s+in\s+[0-9.]+s", g5) if sep else None
+        sk_entries, sk_cnt = parse_pytest_skipped_entries(seg)
+        _, tag_cnt = _extract_check18_tag_info(seg)
+        tracks[ver] = {
+            "passed": passed,
+            "skipped": skipped,
+            "failed": failed,
+            "errors": errors,
+            "webapp_passed": int(mw.group(1)) if mw else None,
+            "has_all_5_gates_passed": "ALL 5 GATES PASSED" in seg,
+            "check18_audited_tag_count": tag_cnt,
+            "skipped_entries": sk_entries,
+            "skipped_entries_count": sk_cnt,
+        }
+    return seen_shas, tracks
+
+
+def _parity_req(cond: bool, code: str, detail: str) -> None:
+    if not cond:
+        raise DockerVerifyError(code, detail, exit_code=1)
+
+
+def compare_docker_ci_parity(
+    docker_doc: dict[str, Any],
+    ci_log_bytes: bytes,
+    *,
+    expected_ci_head_sha: str,
+    expected_tree_oid: str,
+    expected_audited_tag_count: int | None = None,
+    expected_skip_delta: dict[str, int] | None = None,
+) -> dict[str, Any]:
+    """C1 + N1 + C2 + N2: Enforce SHA/tree binding and 3 Docker-vs-CI parity rules."""
+    want_sha = expected_ci_head_sha.lower()
+    checkout_shas, ci_tracks = parse_ci_verify_log_tracks(ci_log_bytes)
+    _parity_req(checkout_shas == [want_sha], "PARITY_SHA_MISMATCH", f"checkout={checkout_shas} expected={[want_sha]}")
+    _parity_req(isinstance(docker_doc, dict) and docker_doc.get("tested_tree_oid") == expected_tree_oid, "PARITY_TREE_MISMATCH", f"tree mismatch")
+
+    runs_raw = docker_doc.get("runs")
+    _parity_req(isinstance(runs_raw, list) and bool(runs_raw), "DOCKER_VERIFY_ALL_FAILED", "empty runs")
+    v_mode = docker_doc.get("verify_mode")
+    if v_mode not in ("sequential", "grouped"):
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", f"invalid verify_mode: {v_mode}")
+    exp_tracks = [(r.get("track"), r.get("expected_node_version")) for r in runs_raw]
+    vdoc = _validate_verify_all_doc(
+        docker_doc, expected_tracks=exp_tracks, verify_mode=v_mode,
+        expected_audited_tag_count=expected_audited_tag_count,
+    )
+
+    docker_by_ver = {r["actual_node_version"]: r for r in vdoc["runs"]}
+    _parity_req(set(docker_by_ver) == set(ci_tracks), "PARITY_TRACK_MISMATCH", f"docker={sorted(docker_by_ver)} ci={sorted(ci_tracks)}")
+
+    want_delta = Counter(dict(DEFAULT_EXPECTED_SKIP_DELTA if expected_skip_delta is None else expected_skip_delta))
+    track_reports: dict[str, Any] = {}
+    for ver in sorted(docker_by_ver):
+        dr, cr = docker_by_ver[ver], ci_tracks[ver]
+        ps = dr.get("pytest_summary")
+        _parity_req(isinstance(ps, dict) and ps.get("failed") == 0 and ps.get("errors") == 0, "PARITY_GATES_FAILED", f"docker failed {ver}")
+        _parity_req(cr["has_all_5_gates_passed"] and cr["failed"] == 0 and cr["errors"] == 0, "PARITY_GATES_FAILED", f"ci failed {ver}")
+        dt, ct = dr.get("check18_audited_tag_count"), cr["check18_audited_tag_count"]
+        _parity_req(dt is not None and dt == ct, "PARITY_TAG_COUNT_MISMATCH", f"tags {ver}: {dt} vs {ct}")
+
+        d_total = int(ps["passed"]) + int(ps["skipped"])
+        _parity_req(d_total == cr["passed"] + cr["skipped"], "PARITY_TOTAL_MISMATCH", f"total {ver}: {d_total}")
+
+        d_ent = dr.get("skipped_entries")
+        _parity_req(isinstance(d_ent, dict) and sum(int(v) for v in d_ent.values()) == int(ps["skipped"]), "PARITY_SKIPPED_ENTRIES_INCOMPLETE", f"docker entries {ver}")
+        _parity_req(cr["skipped_entries_count"] == cr["skipped"], "PARITY_SKIPPED_ENTRIES_INCOMPLETE", f"ci entries {ver}")
+
+        c_docker, c_ci = Counter({k: int(v) for k, v in d_ent.items()}), Counter(cr["skipped_entries"])
+        _parity_req((c_docker - c_ci) == want_delta and not (c_ci - c_docker), "PARITY_SKIP_SET_MISMATCH", f"skip delta {ver}")
+
+        dw, cw = ps.get("webapp_passed"), cr["webapp_passed"]
+        _parity_req(isinstance(dw, int) and dw >= 1 and dw == cw, "PARITY_WEBAPP_MISMATCH", f"webapp {ver}: {dw} vs {cw}")
+        track_reports[ver] = {"total": d_total, "docker_skipped": ps["skipped"], "ci_skipped": cr["skipped"], "webapp_passed": dw, "audited_tags": dt}
+
+    return {"status": "PASS", "ci_head_sha": want_sha, "tested_tree_oid": expected_tree_oid, "tracks": track_reports}
 
 
 def _probe_wrapper_sh(inner_timeout: int, sh_cmd: str) -> str:

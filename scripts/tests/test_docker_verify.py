@@ -87,6 +87,350 @@ def _make_fake_runner(
     return _runner
 
 
+def test_fast_unit_td180a_n1_tag_validation_and_bundle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """N1 + R3(a) + A_N1_BUNDLE + A_N1_CHECK18: bundle includes audited-* tags, 0 tags fails closed, tag count mismatch rejected."""
+    sh = dv.build_verify_all_sh(
+        host_tested_tree_oid="a" * 40, tracks=[("nvmrc", "24.21.0", "/opt/node-nvmrc/bin")],
+        verify_mode="grouped", expected_audited_tag_count=21,
+    )
+    assert "python3 -c" in sh
+
+    doc_ok = {
+        "schema_version": 1, "verify_mode": "grouped", "tested_tree_oid": "a" * 40,
+        "expected_audited_tag_count": 21, "container_audited_tag_count": 21,
+        "runs": [{
+            "track": "nvmrc", "expected_node_version": "24.21.0", "actual_node_version": "v24.21.0",
+            "rc": 0, "attempt_count": 1, "has_all_5_gates_passed": True, "has_gate4_groups_pass": True,
+            "check18_audited_tag_info": "audited-* tag 共 21 個", "check18_audited_tag_count": 21,
+            "pytest_summary": {"passed": 4109, "skipped": 29, "failed": 0, "errors": 0, "webapp_passed": 13, "reason": "parsed"},
+            "pytest_summary_reason": "parsed",
+            "skipped_entries": {"scripts/tests/test_uv_admission.py::test_admission_version_from_actual_uv_cli_is_recognized": 1},
+            "skipped_entries_count": 1,
+        }],
+    }
+    rj = tmp_path / "n1_res.json"
+    rj.write_bytes(json.dumps(doc_ok).encode("utf-8"))
+    assert dv.validate_verify_all_result(rj, expected_tracks=[("nvmrc", "24.21.0")], verify_mode="grouped", expected_audited_tag_count=21)["container_audited_tag_count"] == 21
+    assert dv._extract_check18_tag_info("  [INFO] audited-* tag 共 21 個\n") == ("audited-* tag 共 21 個", 21)
+    assert dv._extract_check18_tag_info("  [INFO] repo 中無 audited-* tag\n") == ("repo 中無 audited-* tag", 0)
+    assert dv._extract_check18_tag_info("plain line\n") == (None, None)
+    with pytest.raises(dv.DockerVerifyError) as e_nd:
+        dv._validate_verify_all_doc([], expected_tracks=[("nvmrc", "24.21.0")], verify_mode="grouped")
+    assert e_nd.value.reason_code == "DOCKER_PROBE_FAILED"
+
+    # Negative: missing tags in container or CHECK 18 -> DOCKER_VERIFY_ALL_TAG_MISMATCH
+    for mut in (
+        {**doc_ok, "container_audited_tag_count": 0},
+        {**doc_ok, "runs": [{**doc_ok["runs"][0], "check18_audited_tag_count": 0}]},
+    ):
+        rj.write_bytes(json.dumps(mut).encode("utf-8"))
+        with pytest.raises(dv.DockerVerifyError) as exc:
+            dv.validate_verify_all_result(rj, expected_tracks=[("nvmrc", "24.21.0")], verify_mode="grouped", expected_audited_tag_count=21)
+        assert exc.value.reason_code == "DOCKER_VERIFY_ALL_TAG_MISMATCH" and exc.value.exit_code == 1
+
+    # R3(a): _docker_verify_all_and_run raises DOCKER_VERIFY_ALL_NO_AUDITED_TAGS when tag -l audited-* is empty
+    repo_f = tmp_path / "repo_n1"
+    (repo_f / "scripts").mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / ".nvmrc", repo_f / ".nvmrc")
+    shutil.copy2(REPO_ROOT / ".node-lts-version", repo_f / ".node-lts-version")
+    shutil.copy2(REPO_ROOT / "scripts/verify-runner-image-manifest.json", repo_f / "scripts/verify-runner-image-manifest.json")
+    mf_p = repo_f / "scripts/verify-runner-image-manifest.json"
+    with monkeypatch.context() as mp:
+        mp.setattr(ap, "_clone_isolated", lambda r, dst, td, c, m: (Path(dst).mkdir(parents=True, exist_ok=True), shutil.copy2(repo_f / ".nvmrc", Path(dst) / ".nvmrc"), shutil.copy2(repo_f / ".node-lts-version", Path(dst) / ".node-lts-version")))
+        mp.setattr(ap, "_run_git_bounded", lambda r, args, timeout=120.0: b"" if args[:2] == ["tag", "-l"] else b"ok\n")
+        with pytest.raises(ap.PipelineError) as e_no_tag:
+            ap._docker_verify_all_and_run(
+                repo_p=repo_f, base_oid="1" * 40, patch_path=None, docker_image=None,
+                image_manifest=mf_p, verify_mode="grouped", node_track="nvmrc",
+                docker_timeout=60.0, host_tested_tree_oid="2" * 40,
+            )
+        assert e_no_tag.value.reason_code == "DOCKER_VERIFY_ALL_NO_AUDITED_TAGS"
+
+
+def test_fast_unit_td180a_c2_parse_skipped_nodeids_and_lineshift() -> None:
+    """C2 + A_N2_SKIP_PARSE: Key on pytest nodeid (--no-fold-skipped), slice Gate 4, ignore line shifts."""
+    log = (
+        "2026-12-11T06:55:20.123456Z [GATE] Running unit_tests: Scripts\n"
+        "SKIPPED scripts/tests/pre.py::test_pre - Skipped: before summary\n"
+        "2026-12-11T07:00:01.000000Z \x1b[33m=========================== short test summary info ===========================\x1b[0m\n"
+        "2026-12-11T07:00:01.000001Z SKIPPED ./scripts\\tests\\test_a.py::test_one - Skipped: reason - extra dash\n"
+        "2026-12-11T07:00:01.000002Z SKIPPED scripts/tests/test_b.py::test_param[x-1] - Skipped: p\n"
+        "2026-12-11T07:00:01.000003Z 100 passed, 2 skipped in 10.00s\n"
+        "SKIPPED scripts/tests/after_num.py::test_n - Skipped: after count\n"
+        "=========================== short test summary info ===========================\n"
+        "=== 1 passed ===\n"
+        "SKIPPED scripts/tests/after_eq.py::test_n2 - Skipped: after eq\n"
+        "2026-12-11T07:00:02.000000Z [GATE] Running webapp_tests: Webapp\n"
+        "=========================== short test summary info ===========================\n"
+        "SKIPPED skills/web/test_ignored.py::test_w - Skipped: must not count in gate 4\n"
+    )
+    entries, cnt = dv.parse_pytest_skipped_entries(log)
+    assert cnt == 2
+    assert entries == {
+        "scripts/tests/test_a.py::test_one": 1,
+        "scripts/tests/test_b.py::test_param[x-1]": 1,
+    }
+    assert dv._parse_sequential_gate4_counts("[GATE] Running unit_tests: S\n10 passed in 1.00s\n") == (10, 0, 0, 0)
+    assert dv._parse_sequential_gate4_counts("[GATE] Running unit_tests: S\n1 skipped in 1.00s\n") == (0, 1, 0, 0)
+    with pytest.raises(dv.DockerVerifyError) as e_ms:
+        dv._parse_sequential_gate4_counts("[GATE] Running unit_tests: S\nno summary\n")
+    assert e_ms.value.reason_code == "PARITY_CI_LOG_INVALID"
+
+
+def _synth_ci_verify_log(*, sha: str, skipped_items: list[tuple[str, str]], v_pass: int = 4110, v_skip: int | None = None, webapp: int = 13, tags: int = 21, fail_gate: bool = False) -> bytes:
+    if v_skip is None:
+        v_skip = len(skipped_items)
+    lines = [f"2026-12-11T06:55:14.2401444Z [command]/usr/bin/git checkout --progress --force {sha}"]
+    for ver in ("v24.21.0", "v26.13.0"):
+        lines += [
+            f"2026-12-11T06:55:20Z NODE_VERSION_ACTUAL={ver}",
+            "2026-12-11T06:55:25Z [GATE] Running check_consistency: ok",
+            f"2026-12-11T06:55:26Z   [INFO] audited-* tag 共 {tags} 個",
+            "2026-12-11T06:55:27Z [GATE] Running unit_tests: Scripts",
+            "=========================== short test summary info ===========================",
+            *[f"2026-12-11T07:00:00Z SKIPPED {nid} - Skipped: {rsn}" for nid, rsn in skipped_items],
+            f"{v_pass} passed, {v_skip} skipped in 400.00s (0:06:40)",
+            "2026-12-11T07:00:01Z [GATE] Running webapp_tests: Webapp",
+            f"{webapp} passed in 0.05s",
+            "FAILED gates (1): unit_tests" if fail_gate else "ALL 5 GATES PASSED",
+        ]
+    return ("\n".join(lines) + "\n").encode("utf-8")
+
+
+def _synth_docker_doc(*, tree_oid: str, skipped_entries: dict[str, int], d_pass: int = 4109, d_skip: int | None = None, webapp: int = 13, tags: int = 21, c_tags: int | None = None) -> dict[str, Any]:
+    if d_skip is None:
+        d_skip = sum(skipped_entries.values())
+    if c_tags is None:
+        c_tags = tags
+    runs = []
+    for tname, ever in (("nvmrc", "24.21.0"), ("lts", "26.13.0")):
+        runs.append({
+            "track": tname, "expected_node_version": ever, "actual_node_version": f"v{ever}",
+            "rc": 0, "attempt_count": 1, "has_all_5_gates_passed": True, "has_gate4_groups_pass": True,
+            "check18_audited_tag_info": f"audited-* tag 共 {tags} 個", "check18_audited_tag_count": tags,
+            "pytest_summary": {"passed": d_pass, "skipped": d_skip, "failed": 0, "errors": 0, "webapp_passed": webapp, "reason": "parsed"},
+            "pytest_summary_reason": "parsed",
+            "skipped_entries": dict(skipped_entries), "skipped_entries_count": sum(skipped_entries.values()),
+        })
+    return {
+        "schema_version": 1, "verify_mode": "grouped", "tested_tree_oid": tree_oid,
+        "expected_audited_tag_count": c_tags, "container_audited_tag_count": c_tags, "runs": runs,
+    }
+
+
+def test_fast_unit_td180a_c1_n2_ci_parity_all_rules_and_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """C1 + N2 + A_N2_PARITY + A_N2_BIND: Exact SHA/tree binding, 3 parity rules, zero-delta default + --allow-skip-delta, line-shift PASS, and ci-parity CLI."""
+    sha = "a" * 40
+    tree = "b" * 40
+    uv_nid = "scripts/tests/test_uv_admission.py::test_admission_version_from_actual_uv_cli_is_recognized"
+    common_nid = "scripts/tests/test_win.py::test_win_only"
+
+    ci_log = _synth_ci_verify_log(
+        sha=sha,
+        skipped_items=[(common_nid, "1 error ignored on linux"), (uv_nid, "uv not installed")],
+        v_pass=4109,
+        v_skip=2,
+    )
+    d_doc = _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4109)
+
+    assert dv.DEFAULT_EXPECTED_SKIP_DELTA == {}
+    res = dv.compare_docker_ci_parity(d_doc, ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree, expected_audited_tag_count=21)
+    assert res["status"] == "PASS" and res["ci_head_sha"] == sha and res["tested_tree_oid"] == tree
+
+    # Docker-only extra skip fails default parity, passes when explicitly allowed
+    ci_one_skip = _synth_ci_verify_log(sha=sha, skipped_items=[(common_nid, "w")], v_pass=4110, v_skip=1)
+    d_two_skip = _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4109)
+    with pytest.raises(dv.DockerVerifyError) as e_extra:
+        dv.compare_docker_ci_parity(d_two_skip, ci_one_skip, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_extra.value.reason_code == "PARITY_SKIP_SET_MISMATCH"
+    assert dv.compare_docker_ci_parity(
+        d_two_skip, ci_one_skip, expected_ci_head_sha=sha, expected_tree_oid=tree, expected_skip_delta={uv_nid: 1},
+    )["status"] == "PASS"
+
+    # C1(a): checkout SHA mismatch
+    bad_ci = _synth_ci_verify_log(sha="c" * 40, skipped_items=[(common_nid, "w"), (uv_nid, "uv")], v_pass=4109, v_skip=2)
+    with pytest.raises(dv.DockerVerifyError) as e_sha:
+        dv.compare_docker_ci_parity(d_doc, bad_ci, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_sha.value.reason_code == "PARITY_SHA_MISMATCH"
+
+    # C1(b) + A_N2_BIND: tree OID mismatch
+    with pytest.raises(dv.DockerVerifyError) as e_tree:
+        dv.compare_docker_ci_parity(d_doc, ci_log, expected_ci_head_sha=sha, expected_tree_oid="d" * 40)
+    assert e_tree.value.reason_code == "PARITY_TREE_MISMATCH"
+
+    # C1(c): docker_doc validated before parity (rc!=0 rejected)
+    bad_rc = _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4109)
+    bad_rc["runs"][0]["rc"] = 1
+    with pytest.raises(dv.DockerVerifyError) as e_rc:
+        dv.compare_docker_ci_parity(bad_rc, ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_rc.value.reason_code == "DOCKER_VERIFY_ALL_FAILED"
+
+    # Tag mismatch between Docker & CI or vs expected
+    with pytest.raises(dv.DockerVerifyError) as e_tag:
+        dv.compare_docker_ci_parity(
+            _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4109, tags=20, c_tags=20),
+            ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree,
+        )
+    assert e_tag.value.reason_code == "PARITY_TAG_COUNT_MISMATCH"
+
+    # Rule 1: total mismatch
+    with pytest.raises(dv.DockerVerifyError) as e_tot:
+        dv.compare_docker_ci_parity(
+            _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4110),
+            ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree,
+        )
+    assert e_tot.value.reason_code == "PARITY_TOTAL_MISMATCH"
+
+    # Rule 2(1): incomplete skipped_entries (e.g. old CI log with 0 skipped lines)
+    incomplete_ci = _synth_ci_verify_log(sha=sha, skipped_items=[], v_pass=4109, v_skip=2)
+    with pytest.raises(dv.DockerVerifyError) as e_inc:
+        dv.compare_docker_ci_parity(d_doc, incomplete_ci, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_inc.value.reason_code == "PARITY_SKIPPED_ENTRIES_INCOMPLETE"
+
+    # Rule 2(2): unexpected skip set delta (both directions)
+    bad_set_doc = _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, "scripts/tests/test_other.py::test_x": 1}, d_pass=4109)
+    with pytest.raises(dv.DockerVerifyError) as e_set:
+        dv.compare_docker_ci_parity(bad_set_doc, ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_set.value.reason_code == "PARITY_SKIP_SET_MISMATCH"
+
+    # Rule 3: webapp count mismatch
+    bad_web = _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4109, webapp=12)
+    with pytest.raises(dv.DockerVerifyError) as e_web:
+        dv.compare_docker_ci_parity(bad_web, ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_web.value.reason_code == "PARITY_WEBAPP_MISMATCH"
+
+    # Track mismatch, invalid inputs & gate fail in CI / Docker
+    for req_flag in ("--docker-result", "--ci-verify-log", "--ci-head-sha"):
+        base_args = ["ci-parity", "--docker-result", "d.json", "--ci-verify-log", "v.log", "--ci-head-sha", sha]
+        idx_f = base_args.index(req_flag)
+        with pytest.raises(SystemExit):
+            ap.build_parser().parse_args(base_args[:idx_f] + base_args[idx_f + 2:])
+
+    with pytest.raises(dv.DockerVerifyError) as e_badsha:
+        dv.compare_docker_ci_parity(d_doc, ci_log, expected_ci_head_sha="short", expected_tree_oid=tree)
+    assert e_badsha.value.reason_code == "PARITY_SHA_MISMATCH"
+    with pytest.raises(dv.DockerVerifyError) as e_nd2:
+        dv.compare_docker_ci_parity("not-dict", ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree)  # type: ignore[arg-type]
+    assert e_nd2.value.reason_code == "PARITY_TREE_MISMATCH"
+    for empty_runs in ([], "not-list"):
+        with pytest.raises(dv.DockerVerifyError) as e_er:
+            dv.compare_docker_ci_parity({**d_doc, "runs": empty_runs}, ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree)
+        assert e_er.value.reason_code == "DOCKER_VERIFY_ALL_FAILED"
+    with pytest.raises(dv.DockerVerifyError) as e_vm:
+        dv.compare_docker_ci_parity({**d_doc, "verify_mode": "bogus"}, ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_vm.value.reason_code == "DOCKER_PROBE_FAILED"
+
+    with pytest.raises(dv.DockerVerifyError) as e_trk:
+        dv.compare_docker_ci_parity({**d_doc, "runs": [d_doc["runs"][0]]}, ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_trk.value.reason_code == "PARITY_TRACK_MISMATCH"
+
+    for bad_ps in (None, {**d_doc["runs"][0]["pytest_summary"], "failed": 1}, {**d_doc["runs"][0]["pytest_summary"], "errors": 1}):
+        bad_dps = _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4109)
+        bad_dps["runs"][0]["pytest_summary"] = bad_ps
+        with pytest.raises(dv.DockerVerifyError) as e_dg:
+            dv.compare_docker_ci_parity(bad_dps, ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree)
+        assert e_dg.value.reason_code == "PARITY_GATES_FAILED"
+
+    bad_gate_ci = _synth_ci_verify_log(sha=sha, skipped_items=[(common_nid, "w"), (uv_nid, "uv")], v_pass=4109, v_skip=2, fail_gate=True)
+    with pytest.raises(dv.DockerVerifyError) as e_gf:
+        dv.compare_docker_ci_parity(d_doc, bad_gate_ci, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_gf.value.reason_code == "PARITY_GATES_FAILED"
+    for ci_bad_sum in ("4108 passed, 1 failed, 2 skipped in 400.00s", "4108 passed, 1 error, 2 skipped in 400.00s"):
+        ci_b = ci_log.replace(b"4109 passed, 2 skipped in 400.00s (0:06:40)", ci_bad_sum.encode("utf-8"), 1)
+        with pytest.raises(dv.DockerVerifyError) as e_cgf:
+            dv.compare_docker_ci_parity(d_doc, ci_b, expected_ci_head_sha=sha, expected_tree_oid=tree)
+        assert e_cgf.value.reason_code == "PARITY_GATES_FAILED"
+
+    # None tags on both sides must reject PARITY_TAG_COUNT_MISMATCH
+    no_tag_doc = _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4109)
+    for rr in no_tag_doc["runs"]:
+        rr["check18_audited_tag_count"] = None
+    no_tag_ci = ci_log.replace(b"audited-* tag \xe5\x85\xb1 21 \xe5\x80\x8b", b"check18 omitted")
+    with pytest.raises(dv.DockerVerifyError) as e_nt:
+        dv.compare_docker_ci_parity(no_tag_doc, no_tag_ci, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_nt.value.reason_code == "PARITY_TAG_COUNT_MISMATCH"
+
+    # Docker skipped_entries None or wrong sum -> PARITY_SKIPPED_ENTRIES_INCOMPLETE
+    for bad_ent in (None, {}):
+        bad_ed = _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4109)
+        bad_ed["runs"][0]["skipped_entries"] = bad_ent
+        with pytest.raises(dv.DockerVerifyError) as e_de:
+            dv.compare_docker_ci_parity(bad_ed, ci_log, expected_ci_head_sha=sha, expected_tree_oid=tree)
+        assert e_de.value.reason_code == "PARITY_SKIPPED_ENTRIES_INCOMPLETE"
+
+    # Reverse direction extra CI skip -> PARITY_SKIP_SET_MISMATCH
+    ci_rev = _synth_ci_verify_log(
+        sha=sha,
+        skipped_items=[(common_nid, "w"), (uv_nid, "uv"), ("scripts/tests/ci_only.py::test_z", "z")],
+        v_pass=4108,
+        v_skip=3,
+    )
+    with pytest.raises(dv.DockerVerifyError) as e_rev:
+        dv.compare_docker_ci_parity(d_doc, ci_rev, expected_ci_head_sha=sha, expected_tree_oid=tree)
+    assert e_rev.value.reason_code == "PARITY_SKIP_SET_MISMATCH"
+
+    # Webapp edge cases: None, 0 vs 0, 1 vs 1 PASS
+    for w_bad in (None, 0):
+        bad_w2 = _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4109, webapp=0)
+        bad_w2["runs"][0]["pytest_summary"]["webapp_passed"] = w_bad
+        with pytest.raises(dv.DockerVerifyError) as e_w2:
+            dv.compare_docker_ci_parity(
+                bad_w2,
+                _synth_ci_verify_log(sha=sha, skipped_items=[(common_nid, "w"), (uv_nid, "uv")], v_pass=4109, v_skip=2, webapp=0),
+                expected_ci_head_sha=sha, expected_tree_oid=tree,
+            )
+        assert e_w2.value.reason_code == "PARITY_WEBAPP_MISMATCH"
+    assert dv.compare_docker_ci_parity(
+        _synth_docker_doc(tree_oid=tree, skipped_entries={common_nid: 1, uv_nid: 1}, d_pass=4109, webapp=1),
+        _synth_ci_verify_log(sha=sha, skipped_items=[(common_nid, "w"), (uv_nid, "uv")], v_pass=4109, v_skip=2, webapp=1),
+        expected_ci_head_sha=sha, expected_tree_oid=tree,
+    )["status"] == "PASS"
+
+    # CLI ci-parity test (mocking rev-parse + monotonic timing, --expected-audited-tag-count, --allow-skip-delta, invalid args)
+    dr_p = tmp_path / "dr.json"
+    ci_p = tmp_path / "ci.log"
+    ci_one_p = tmp_path / "ci_one.log"
+    out_p = tmp_path / "parity.json"
+    dr_p.write_bytes(json.dumps(d_doc).encode("utf-8"))
+    ci_p.write_bytes(ci_log)
+    ci_one_p.write_bytes(ci_one_skip)
+    assert ap.main(["ci-parity", "--repo", str(tmp_path), "--docker-result", str(dr_p), "--ci-verify-log", str(ci_p), "--ci-head-sha", "short", "--json-out", str(out_p)]) == 2
+    assert json.loads(out_p.read_text(encoding="utf-8"))["overall_status"] == "PARITY_SHA_MISMATCH"
+    with monkeypatch.context() as mp:
+        mp.setattr(ap, "_run_git_bounded", lambda r, args, timeout=120.0: (tree + "\n").encode("utf-8"))
+        with monkeypatch.context() as mp_t:
+            mp_t.setattr(ap.time, "monotonic", iter([10.0, 20.0, 20.1234, 20.4564]).__next__)
+            rc = ap.main(["ci-parity", "--repo", str(tmp_path), "--docker-result", str(dr_p), "--ci-verify-log", str(ci_p), "--ci-head-sha", sha, "--expected-audited-tag-count", "21", "--json-out", str(out_p)])
+        rep_ok = json.loads(out_p.read_text(encoding="utf-8"))
+        assert rc == 0 and rep_ok["overall_status"] == "PASS" and rep_ok["checks"][0]["elapsed_sec"] == 0.123 and round(rep_ok["elapsed_sec"], 3) == 0.456
+        assert rep_ok["cache"]["enabled"] is False and rep_ok["cache"]["hit"] is False
+        assert ap.main(["ci-parity", "--repo", str(tmp_path), "--docker-result", str(dr_p), "--ci-verify-log", str(ci_one_p), "--ci-head-sha", sha]) == 1
+        assert ap.main(["ci-parity", "--repo", str(tmp_path), "--docker-result", str(dr_p), "--ci-verify-log", str(ci_one_p), "--ci-head-sha", sha, "--allow-skip-delta", f"{uv_nid}=1"]) == 0
+        for bad_spec in ("no_eq", " =1", "a::b=abc", "a::b=0"):
+            assert ap.main(["ci-parity", "--repo", str(tmp_path), "--docker-result", str(dr_p), "--ci-verify-log", str(ci_p), "--ci-head-sha", sha, "--allow-skip-delta", bad_spec, "--json-out", str(out_p)]) == 2
+            assert json.loads(out_p.read_text(encoding="utf-8"))["overall_status"] == "PARITY_INPUT_INVALID"
+
+
+def test_fast_unit_td180a_r1_parse_ci_artifacts_skipped_and_ts_failed() -> None:
+    """R1 + A_R1_CI_PARSE: parse_ci_artifacts ignores SKIPPED reason text containing '1 error' and catches timestamped FAILED."""
+    sha = "a" * 40
+    run_j = json.dumps({"id": 1, "run_attempt": 1, "head_sha": sha, "status": "completed", "conclusion": "success", "event": "push", "head_branch": "main", "name": "Verify"}).encode("utf-8")
+    jobs_j = json.dumps({"jobs": [
+        {"name": "verify", "status": "completed", "conclusion": "success"},
+        {"name": "gateway-windows", "status": "completed", "conclusion": "success"},
+    ]}).encode("utf-8")
+    g_log = b"NODE_VERSION_ACTUAL=v24.21.0\n61 passed in 10.00s\nNODE_VERSION_ACTUAL=v26.13.0\n61 passed in 10.00s\n"
+    v_ok = _synth_ci_verify_log(sha=sha, skipped_items=[("scripts/tests/test_bundle_after_push.py::test_err", "[Errno 1] 1 error happened")])
+    ci_in, _ = ap.parse_ci_artifacts(run_j, jobs_j, v_ok, g_log, expected_nodes=("24.21.0", "26.13.0"))
+    assert ci_in["run_id"] == 1
+
+    # Timestamped FAILED line without numeric 'N failed' must still raise CI_LOG_HAS_FAILURE
+    v_bad = v_ok + b"2026-12-11T07:05:00.123456Z FAILED scripts/tests/test_x.py::test_y - AssertionError\n"
+    with pytest.raises(ap.PipelineError) as e_fail:
+        ap.parse_ci_artifacts(run_j, jobs_j, v_bad, g_log, expected_nodes=("24.21.0", "26.13.0"))
+    assert e_fail.value.reason_code == "CI_LOG_HAS_FAILURE"
+
+
 def test_fast_unit_c1_posix_identity_permissions_and_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """C1 + A_C1: non-root POSIX uses host uid:gid + 0o700 so host teardown removes outputs; root chowns 1000:1000."""
     assert dv.resolve_container_identity(is_windows=True) == (1000, 1000, "windows")
@@ -983,7 +1327,9 @@ def test_fast_unit_slip10_docker_verify_all_contract(tmp_path: Path, monkeypatch
             if not is_single:
                 runs_ok.append({"track": "lts", "expected_node_version": "26.13.0", "actual_node_version": "v26.13.0", "rc": 0, "attempt_count": 1, "has_all_5_gates_passed": True, "has_gate4_groups_pass": True, "pytest_summary": {"passed": 4101, "skipped": 28, "failed": 0, "errors": 0, "webapp_passed": 13, "reason": "parsed"}, "pytest_summary_reason": "parsed"})
                 runs_ok[0]["has_gate4_groups_pass"] = True
-            out_doc = {"schema_version": 1, "verify_mode": "sequential" if is_single else "grouped", "tested_tree_oid": "2" * 40, "runs": runs_ok}
+            for rr in runs_ok:
+                rr["check18_audited_tag_count"] = 1
+            out_doc = {"schema_version": 1, "verify_mode": "sequential" if is_single else "grouped", "tested_tree_oid": "2" * 40, "expected_audited_tag_count": 1, "container_audited_tag_count": 1, "runs": runs_ok}
             (kw["out_dir_dest"] / "verify_all_result.json").write_bytes(json.dumps(out_doc).encode("utf-8"))
             return {"rc": 0, "stdout": "", "container_name": "dva", "image_id": img_id, "probe_metrics": {"memory_events": {"oom_kill": 0}}, "clock_skew_sec": 0.1}
 
@@ -999,7 +1345,7 @@ def test_fast_unit_slip10_docker_verify_all_contract(tmp_path: Path, monkeypatch
         assert res_dva["checks"][0]["details"]["env_matrix_result_json"] == str(art_p.resolve())
         assert dva_calls[0]["cpus"] == 4 and dva_calls[0]["name_prefix"] == "hhai-envm" and dva_calls[0]["docker_ref"] == img_id and dva_calls[0]["expected_image_id"] == img_id and dva_calls[0]["required_outputs"] == ["verify_all_result.json"]
         assert any(c[:3] == ["checkout", "-q", "-B"] and c[3] == "main" for c in git_logs)
-        assert any(c[:2] == ["bundle", "create"] and c[-2:] == ["HEAD", "refs/heads/main"] for c in git_logs)
+        assert any(c[:2] == ["bundle", "create"] and "HEAD" in c and "refs/heads/main" in c and any(x.startswith("refs/tags/") for x in c) for c in git_logs)
 
         # Re-run to existing nested art_p (exist_ok=True) with whitespace-only patch (skips git apply)
         patch_empty = tmp_path / "empty.patch"

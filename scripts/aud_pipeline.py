@@ -91,7 +91,19 @@ DOCKER_ID_RE = re.compile(r"^sha256:([0-9a-f]{64})$")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 TASKBOARD_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
 PYTEST_PASSED_RE = re.compile(r"\b(\d+)\s+passed\s+in\s+[0-9.]+s\b")
+CI_TS_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+Z\s+")
 PYTEST_FAIL_LINE_RE = re.compile(r"^(?:FAILED|ERROR)\s+\S|\b[1-9]\d*\s+(?:failed|errors?)\b", re.MULTILINE)
+
+
+def _ci_fail_scan_text(txt: str) -> str:
+    """R1: Strip optional UTC timestamps and exclude SKIPPED summary lines before failure regex scanning."""
+    kept: list[str] = []
+    for raw in txt.splitlines():
+        ln = CI_TS_PREFIX_RE.sub("", raw)
+        if ln.startswith("SKIPPED "):
+            continue
+        kept.append(ln)
+    return "\n".join(kept)
 NODE_VER_LINE_RE = re.compile(r"(?:NODE_VERSION_ACTUAL=|node:\s+)(v\d+\.\d+\.\d+)\b")
 
 LINUX_ENV_WHITELIST_KEYS = ("PATH", "HOME", "LANG", "CI", "GITHUB_ACTIONS")
@@ -844,7 +856,7 @@ def parse_ci_artifacts(
     g_text = ANSI_RE.sub("", gateway_log_bytes.decode("utf-8", errors="replace"))
 
     for label, txt in (("verify", v_text), ("gateway-windows", g_text)):
-        if PYTEST_FAIL_LINE_RE.search(txt):
+        if PYTEST_FAIL_LINE_RE.search(_ci_fail_scan_text(txt)):
             raise PipelineError(EXIT_CHECK_FAIL, "CI_LOG_HAS_FAILURE", f"{label} raw log contains FAILED/ERROR")
         found_nodes = set(NODE_VER_LINE_RE.findall(txt))
         for wn in want_nodes:
@@ -1223,8 +1235,13 @@ def _docker_verify_all_and_run(
             _run_git_bounded(src_tree, ["apply", "--index", str(patch_path.resolve())])
             _run_git_bounded(src_tree, ["add", "-A"])
             _run_git_bounded(src_tree, ["-c", "user.name=aud", "-c", "user.email=aud@local", "commit", "-q", "-m", "snapshot"])
+        audited_tags = sorted(
+            t.strip() for t in _run_git_bounded(src_tree, ["tag", "-l", "audited-*"]).decode("utf-8").splitlines() if t.strip()
+        )
+        if not audited_tags:
+            raise PipelineError(EXIT_CHECK_FAIL, "DOCKER_VERIFY_ALL_NO_AUDITED_TAGS", "no audited-* tags found in source repo")
         bundle_p = Path(td) / "repo.bundle"
-        _run_git_bounded(src_tree, ["bundle", "create", str(bundle_p), "HEAD", "refs/heads/main"])
+        _run_git_bounded(src_tree, ["bundle", "create", str(bundle_p), "HEAD", "refs/heads/main", *[f"refs/tags/{t}" for t in audited_tags]])
         nvmrc_ver = (src_tree / ".nvmrc").read_text(encoding="utf-8").strip()
         lts_ver = (src_tree / ".node-lts-version").read_text(encoding="utf-8").strip()
         all_tracks = [("nvmrc", nvmrc_ver, "/opt/node-nvmrc/bin"), ("lts", lts_ver, "/opt/node-lts/bin")]
@@ -1232,7 +1249,10 @@ def _docker_verify_all_and_run(
         art_dir = Path(td) / "art"
         ctr_res = _docker_run_isolated(
             docker_ref=docker_ref,
-            sh_cmd=docker_verify.build_verify_all_sh(host_tested_tree_oid=host_tested_tree_oid, tracks=tracks, verify_mode=verify_mode),
+            sh_cmd=docker_verify.build_verify_all_sh(
+                host_tested_tree_oid=host_tested_tree_oid, tracks=tracks, verify_mode=verify_mode,
+                expected_audited_tag_count=len(audited_tags),
+            ),
             work_dir=Path(td), timeout=docker_timeout,
             in_files=[(bundle_p, "repo.bundle")], required_outputs=["verify_all_result.json"],
             out_dir_dest=art_dir, name_prefix="hhai-envm", cpus=4,
@@ -1245,12 +1265,15 @@ def _docker_verify_all_and_run(
         try:
             vdoc = docker_verify.validate_verify_all_result(
                 res_file, expected_tracks=[(t[0], t[1]) for t in tracks], verify_mode=verify_mode,
+                expected_audited_tag_count=len(audited_tags),
             )
         except docker_verify.DockerVerifyError as exc:
             raise PipelineError(exc.exit_code, exc.reason_code, exc.detail) from None
         return {
             "rc": ctr_res["rc"], "elapsed_sec": round(time.monotonic() - t0, 3), "tested_tree_oid": host_tested_tree_oid,
             "verify_mode": verify_mode, "node_track": node_track, "image_id": ctr_res["image_id"],
+            "expected_audited_tag_count": len(audited_tags),
+            "container_audited_tag_count": vdoc.get("container_audited_tag_count"),
             "runs": vdoc["runs"], "probe_metrics": ctr_res.get("probe_metrics"),
             "clock_skew_sec": ctr_res.get("clock_skew_sec"),
             **({"env_matrix_result_json": str(docker_artifact_json_out)} if docker_artifact_json_out is not None else {}),
@@ -3438,7 +3461,56 @@ def build_parser() -> argparse.ArgumentParser:
     p_d5.add_argument("--temp-dir")
     p_d5.add_argument("--json-out")
 
+    p_cp = sub.add_parser("ci-parity", help="Compare docker-verify-all JSON against CI verify log (N2 + C1)")
+    p_cp.add_argument("--repo", default=".")
+    p_cp.add_argument("--docker-result", required=True)
+    p_cp.add_argument("--ci-verify-log", required=True)
+    p_cp.add_argument("--ci-head-sha", required=True)
+    p_cp.add_argument("--expected-audited-tag-count", type=int)
+    p_cp.add_argument("--allow-skip-delta", action="append", default=[])
+    p_cp.add_argument("--json-out")
+
     return ap
+
+
+def _ci_parity_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    t0 = time.monotonic()
+    repo_p = Path(ns.repo).resolve()
+    if not HEX40_RE.fullmatch(ns.ci_head_sha):
+        raise PipelineError(EXIT_INVALID_ARGS, "PARITY_SHA_MISMATCH", f"invalid --ci-head-sha: {ns.ci_head_sha}")
+    ci_head_sha = ns.ci_head_sha.lower()
+    expected_tree_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ci_head_sha}^{{tree}}"]).decode("utf-8").strip()
+
+    try:
+        docker_doc = json.loads(Path(ns.docker_result).read_bytes().decode("utf-8"))
+        ci_log_bytes = Path(ns.ci_verify_log).read_bytes()
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PipelineError(EXIT_INVALID_ARGS, "PARITY_INPUT_INVALID", str(exc)) from None
+
+    delta = dict(docker_verify.DEFAULT_EXPECTED_SKIP_DELTA)
+    for spec in ns.allow_skip_delta:
+        nid, _, cnt_s = str(spec).partition("=")
+        if not nid.strip() or not cnt_s.strip().isdigit() or int(cnt_s) < 1:
+            raise PipelineError(EXIT_INVALID_ARGS, "PARITY_INPUT_INVALID", f"bad --allow-skip-delta: {spec}")
+        delta[nid.strip()] = int(cnt_s)
+
+    try:
+        res = docker_verify.compare_docker_ci_parity(
+            docker_doc, ci_log_bytes,
+            expected_ci_head_sha=ci_head_sha,
+            expected_tree_oid=expected_tree_oid,
+            expected_audited_tag_count=getattr(ns, "expected_audited_tag_count", None),
+            expected_skip_delta=delta,
+        )
+    except docker_verify.DockerVerifyError as exc:
+        raise PipelineError(EXIT_CHECK_FAIL, exc.reason_code, exc.detail) from None
+
+    checks = [{"name": "ci_parity", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t0, 3), "details": res}]
+    return _build_envelope(
+        subcommand="ci-parity", base_oid=ci_head_sha, candidate_sha=ci_head_sha,
+        overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=checks,
+        cache_block={"enabled": False, "hit": False, "cache_kind": None, "cache_key": None, "source_payload_sha256": None, "tested_tree_oid": expected_tree_oid, "bypass_reason": "NOT_ENABLED"},
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -3459,6 +3531,7 @@ def main(argv: list[str] | None = None) -> int:
         "gate1": _gate1_exec,
         "postmain-verify": _postmain_verify_exec,
         "d5-check": _d5_check_exec,
+        "ci-parity": _ci_parity_exec,
     }
     try:
         report = handlers[ns.subcommand](ns)

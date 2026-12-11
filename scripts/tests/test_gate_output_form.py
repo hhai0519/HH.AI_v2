@@ -6,7 +6,7 @@ full multi-line message when CI or BUILD_NUMBER is set or at verbosity 2, and wi
 FORCE_COLOR is set, and gate_report ends a section at the first line that is not a result row (1 row counted of 4).
 A -r in PYTEST_ADDOPTS changes which rows are listed (-rf, -rE, -rN, -rs; the last -r wins). The local producers (the
 grouped gate subprocesses, the local sequential pytest gates and the focused step) pass OUTPUT_FORM (--force-short-summary,
---color=no, -rfE), which overrides those variables; the CI command stays unchanged. These tests run real pytest under the
+--color=no, -rfE), which overrides those variables; under CI=true only canonical unit_tests appends verify_all.SKIP_REPORT_ARGS. These tests run real pytest under the
 real grouped gate in every form, so they behave the same on a developer machine and on CI (they build their own
 environment).
 """
@@ -146,7 +146,11 @@ def test_local_sequential_pytest_gates_carry_the_form_and_the_ci_command_does_no
     monkeypatch.setattr(verify_all.subprocess, 'run', lambda cmd, **kw: ran.append(cmd) or SimpleNamespace(returncode=0))
     assert verify_all.run_gate(gate, {gate4_groups.LOCAL_GATE_ENV: 'x.raw'}, verify_all.REPO_ROOT) == 0
     assert verify_all.run_gate(gate, {'CI': 'true', 'GITHUB_ACTIONS': 'true'}, verify_all.REPO_ROOT) == 0
-    assert ran == [gate['cmd'] + list(gate4_groups.OUTPUT_FORM), gate['cmd']]
+    expected_ci = gate['cmd'] + list(verify_all.SKIP_REPORT_ARGS) if name == 'unit_tests' else gate['cmd']
+    assert ran == [gate['cmd'] + list(gate4_groups.OUTPUT_FORM), expected_ci]
+    if name == 'webapp_tests':
+        for opt in verify_all.SKIP_REPORT_ARGS:
+            assert opt not in ran[1]
     for option in gate4_groups.OUTPUT_FORM:
         assert option not in gate['cmd']
 

@@ -103,3 +103,61 @@ def test_x_a_failing_quick_gate_fails_the_run(monkeypatch, capsys):
     assert verify_all.main(["--gate4-collect-only"]) == 1
     out = capsys.readouterr().out
     assert "FAILED gates (1): unit_tests" in out and "PREVIEW QUICK GATES PASSED" not in out
+
+def test_n2_report_skipped_adds_rfes_only_under_ci_or_env(monkeypatch):
+    """N2 + B1 + A_N2_VERIFY_ALL: Append SKIP_REPORT_ARGS only for canonical unit_tests when CI=true or HHAI_REPORT_SKIPPED=1."""
+    unit_gate = next(g for g in verify_all.GATES if g["name"] == "unit_tests")
+    webapp_gate = next(g for g in verify_all.GATES if g["name"] == "webapp_tests")
+    quick_gate = next(g for g in verify_all.quick_gates() if g["name"] == "unit_tests")
+
+    assert verify_all.SKIP_REPORT_ARGS == ("-rfEs", "--no-fold-skipped")
+
+    # 1. Sequential CI=true -> unit_tests gets SKIP_REPORT_ARGS, webapp_tests and collect-only do NOT; run_grouped never called
+    monkeypatch.setattr(verify_all.gate4_groups, "run_grouped", lambda *a, **kw: pytest.fail("unexpected run_grouped"))
+    ran = []
+    monkeypatch.setattr(verify_all.subprocess, "run", lambda cmd, **kw: ran.append(list(cmd)) or type("P", (), {"returncode": 0})())
+
+    assert verify_all.run_gate(unit_gate, {"CI": "true"}, verify_all.REPO_ROOT) == 0
+    assert verify_all.run_gate(webapp_gate, {"CI": "true"}, verify_all.REPO_ROOT) == 0
+    assert verify_all.run_gate(quick_gate, {"CI": "true"}, verify_all.REPO_ROOT) == 0
+    assert verify_all.run_gate(unit_gate, {}, verify_all.REPO_ROOT) == 0
+    assert verify_all.run_gate(unit_gate, {"HHAI_REPORT_SKIPPED": "1"}, verify_all.REPO_ROOT) == 0
+    assert ran == [
+        list(unit_gate["cmd"]) + list(verify_all.SKIP_REPORT_ARGS),
+        list(webapp_gate["cmd"]),
+        list(quick_gate["cmd"]),
+        list(unit_gate["cmd"]),
+        list(unit_gate["cmd"]) + list(verify_all.SKIP_REPORT_ARGS),
+    ]
+
+    # 2. Grouped path inside docker-verify-all (HHAI_GATE_DURATIONS_PREFIX + HHAI_REPORT_SKIPPED=1); quick_gate stays ungrouped
+    grouped_cmds = []
+    monkeypatch.setattr(verify_all.gate4_groups, "run_grouped", lambda cmd, env, cwd, started=None: grouped_cmds.append(list(cmd)) or 0)
+    assert verify_all.run_gate(unit_gate, {verify_all.gate4_groups.LOCAL_GATE_ENV: "/tmp/g4", "HHAI_REPORT_SKIPPED": "1"}, verify_all.REPO_ROOT) == 0
+    assert verify_all.run_gate(webapp_gate, {verify_all.gate4_groups.LOCAL_GATE_ENV: "/tmp/g4"}, verify_all.REPO_ROOT) == 0
+    assert verify_all.run_gate(quick_gate, {verify_all.gate4_groups.LOCAL_GATE_ENV: "/tmp/g4"}, verify_all.REPO_ROOT) == 0
+    assert grouped_cmds == [list(unit_gate["cmd"]) + list(verify_all.SKIP_REPORT_ARGS)]
+    assert ran[-1] == list(quick_gate["cmd"])
+
+
+def test_c2_no_fold_skipped_line_shift_keeps_identical_nodeid(tmp_path):
+    """C2: Shifting pytest.skip line numbers keeps identical nodeid keys under SKIP_REPORT_ARGS."""
+    from pathlib import Path
+    import docker_verify
+    tests_dir = str(Path(__file__).resolve().parent)
+    if tests_dir not in sys.path:
+        sys.path.insert(0, tests_dir)
+    from test_child_pytest_helper import assert_child_returncode, run_child_pytest
+
+    tf = tmp_path / "test_shift.py"
+    code = "import pytest\n\ndef test_shifted():\n    pytest.skip('same reason')\n"
+    outs = []
+    for idx, pad in enumerate(("", "# pad\n" * 20)):
+        tf.write_text(pad + code, encoding="utf-8", newline="\n")
+        p = run_child_pytest(tf, tmp_path, extra=["-q", *verify_all.SKIP_REPORT_ARGS])
+        assert_child_returncode(p, 0, context=f"c2 line-shift run {idx}")
+        out_txt = (p.stdout or b"").decode("utf-8", errors="replace") + (p.stderr or b"").decode("utf-8", errors="replace")
+        entries, cnt = docker_verify.parse_pytest_skipped_entries(out_txt)
+        assert cnt == 1 and entries == {"test_shift.py::test_shifted": 1}
+        outs.append(entries)
+    assert outs[0] == outs[1]

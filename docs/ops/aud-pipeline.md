@@ -1,11 +1,11 @@
 # 審查官管線統一 CLI 規格與操作手冊（`scripts/aud_pipeline.py`）
 
-- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a/R2b`＋`TD-031`＋`D5/TD-037`＋`TD-172 T2c`＋`TD-177a`＋`TD-177b`）
+- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a/R2b`＋`TD-031`＋`D5/TD-037`＋`TD-172 T2c`＋`TD-177a`＋`TD-177b`＋`TD-180a`）
 - 權威約束：對 `--repo` 嚴格唯讀；全部子行程一律透過 `scripts/bounded_process.py::run_bounded` 執行（禁止裸用 `subprocess.run`/`Popen`、`os.chdir`，亦絕不讀取或引用 `KILL_TREE_SIGNALLED`）。
 
 ---
 
-## 一、九個子命令與核心契約
+## 一、十個子命令與核心契約
 
 ### 1. `preflight-lint`
 - **最小成本優先（R2）**：依序先跑秒級唯讀與 AST 檢查，再進隔離複本狀態閘門：
@@ -30,9 +30,10 @@
   - **嚴禁掛載 Windows 工作區**：主機先對乾淨/套補丁樹以 `git archive --format=tar` 打包為 `/work_in/work.tar`（`Option A` 只讀 bind `/work_in`），送入 `--network=none` 容器（`--cpus=2 --cpuset-cpus=0,1 -e PYTHON_CPU_COUNT=2`），於容器內 `/tmp/work` 展開並以 `git init -q && git config core.autocrlf false && git add -A && git write-tree` 驗證容器 `tested_tree_oid` 與主機 `tested_tree_oid` **逐字一致**（證明零 CRLF 漂移）。
   - 支援 `--prepare-deps-volume`＋`--deps-volume`＋`--uv-lock` 兩階段鎖定依賴機制並核對 `uv_lock_sha256`。
   - **Option A 唯讀根與無 `docker cp`（`TD-177a`/`TD-177b`）**：`_docker_run_isolated` 委派 `scripts/docker_verify.py::run_isolated_container` 統一生命週期：於共用主機重型鎖 `host_heavy_lock` 下依序執行 `C4(a)` `check_host_executor_busy` → `wait_docker_ready` → `verify_image_id` → `C1` 先清掃（`sweep_stale_bench_containers`，僅限 `hhai.bench=1`）後判忙（`check_busy_bench_containers`）→ `#3` 時鐘偏移 `<= 5.0s` → `--read-only`＋雙非軟連結 bind（`/work_in:readonly` 與 `/work_out`）＋雙 `tmpfs`（`/tmp` 1536m 與 `/home/tester` 128m）、容器內 `timeout -k 30`＋`/work_out/_probe_metrics.json` 探針及先 `docker rm -f` 與 `OBS #1` 清理 `run_dir` 再釋放鎖，完全棄用 `docker cp` 寫入／讀回並支援 `--docker-artifact-json-out <path>` 取回 `/work_out/env_matrix_result.json`。
-- `--mode docker-verify-all`（`TD-177b` / Slip `#10` ＋ `R2`）：
+- `--mode docker-verify-all`（`TD-177b` / Slip `#10` ＋ `R2`；`TD-180a` `N1`/`N2`/`C2`/`R3(a)` 強化）：
   - 以 `--verify-mode {sequential,grouped}`（預設 `sequential`）與 `--node-track {nvmrc,lts,both}`（預設 `both`）執行完整 `scripts/verify_all.py`；預設讀取 `--image-manifest`（`scripts/verify-runner-image-manifest.json`）與 `cpus=4`，`--tests` 於此模式為選用。
-  - 以 `git bundle`（`/work_in/repo.bundle`）攜帶完整歷史對齊 CI `fetch-depth: 0`；每個 Node 軸（`.nvmrc` 與 `.node-lts-version`）軸間強制清空 `/tmp/bt`、`/tmp/g4dur*`、`/tmp/hhai-gate4-*`、`/tmp/pyc`，嚴格單次執行（零重跑），寫出 `/work_out/verify_all_result.json`（含 `R2` 結構化 `pytest_summary`：`passed`/`skipped`/`failed`/`errors`/`webapp_passed`/`reason`，無法解析記 `null`），由 `validate_verify_all_result` 強制檢查 `rc == 0`、`ALL 5 GATES PASSED` 與（`grouped`）`GATE4_GROUPS_RESULT status=PASS`。
+  - **`N1` ＋ `R3(a)` `audited-*` 標籤強制納入與交叉比對**：打包 `/work_in/repo.bundle` 前列出 `git tag -l "audited-*"`；若數量為 `0` 一律 fail-closed 回 `DOCKER_VERIFY_ALL_NO_AUDITED_TAGS`；不採 `--tags` 全量導入（避免帶入無關標籤），只將 `refs/tags/<audited-*>` 隨 `HEAD`、`refs/heads/main` 納入 bundle。容器內記錄 `container_audited_tag_count` 與各 Node 軸 `CHECK 18` 解析欄 `check18_audited_tag_count`（識別 `audited-* tag 共 N 個` 與 `repo 中無 audited-* tag`），由 `validate_verify_all_result` 強制核對與主機 `expected_audited_tag_count` 全等（不符回 exit `1` `DOCKER_VERIFY_ALL_TAG_MISMATCH`）。
+  - **`N2` ＋ `C2` 未摺疊 nodeid 跳過追蹤**：每個 Node 軸（`.nvmrc` 與 `.node-lts-version`）於 `sequential`（`CI=true`）與 `grouped`（設 `HHAI_REPORT_SKIPPED=1`）皆觸發 `scripts/verify_all.py` 為標準 `unit_tests` 附加 `SKIP_REPORT_ARGS = ("-rfEs", "--no-fold-skipped")`（`webapp_tests`、`collect-only` 與一般本機執行維持原命令），強制列出每筆 `SKIPPED <nodeid> - <reason>`；軸間清空 `/tmp/bt`、`/tmp/g4dur*`、`/tmp/hhai-gate4-*`、`/tmp/pyc`，寫出 `pytest_summary`、`skipped_entries`（Sorted Dict `<nodeid> -> count`）與 `skipped_entries_count`。
 - `--mode output-form`：
   - 分別在 `CLEAN`、`CI=true`、`FORCE_COLOR=1`、`PY_COLORS=1` 下以獨立 `--basetemp` 執行測試。預設平行執行，若出現非逾時失敗則依序重跑並記錄雙結果（皆通過時回 exit `0`、`overall_status="PASS_WITH_PARALLEL_INTERFERENCE"` 且禁止寫入快取）。
 
@@ -51,8 +52,9 @@
 - **對照組與單點隔離（`run_declarative_ablations`）**：於 `_clone_isolated` 複本按 canonical `env` 群組先跑對照組（任一失敗即停回 exit `1` `ABLATE_BASELINE_FAILED` 或 exit `3` `ABLATE_BASELINE_TIMEOUT`）；再逐點驗證 `count(old) == 1` 與 `.py` 語法（`ast.parse`，`SyntaxError` 回 exit `2` `ABLATE_SYNTAX_ERROR`），`try:` 寫入與執行、`finally:` 強制還原並比對 SHA-256。
 - **閉鎖判定集合與 `--color=no`**：子程序 pytest 命令列尾端固定附加 `--color=no`（位於所有 pytest 參數之後），不剥除 ANSI 色碼直接檢查原始輸出 `FAILED <target>`；未逾時且無 `launch_error` 時，`rc == 0` 判 `SURVIVED`（exit `1` `ABLATE_SURVIVED`）、`rc == 1` 且目標測試 `FAILED` 判 `KILLED`，`timed_out` 判 `TIMEOUT`（exit `3` `ABLATE_CASE_TIMEOUT`），其餘（含 `rc == 1` 但非目標失敗、`rc` 2–5、負值、`> 5` 如 `os._exit(9)`、`launch_error`）一律判 `INVALID`（exit `1` `ABLATE_INVALID_KILL`）。與 `dso-pack`／`template-init` 同列入禁寫快取。
 
-### 5. `ci-parse`（`B-5`）
+### 5. `ci-parse`（`B-5`＋`TD-180a` `R1`）
 - 嚴格僅接收 GitHub Actions REST API 原始 JSON（`--run-json`、`--jobs-json`）與雙 job 原始日誌（`--verify-log`、`--gateway-log`），零引用 repo 外任何腳本。
+- **`R1` `parse_ci_artifacts` 跳過列濾除與 UTC 時間戳剝除**：掃描原始日誌前先逐行剝除前綴 GitHub UTC 時間戳（`CI_TS_PREFIX_RE`），排除以 `SKIPPED ` 開頭之跳過明細列（避免跳過理由中含 `[Errno 1] 1 error ...` 等字樣觸發 `PYTEST_FAIL_LINE_RE` 誤判），同時使帶時間戳之 `FAILED <nodeid>`／`ERROR <nodeid>` 無論是否附帶摘要統計均確實由 `CI_LOG_HAS_FAILURE` 攔下。
 - 從 `--repo`（或 `--ref`）動態讀取 `.nvmrc` 與 `.node-lts-version`，驗證 `status=completed`、`conclusion=success`、雙 Node 版本、`ALL 5 GATES PASSED` × 2、`gateway-windows` `passed >= 1`（兩次）及零 `FAILED`/`ERROR`，輸出 `ci_input.json`（完全相容 `scripts/audit_packet.py --ci`）與 `ci_extract.json`。
 
 ### 6. `template-init`（`TD-092`）
@@ -81,6 +83,14 @@
 - **嚴格唯讀隔離設計（`C2` 實測定案）**：Windows 上若以 `git clone --shared --no-checkout` 在暫存複本執行 `apply --index`/`write-tree`，Git 的 `freshen_loose_object()` 會對 `--repo/.git/objects` 內鬆散物件呼叫 `utime` 推進 `st_mtime_ns`；因此 `_default_d5_clone` 固定呼叫 `_clone_isolated(..., extra_args=("--no-checkout",))`（`git clone -q --no-local --no-checkout --template=`），實測前後 `--repo/.git` 逐檔 SHA-256、大小與 `st_mtime_ns` 零差異（`NOLOCAL_DIFF_COUNT=0`）。
 - **五段 Fail-Closed 檢核**：(1) `safe_archive`（複用 `dso_verify.safe_extract_zip`＋額外阻擋 `.pyo` 回 `BYTECODE_IN_PACK`）；(2) `sha256sums`（複用 `dso_verify._check_pack_integrity`＋缺 manifest 回 `MANIFEST_MISSING`）；(3) `manifest_provenance`（`_verify_d5_manifest_and_provenance` 驗 `schema_version`、`files` 位元組、64-hex `tool_sha256`、`input_shas` 與 `output_sha256 == _canonical_sha256(files)`）；(4) `patch_authors_parity`（於 `--no-local` 隔離 clone 檢出 `base_oid`、套用 `author.patch`、`write-tree` 並逐位元組比對 `authors/` 與 `authors.json`）；(5) `d5_eligibility`（以 `VERIFIER_TOOLS | compute_verifier_tools(repo_p)` 重算並核對一致性，不符回 `ELIGIBILITY_MISMATCH`）。`store_stage_cache` 禁存 `"d5-check"`。
 
+### 10. `ci-parity`（`TD-180a` `C1`/`C2`/`N1`/`N2`/`R2`：Docker-vs-CI 三條機械對齊判定）
+- **輸入與 SHA／Tree 雙重綁定（`C1(a)`–`(c)`）**：強制接收 `--docker-result <verify_all_result.json>`、`--ci-verify-log <raw_log>` 與必填 `--ci-head-sha <40-hex>`（可選 `--allow-skip-delta <nodeid>=<n>`、`--expected-audited-tag-count <n>`）：
+  1. 以 `parse_ci_verify_log_tracks` 解析原始 CI 日誌中唯一 checkout 行 `git checkout --progress --force <sha>`，去重後必須恰等於 `[ci_head_sha]`（否則 `PARITY_SHA_MISMATCH`）。
+  2. 以 `git rev-parse <ci_head_sha>^{tree}` 取得預期 tree OID，並驗證 `docker_doc["tested_tree_oid"] == expected_tree_oid`（否則 `PARITY_TREE_MISMATCH`）。
+  3. 先以 `_validate_verify_all_doc` 驗過 `docker_doc`（非空 `runs`、`rc == 0`、`attempt_count == 1`、`ALL 5 GATES PASSED` 與 `--expected-audited-tag-count`）。
+- **逐 Node 軸（`v24.21.0`／`v26.13.0`）Fail-Closed 五項檢核**：雙方無 `failed`/`errors` 且 CI 具 `ALL 5 GATES PASSED`（`PARITY_GATES_FAILED`）；`CHECK 18` `audited-*` 標籤數相等（`PARITY_TAG_COUNT_MISMATCH`）；**規則 1**：`docker_passed + docker_skipped == ci_passed + ci_skipped`（`PARITY_TOTAL_MISMATCH`）；**規則 2**：雙方 `sum(skipped_entries.values()) == skipped`（`PARITY_SKIPPED_ENTRIES_INCOMPLETE`）且 `Counter(docker_skipped_entries) - Counter(ci_skipped_entries) == expected_skip_delta` 與反向差集為空（`PARITY_SKIP_SET_MISMATCH`；納入 `N1` tag 後 `DEFAULT_EXPECTED_SKIP_DELTA = {}` 完全零差集對齊，如 `test_uv_admission.py::test_admission_version_from_actual_uv_cli_is_recognized` 雙方皆跳過；如有預期差異須顯式傳入 `--allow-skip-delta`，隨 `pytest 9.1.1 --no-fold-skipped` 對測試檔行號位移免疫）；**規則 3**：`docker_webapp_passed >= 1` 且等於 `ci_webapp_passed`（`PARITY_WEBAPP_MISMATCH`）。
+- **`TD-180` 連 3 批計數規範（`C1(d)`＋`R2`）**：不另開純累積次數批；自 `TD-180a` 晉級起，於往後每批正常晉級後在該批晉級後的 **`main` SHA** 上執行 `docker-verify-all`（grouped）與 `ci-parity`（作者化期間候選 tree 不計入）；任一 `PARITY_*` FAIL 一律計數歸零並依協定 §10.1 登錄 finding；連續 3 批 PASS 即完成階段 4 切換驗證。
+
 ---
 
 ## 二、統一 4 態退出碼與 JSON Schema v1
@@ -88,7 +98,7 @@
 | 退出碼 | 名稱 | 說明 |
 |---|---|---|
 | `0` | `PASS` | 全部通過（含 `PASS_WITH_PARALLEL_INTERFERENCE`，及明確 `--allow-not-run-platform` 時之 `NOT_RUN_PLATFORM`） |
-| `1` | `CHECK_FAIL` | Lint、`AST_GUARD_VIOLATION`、`MISSING_SPEC_REVIEW_GATE`、`TEST_ORDER_VIOLATION`、`NOT_RUN_PLATFORM`（預設）、測試失敗、Step D 不通過、`ci-parse` 失敗、`ABLATE_BASELINE_FAILED`／`ABLATE_SURVIVED`／`ABLATE_INVALID_KILL`／`DOCKER_OOM_KILLED`／`DOCKER_INNER_TIMEOUT`／`HOST_HEAVY_VERIFY_BUSY`／`HOST_EXECUTOR_BUSY`／`DOCKER_VERIFY_BUSY`／`DOCKER_CLOCK_SKEW`／`DOCKER_IMAGE_ID_MISMATCH`／`DOCKER_TARBALL_SHA_MISMATCH`／`DOCKER_OUTPUT_MISSING`／`DOCKER_VERIFY_ALL_FAILED`／`DOCKER_VERIFY_ALL_MARKER_MISSING` |
+| `1` | `CHECK_FAIL` | Lint、`AST_GUARD_VIOLATION`、`MISSING_SPEC_REVIEW_GATE`、`TEST_ORDER_VIOLATION`、`NOT_RUN_PLATFORM`（預設）、測試失敗、Step D 不通過、`ci-parse` 失敗、`ABLATE_BASELINE_FAILED`／`ABLATE_SURVIVED`／`ABLATE_INVALID_KILL`／`DOCKER_OOM_KILLED`／`DOCKER_INNER_TIMEOUT`／`HOST_HEAVY_VERIFY_BUSY`／`HOST_EXECUTOR_BUSY`／`DOCKER_VERIFY_BUSY`／`DOCKER_CLOCK_SKEW`／`DOCKER_IMAGE_ID_MISMATCH`／`DOCKER_TARBALL_SHA_MISMATCH`／`DOCKER_OUTPUT_MISSING`／`DOCKER_VERIFY_ALL_FAILED`／`DOCKER_VERIFY_ALL_MARKER_MISSING`／`DOCKER_VERIFY_ALL_NO_AUDITED_TAGS`／`DOCKER_VERIFY_ALL_TAG_MISMATCH`／`PARITY_SHA_MISMATCH`／`PARITY_TREE_MISMATCH`／`PARITY_TRACK_MISMATCH`／`PARITY_GATES_FAILED`／`PARITY_TAG_COUNT_MISMATCH`／`PARITY_TOTAL_MISMATCH`／`PARITY_SKIPPED_ENTRIES_INCOMPLETE`／`PARITY_SKIP_SET_MISMATCH`／`PARITY_WEBAPP_MISMATCH`／`PARITY_CI_LOG_INVALID` |
 | `2` | `INVALID_ARGS_OR_UNSAFE_INPUT` | 參數錯誤、逾時 `<= 0`、`TEST_MAP_CONFLICT`、`DOCKER_TIMEOUT_TOO_SMALL`、`DOCKER_UNSAFE_MOUNT`、`DOCKER_IMAGE_MANIFEST_INVALID`、`--temp-dir` 非 ASCII 或 `MAX_PATH > 240`、`--cache-dir`/`--out-dir` 落於受禁路徑、無效 Docker 參考、不安全 ZIP 項目、`ABLATE_*` 規格／語法／anchor 錯誤 |
 | `3` | `INTERNAL_ERROR_OR_TIMEOUT` | 子行程啟動失敗（`launch_error`）、逾時（`timed_out`）、Docker daemon 不可用（`DOCKER_UNAVAILABLE`，輪詢 `<= 30s` 且絕不自動重啟）、`DOCKER_TIMEOUT`、`DOCKER_PROBE_FAILED`、`DOCKER_CONTAINER_VANISHED`、`ABLATE_BASELINE_TIMEOUT`／`ABLATE_CASE_TIMEOUT`／`ABLATE_RESTORE_FAILED` 或未預期內部錯誤 |
 

@@ -71,20 +71,30 @@ def quick_gates():
     return gates
 
 
+SKIP_REPORT_ARGS = ("-rfEs", "--no-fold-skipped")
+
+
 def run_gate(gate, env, cwd):
     print(f"\n[GATE] Running {gate['name']}: {gate['desc']}", flush=True)
-    if gate["name"] == "unit_tests" and gate4_groups.requested(env, gate["cmd"]):
-        # D9 batch 1: only the local runner gate (HHAI_GATE_DURATIONS_PREFIX is set by it alone) runs the same
-        # tests in concurrent groups; None means grouping does not apply (fewer than 2 groups) and the
-        # sequential command below runs. CI never sets the variable, so CI stays sequential.
-        rc = gate4_groups.run_grouped(gate["cmd"], env, cwd, started=START)
+    cmd = list(gate["cmd"])
+    report_skipped = (
+        gate["name"] == "unit_tests"
+        and gate4_groups.canonical_cmd(cmd)
+        and ((env or {}).get("CI") == "true" or (env or {}).get("HHAI_REPORT_SKIPPED") == "1")
+    )
+    if gate["name"] == "unit_tests" and gate4_groups.requested(env, cmd):
+        # D9 batch 1: only HHAI_GATE_DURATIONS_PREFIX triggers concurrent groups; None falls back to sequential.
+        # GitHub CI sets CI=true without HHAI_GATE_DURATIONS_PREFIX so it runs sequential with SKIP_REPORT_ARGS.
+        grouped_cmd = cmd + list(SKIP_REPORT_ARGS) if report_skipped else cmd
+        rc = gate4_groups.run_grouped(grouped_cmd, env, cwd, started=START)
         if rc is not None:
             return rc
-    cmd = gate["cmd"]
     if (env or {}).get(gate4_groups.LOCAL_GATE_ENV) and gate4_groups.canonical_cmd(cmd):
-        # Local runner only (CI never sets the variable, so the CI command is unchanged): one output form whatever
-        # CI, BUILD_NUMBER, -vv, PY_COLORS or FORCE_COLOR say, because scripts/gate_report.py reads this raw output.
-        cmd = list(cmd) + gate4_groups.output_form_args(cmd)
+        # Local runner enforces OUTPUT_FORM; CI=true or HHAI_REPORT_SKIPPED=1 appends SKIP_REPORT_ARGS
+        # after it (last -r wins) so unit_tests prints unfolded SKIPPED nodeids while non-CI runs stay unchanged.
+        cmd = cmd + gate4_groups.output_form_args(cmd)
+    if report_skipped:
+        cmd = cmd + list(SKIP_REPORT_ARGS)
     proc = subprocess.run(cmd, env=env, cwd=cwd)
     return proc.returncode
 
