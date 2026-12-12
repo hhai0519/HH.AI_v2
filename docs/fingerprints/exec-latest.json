@@ -1,5 +1,5 @@
 {
-  "base_head": "fd2e8d8",
+  "base_head": "918021d",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 469,
-      "sha256": "d081d0a3916a250afc9c1a4fe780da95556de94b8bdfd382074140395ea3e1d3"
+      "lines": 470,
+      "sha256": "7cb1f12b0043af9cf4300fde747dd7ded423bf6dadf37003aa5133d2c32d2aec"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 439,
-      "sha256": "2c7483c781a1558b0e7ea4c091884299290cd991dbd99bebac4c7b40fa832827"
+      "lines": 440,
+      "sha256": "72211a12a5bd40c3321535db3c059fc0268e4eed3b19a4a0602bae6fd403a17f"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "986bcda4be44b5a6ca19e04d4364606ce78ee29ce2a24f790c019c88b7c4e037"
+      "sha256": "e12136e05616822fd85405641f6cf65f5c678ca3d2ac81499971ccc672a8df4d"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 245,
-      "sha256": "c9154407108e22dfb99c77df63d438aefb7392be7aefeaa9a2cee87a2b189b37"
+      "lines": 249,
+      "sha256": "bed9cf36ae73eb5cc15dfc49c6e3be313ee686c5c033b9f4f51ba8635c9a8622"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6532,
-      "sha256": "7b10a2f15dd616075caed0e7de11ed277257a7b4137533465d53109e79026cdf"
+      "lines": 6533,
+      "sha256": "3ab807f5ae6c9528ad122ba7a462e7e20771e0cfdeeabab9f2522fc9c1b0661c"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -2570,8 +2570,8 @@
         "# -*- coding: utf-8 -*-",
         "# --- Beta 2 (D4): reverseVerification schema, AST nodeid check, monotonic guard & CLI ---"
       ],
-      "lines": 1103,
-      "sha256": "fb55a088fad1f5a145d0ae93ba04933457996ea50496bb02f830ca1d7e6778e7"
+      "lines": 1107,
+      "sha256": "066c9bd67c65957a094f135a813a96114c4ce4a28ab0b1a7becb6cd14ae41ba9"
     },
     "scripts/tests/test_s1_registry_transitions.py": {
       "fences": 0,
@@ -2879,7 +2879,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-11T23:16:31Z",
+  "generated_at": "2026-12-12T16:54:11Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

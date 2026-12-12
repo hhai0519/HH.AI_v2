@@ -1,7 +1,7 @@
 {
   "schema": 2,
-  "updated": "2026-12-05",
-  "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 27 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
+  "updated": "2026-12-12",
+  "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 28 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
       "A",
@@ -1004,6 +1004,35 @@
           "scripts/tests/test_s1_full_capture.py::test_untracked_forbidden_paths_in_allowed_dir_rejected"
         ]
       }
+    },
+    {
+      "id": "S1C-028",
+      "title": "B117-TD161-BARE-RETURNCODE-R1-261212 於 W2 step preflight 儲存 control.json 遭 Google 雲端硬碟桌面同步暫時建立 .tmp.driveupload 硬連結觸發 ARTIFACT_PATH_GUARD_FAILED（DETAIL_UNAVAILABLE），隨後同 TASK_ID 重跑觸發唯讀 TARGET_EXISTS",
+      "tasks": [
+        "B117-TD161-BARE-RETURNCODE-R1-261212"
+      ],
+      "status": "planned",
+      "class": "F",
+      "plannedIn": "TD-188（S1C-028 根除批：PRESTART 與 runner 唯讀檢查 GoogleDriveFS／W2 desktop.ini／殘留硬連結，並將 governance_preflight 固定訊息納入 FAILURE_CLASSES）",
+      "watch": [
+        "preflight:ARTIFACT_PATH_GUARD_FAILED",
+        "intake:TARGET_EXISTS"
+      ],
+      "evidence": "2026-12-12 20:07:43–20:12:01 Executor 正式執行 B117-TD161-BARE-RETURNCODE-R1-261212（已通過 SO M-261212-1728-SO-1 D-SO 0/0 與 6 步預查），step preflight 正常返回後於 save_control -> governance_preflight --check-task-artifact 失敗：S1 ARTIFACT_PATH_GUARD_FAILED | step preflight／S1_DETAIL exit=1 class=DETAIL_UNAVAILABLE（REPLY_BLOCK_SHA256=3f15ff99d16eb90bb43b38d56bae4ac04d0fb2335dbd11b2c45e1c077e1c9da2、control.json 262 B SHA-256 2307216cc98cdf6e05edebfc5b254c1c1469ddabb68d16db2a4655a93e771fdb done=[] halted=null、executor-reply.txt 312 B e2ed7b08c8c53a3066e1f7824673ec0fc90f239434ecde19783c6aa182f4fcbb、step-preflight.out 134 B 841a3a7b6b1c21d5fef8e7fb6832eb189bc9ff05fbba101429bbe5f63c6cdcd0）；21:2x USER 於新對話重跑同一指令獲 S1 TARGET_EXISTS prompt=SAME control=PRESENT done=NONE halted=None binding=MATCH。USER 同日開始以 Google 雲端硬碟同步 Desktop（5.9 GB，含 HH.AI_v2_W2 與 HH.AI_審查官專用）、Downloads（869.2 MB）與 Documents（13,164 個錯誤）；第二意見 M-261212-2217-SO-1（4 附件：USER-DATA 0ECE1ADF…／627905 B、REPRO-SCRIPT ADAEA140…／2374 B、DOCKER-SWITCH-PROGRESS 0EE4EA37…／6285 B、RESEARCH-GDRIVE 7AB1D367…／7680 B）實證開關同步對照（同步中檔案 nlink > 1、暫停後 nlink == 1，且 21:41 W2 唯讀檢查 4 產物 guard 全 rc=0）及 Linux control.json 多 1 硬連結逐字重現。審查官於本機以 fsutil hardlink list 直接測得 Downloads 下部分未上傳完檔案仍硬連結至 .tmp.driveupload\\462018 與 462016（Desktop\\.tmp.driveupload 含 293 項）；GoogleDriveFS 關閉後實測 W2 HEAD=918021d6、STATUS=[]、desktop.ini=0、non-venv nlink>1=0、git fsck rc=0。",
+      "by": "審查官 AUD-GEMINI-261208（2026-12-12 核對 M-261212-2217-SO-1 四份附件、W2 現場與 fsutil hardlink list 直接取證）",
+      "verified": {
+        "by": "審查官 AUD-GEMINI-261208",
+        "date": "2026-12-12",
+        "basis": "獨立核對 M-261212-2217-SO-1 四附件雜湊、W2 .git 產物原檔、fsutil hardlink list 實測 .tmp.driveupload 硬連結證據與關閉 GoogleDriveFS 後 W2 唯讀查驗（GDRIVE_PROCS=0、desktop.ini=0、non-venv nlink>1=0、git fsck rc=0）"
+      },
+      "confirmed": true,
+      "followUp": {
+        "plannedIn": "TD-188（S1C-028 根除批，先送 SPEC_TABLES 短複核並走 E27／D-SO）",
+        "note": "依 USER D-GDRIVE-261212=B 維持 Desktop／Downloads／Documents 同步範圍，但每次 Executor 與審查官重型驗證前必須完全關閉 GoogleDriveFS；W2 .git 本批產物保留為證據，待 TD-188 落地後以新 TASK_ID 重出 TD-161。"
+      },
+      "todoIds": [
+        "TD-188"
+      ]
     }
   ]
 }

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-TD156-TD158-RUNREPORT-GATE-R1-261211",
-  "base_oid": "fd2e8d8c049059bc68939877158791772ad091fa",
+  "task_id": "B117-STATE-S1C028-GDRIVE-D6-R1-261212",
+  "base_oid": "918021d6310c14c76995d309e428bd5c69d9fad9",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
@@ -10,15 +10,12 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0046.md",
+      "docs/archive/TASKBOARD-RECORDS-0047.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/ops/aud-pipeline.md",
-      "docs/ops/g5-native-preview.md",
-      "docs/ops/q2-draft-precheck.md",
+      "docs/governance/s1-registry.json",
       "docs/refactor-backlog.md",
-      "scripts/run_report_gate.py",
-      "scripts/tests/test_td158_run_report.py"
+      "scripts/tests/test_s1_registry.py"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
@@ -26,15 +23,12 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0046.md",
+      "docs/archive/TASKBOARD-RECORDS-0047.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/ops/aud-pipeline.md",
-      "docs/ops/g5-native-preview.md",
-      "docs/ops/q2-draft-precheck.md",
+      "docs/governance/s1-registry.json",
       "docs/refactor-backlog.md",
-      "scripts/run_report_gate.py",
-      "scripts/tests/test_td158_run_report.py"
+      "scripts/tests/test_s1_registry.py"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -47,15 +41,12 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0046.md",
+      "docs/archive/TASKBOARD-RECORDS-0047.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/ops/aud-pipeline.md",
-      "docs/ops/g5-native-preview.md",
-      "docs/ops/q2-draft-precheck.md",
+      "docs/governance/s1-registry.json",
       "docs/refactor-backlog.md",
-      "scripts/run_report_gate.py",
-      "scripts/tests/test_td158_run_report.py"
+      "scripts/tests/test_s1_registry.py"
     ]
   },
   "evidence": [

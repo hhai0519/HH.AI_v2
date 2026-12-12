@@ -103,13 +103,13 @@ def test_real_repo_registry_passes_check_and_summary():
         pytest.skip('docs/governance/s1-registry.json not present in Base prior to apply')
     fails, infos = reg.check(str(REPO_ROOT))
     assert fails == [], fails
-    assert any('causes=27' in info for info in infos)
-    data = reg.summary(str(REPO_ROOT), as_of='2026-12-03', compare_checkpoint=False)
+    assert any('causes=28' in info for info in infos)
+    data = reg.summary(str(REPO_ROOT), as_of='2026-12-12', compare_checkpoint=False)
     assert data['schema'] == 2
-    assert data['total'] == 27
-    assert data['confirmed_true'] == 27
+    assert data['total'] == 28
+    assert data['confirmed_true'] == 28
     assert data['confirmed_false'] == 0
-    assert data['by_status'] == {'fixed': 19, 'planned': 4, 'unplanned': 0, 'accepted': 4}
+    assert data['by_status'] == {'fixed': 19, 'planned': 5, 'unplanned': 0, 'accepted': 4}
     reg_doc = json.loads(cand_reg.read_bytes().decode('utf-8'))
     assert '既有 21 筆 confirmed=false' not in reg_doc['about']
     assert all('待審查官確認' not in (c.get('distinctBy') or '') for c in reg_doc['causes'])
@@ -145,8 +145,12 @@ def test_real_repo_registry_passes_check_and_summary():
     assert s27.get('todoIds') == ['TD-135']
     assert s27.get('watch') == ['precommit:PRECOMMIT_NONZERO']
     assert s27.get('distinctFrom') == ['S1C-001', 'S1C-002', 'S1C-006', 'S1C-007', 'S1C-008', 'S1C-019', 'S1C-021']
+    s28 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-028')
+    assert s28['status'] == 'planned' and s28['class'] == 'F' and s28['confirmed'] is True
+    assert s28.get('todoIds') == ['TD-188']
+    assert 'B117-TD161-BARE-RETURNCODE-R1-261212' in s28.get('tasks', [])
     assert {k: v['causes'] for k, v in data['by_class'].items()} == {
-        'A': 7, 'B': 2, 'C': 9, 'D': 1, 'E': 5, 'F': 3,
+        'A': 7, 'B': 2, 'C': 9, 'D': 1, 'E': 5, 'F': 4,
     }
     assert data['unclassified'] == {'count': 0, 'ids': []}
 
