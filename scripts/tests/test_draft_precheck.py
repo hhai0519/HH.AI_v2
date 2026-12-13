@@ -17,6 +17,11 @@ import pytest
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import draft_precheck as q2
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode  # noqa: E402
 
 
 # --- TD-162 fast unit tests (must stay above L932 slow/integration tests) ---
@@ -2461,7 +2466,7 @@ def test_c3_draft_rejects_git_apply_acceptable_missing_parent_before_mutation(tm
     p['required_paths']=p['allowed_paths']
     plan.write_bytes((json.dumps(p,sort_keys=True)+'\n').encode('utf-8'))
     check=subprocess.run(['git','-C',str(source),'apply','--check',str(patch)],capture_output=True)
-    assert check.returncode==0
+    assert_child_returncode(check, 0)
     work=tmp_path/'w'
     args=['--source',str(source),'--patch',str(patch),'--plan',str(plan),'--workdir',str(work)]
     assert q2.main(args)==1
@@ -2493,7 +2498,7 @@ def test_c3_git_apply_introduced_symlink_rejected_before_generate(tmp_path,capsy
     p['allowed_paths']=['docs/linked.md',*q2.GENERATED]
     p['required_paths']=p['allowed_paths']
     plan.write_bytes((json.dumps(p,sort_keys=True)+'\n').encode('utf-8'))
-    assert subprocess.run(['git','-C',str(source),'apply','--check',str(patch)],capture_output=True).returncode==0
+    assert_child_returncode(subprocess.run(['git','-C',str(source),'apply','--check',str(patch)],capture_output=True), 0)
     work=tmp_path/'w'
     args=['--source',str(source),'--patch',str(patch),'--plan',str(plan),'--workdir',str(work)]
     assert q2.main(args)==1

@@ -11,6 +11,11 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bundle_after_push as bund
 import batch_runner as br
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode, assert_child_returncode_nonzero  # noqa: E402
 
 
 # These general business-flow fixtures simulate the protected handle only on
@@ -243,7 +248,7 @@ def test_first_bundle_step_accepts_uppercase_tracking_and_real_jules_branch(smal
     g(tmp_path, 'init', '--bare', '-q', str(imported))
     fetched = subprocess.run(['git', '-C', str(imported), 'fetch', output,
                               'refs/remotes/origin/*:refs/remotes/origin/*'], capture_output=True)
-    assert fetched.returncode == 0
+    assert_child_returncode(fetched, 0)
     assert g(imported, 'rev-parse', 'refs/remotes/origin/' + real_jules) == head
 
 
@@ -269,10 +274,10 @@ def test_f5_readonly_preflight_uses_live_remote_refs(small_repo, tmp_path):
     origin = tmp_path / 'upstream.git'
     g(tmp_path, 'init', '--bare', '-q', str(origin))
     g(root, 'remote', 'add', 'origin', str(origin))
-    assert subprocess.run(['git', '-C', str(root), 'push', 'origin',
-                           base + ':refs/heads/main',
-                           head + ':refs/heads/wip-jules-2026-09-17T13-14-22-429Z'],
-                          capture_output=True).returncode == 0
+    assert_child_returncode(subprocess.run(['git', '-C', str(root), 'push', 'origin',
+                                          base + ':refs/heads/main',
+                                          head + ':refs/heads/wip-jules-2026-09-17T13-14-22-429Z'],
+                                         capture_output=True), 0)
     old = g(root, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin')
     assert bund.preflight_remote_refs(root) is True
     assert g(root, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/remotes/origin') == old
@@ -495,7 +500,7 @@ def test_copy_normal_hash_and_actual_bare_fetch(small_repo, tmp_path):
     g(tmp_path, 'init', '-q', '--bare', str(imported))
     fetched = subprocess.run(['git', '-C', str(imported), 'fetch', output,
                               'refs/remotes/origin/*:refs/remotes/origin/*'], capture_output=True)
-    assert fetched.returncode == 0
+    assert_child_returncode(fetched, 0)
     assert g(imported, 'rev-parse', 'refs/remotes/origin/main') == base
     assert g(imported, 'rev-parse', 'refs/remotes/origin/batch/b118-test') == head
 
@@ -518,11 +523,11 @@ def test_equal_length_pack_corruption_is_failed_not_ready(small_repo, monkeypatc
     damaged = next(dl.glob('*.bundle'))
     assert bund.file_sha256(root / '.git/F3-CORRUPTED-bundle.tmp') != bund.file_sha256(damaged)
     # The header-only verify can still succeed; an actual object import must fail.
-    assert subprocess.run(['git', '-C', str(root), 'bundle', 'verify', str(damaged)], capture_output=True).returncode == 0
+    assert_child_returncode(subprocess.run(['git', '-C', str(root), 'bundle', 'verify', str(damaged)], capture_output=True), 0)
     imported = root.parent / 'corrupted-import.git'
     g(root.parent, 'init', '-q', '--bare', str(imported))
-    assert subprocess.run(['git', '-C', str(imported), 'fetch', str(damaged),
-                           'refs/remotes/origin/*:refs/remotes/origin/*'], capture_output=True).returncode != 0
+    assert_child_returncode_nonzero(subprocess.run(['git', '-C', str(imported), 'fetch', str(damaged),
+                                                  'refs/remotes/origin/*:refs/remotes/origin/*'], capture_output=True))
     # Separate isolated repo so this failure path also exercises runner.step_bundle.
     other = br.Batch.__new__(br.Batch)
     other.root, other.task_id = str(root), 'F3-CORRUPTED-AGAIN'

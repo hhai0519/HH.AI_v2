@@ -1,5 +1,5 @@
 {
-  "base_head": "3ba02f0",
+  "base_head": "eb1a2a9",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 471,
-      "sha256": "b16c57fa2d03c07ad331ca9b35dbe0a35cbcbd979390d86627c1053a5c125e17"
+      "lines": 472,
+      "sha256": "ee4d918cacdc9f630279c1c475cbb369199d0575d7fc88cc9d0646975bcfa9ac"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 441,
-      "sha256": "a4102cf340d34e8cae16723149859f713ca1426346c9fa4fe0b21ce6e157e940"
+      "lines": 442,
+      "sha256": "761a2be1750118110b2c221f4d1b181c0a8994cae33f8869a29270e1ecd77492"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "9cfea17cc4b884a1ac6e935303c524eb544936d2fc7d722f66c8513ae8a73f5b"
+      "sha256": "5934158d2a906c3711b7af21d0f55c47132496bae97f1d8bdd134f7d0f3795ad"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -641,7 +641,7 @@
         "## 五、清冊"
       ],
       "lines": 253,
-      "sha256": "3ef843ae7f8c16f39d22535238aea37221e19f55d68956b57123bb1e648d4836"
+      "sha256": "408eb96e73d9d64c12d609fcef9378976175b08410b04c1f118d4b50e95d74b1"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6534,
-      "sha256": "c211b2b1e99147033527c7690e8a04985b79c919c60165c8a1ae0a88727ab565"
+      "lines": 6535,
+      "sha256": "9daf83ab350bd8dd23371d238d001e5b6a749341c34797f8a33df2e3ede4c085"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1593,13 +1593,21 @@
       "lines": 781,
       "sha256": "6b924128b16a0311785fcfddd20108a019a4390381df79d1ba0a3fd96a1aa70e"
     },
+    "scripts/rewrite_bare_returncode.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-"
+      ],
+      "lines": 295,
+      "sha256": "d9e6e00821057d07d2b76ef9115a94405e08069ebb60157612999320a5c632c3"
+    },
     "scripts/run_report_gate.py": {
       "fences": 0,
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 293,
-      "sha256": "73aebb71187a56ac22bd4fd046389356fa1232de9272580e689ef85af529b4c6"
+      "lines": 294,
+      "sha256": "759547deb37eca424e58a723ba758d9b747859243840263aef809654261097a0"
     },
     "scripts/runtime_readiness.py": {
       "fences": 0,
@@ -1740,8 +1748,8 @@
     "scripts/tests/test_anchor.py": {
       "fences": 0,
       "headings": [],
-      "lines": 65,
-      "sha256": "ee8bb5eb421f95bf95d041f051539d52b13c999fa2fff12ce111d9055da61671"
+      "lines": 70,
+      "sha256": "8d72cdf1df619d181eae8905647e1888c4d324f0606037ad28e0e4f15a24c78c"
     },
     "scripts/tests/test_aud_pipeline.py": {
       "fences": 0,
@@ -1877,8 +1885,8 @@
         "# A child that runs a long-lived worker through a nested run_bounded call (its own group or session),",
         "# as gate_runner -> verify_all -> pytest -> gateway referee does; the worker records its PID."
       ],
-      "lines": 277,
-      "sha256": "838ba799cab545918e3b228dbc4ff255651640d72f6b2faf9c08c663ea8f35c7"
+      "lines": 285,
+      "sha256": "b4146b56e87403bc5f22658dea6f130f47b9f539877a18dd97824f26bcb469b3"
     },
     "scripts/tests/test_build_prompt_evidence.py": {
       "fences": 0,
@@ -1902,8 +1910,8 @@
         "# G1 receipt-first exact-task cleanup: these are *failure* tests, not",
         "# permission for generic Downloads, previous-task or historical S1 deletion."
       ],
-      "lines": 839,
-      "sha256": "b9cd353be7037f1c787459b5f0e09b054ab3db054d5278756db3d416ee293d0a"
+      "lines": 844,
+      "sha256": "80f15c73881e3f7ba2e52938de0c70f57ef0e270ec44c0e73c2f28805245ba29"
     },
     "scripts/tests/test_c9_base_guard.py": {
       "fences": 0,
@@ -1980,8 +1988,8 @@
         "# ----------------------------- CHECK 17 -----------------------------",
         "# ----------------------------- CHECK 18 -----------------------------"
       ],
-      "lines": 638,
-      "sha256": "49f9eec086adf97788037850da382f2aaa6eb80cf4ad772917ad054a3c4407d8"
+      "lines": 643,
+      "sha256": "2db5f262a205bb7c17449de495ab56dacd1a9a4f3a86cff0ec425a7d6ed9a41f"
     },
     "scripts/tests/test_check_27_secret_guidance.py": {
       "fences": 0,
@@ -2068,8 +2076,8 @@
         "# ---- Fast unit tests (MUST precede integration tests per TD-153 (1)) ------------------------------------------------",
         "# ---- Integration / negative control tests ---------------------------------------------------------------------------"
       ],
-      "lines": 807,
-      "sha256": "ce50e55bfe66e7762bdcba387f8289f726908774d1771c75f20cea14ba38eb42"
+      "lines": 837,
+      "sha256": "c10b2109455706cd7770b3c9e614ef1e69c1362114e482c74cfc978ba643c47e"
     },
     "scripts/tests/test_d5_td037_harden.py": {
       "fences": 0,
@@ -2155,8 +2163,8 @@
         "# --- TD-134: FINGERPRINT_TOOLS diff_ast_mutate.py ---",
         "# --- TD-136b: FINGERPRINT_TOOLS dso_verify.py ---"
       ],
-      "lines": 2890,
-      "sha256": "82be4c12626be31ba69155072b1ab1fb840809a113d03d826fd113ca31358eee"
+      "lines": 2895,
+      "sha256": "33f7d5036ae3706b488b7da737728575bfe39d1b33c51c348faa0d0cfd30e0fd"
     },
     "scripts/tests/test_draft_precheck_fast.py": {
       "fences": 0,
@@ -2300,8 +2308,8 @@
         "# G7-b3a2: negative controls use the real S1 writing (test_batch_sim.py, 2026-11-18, 0.5 s deadline and `assert rc == 124`).",
         "# -- X batch: native preview quick mode (PRECOMMIT gate 4 collect-only, simulation area only) ---------------------"
       ],
-      "lines": 723,
-      "sha256": "803ab3e7242fc57a0d6dcfa101fe9aa20879396bb827da81ef6683d7c8ce7df2"
+      "lines": 728,
+      "sha256": "b67f37c2ebe0c916be3ec8d14111dc5058f8c3eec311174f1549d2ccd429e1b4"
     },
     "scripts/tests/test_governance_preflight.py": {
       "fences": 0,
@@ -2331,8 +2339,8 @@
         "# ---------------------------------------------------------------------------",
         "# B-117/G5 D-2: Windows NTFS hardlink is a genuine native security negative."
       ],
-      "lines": 1679,
-      "sha256": "6099f42006a7c297968d261ffee4bf5da4eb617e942907e2e22936672838af7d"
+      "lines": 1684,
+      "sha256": "601abef11bf635bb4780d533bc8d1b1c125ce6d224900cb194b0aed2977b7a5f"
     },
     "scripts/tests/test_history_guard.py": {
       "fences": 0,
@@ -2364,8 +2372,8 @@
         "# check_c7_state_lint 的一行，本段的負例都必須 FAIL（審查官以接線突變實測）。",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 980,
-      "sha256": "3f233098bc5139d311935c701122702d7c382588d70b0f846848e974f85d0c70"
+      "lines": 992,
+      "sha256": "dc087962e8cb88af115b7f37b9c2cba861efba2ae10bb08536edc183e1250e32"
     },
     "scripts/tests/test_impact_scan.py": {
       "fences": 0,
@@ -2427,8 +2435,8 @@
         "# --- G7-b3b2：每批「一句話」由工具寫入，不靠手寫 ------------------------------------------------------------",
         "# --- Beta 2 (TD-099): mid-run status replies forbidden from using final fixed signature line ---"
       ],
-      "lines": 1597,
-      "sha256": "b79dc8a790e038d2eeb77032b9d95a3c48a77b3c6984177cab94da8354d91f95"
+      "lines": 1602,
+      "sha256": "040fa85db1110c7ce1f9ebc128a909b1e7f700f423a1021da0af3f9e96c279fe"
     },
     "scripts/tests/test_prompt_intake.py": {
       "fences": 0,
@@ -2457,8 +2465,8 @@
         "# Scoped rule reading (B-107): scoped AGENTS.md governing allowed paths must be in \"動手前必讀\"",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 882,
-      "sha256": "86f4dbed78c5d265b562b6f3bdc96c39d712921d98d52ab7af26c35ff6ee95f2"
+      "lines": 887,
+      "sha256": "6498bc62644e1d3ef1e63af69db7f2ff0ff7e5a3263c1608fddb4e0053cd30eb"
     },
     "scripts/tests/test_r5_b111_selfcheck_td176.py": {
       "fences": 0,
@@ -2561,8 +2569,8 @@
         "# ---- R2 regressions: second-opinion counterexamples B01, B02, B03, N01 must now be handled ----",
         "# ---- C9 state matrix: off-contract detached start and an independent local main ----"
       ],
-      "lines": 469,
-      "sha256": "c45099dcde423947d9d082cb1783462b9467c47619ea47a0927c223dbda187dd"
+      "lines": 474,
+      "sha256": "24bc175e2656703efdce0ad123837acd03a55ce10188e0b469c0d31d34135246"
     },
     "scripts/tests/test_s1_registry.py": {
       "fences": 0,
@@ -2626,8 +2634,8 @@
         "# Section 44: B-109 M2 Remote Evidence Safety Hardening Tests (§33)",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 892,
-      "sha256": "cbd75836f71340919793044ab846fa502a6149b547bf72c129cd973deb21879c"
+      "lines": 896,
+      "sha256": "e7677801a6384345b9fdf93fc6d77bdd3eb03661e0687abf2cf8ded52c0b77c2"
     },
     "scripts/tests/test_secret_scan_fail_closed.py": {
       "fences": 0,
@@ -2637,8 +2645,8 @@
         "# ---------------------------------------------------------------- tracked mode",
         "# ---------------------------------------------------------------- staged mode"
       ],
-      "lines": 215,
-      "sha256": "a04f0ac80e442a3cb3fe05747ef965bf1fb4d08b242d4cfb52faccf2ba9d1e66"
+      "lines": 220,
+      "sha256": "53d3309909bb24ee0568056f38de97f083157020ad7c092605eefb8bb2bbf0f0"
     },
     "scripts/tests/test_shared_primitives.py": {
       "fences": 0,
@@ -2701,8 +2709,18 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 492,
-      "sha256": "f1608df543dd8734c5e55816fa1dc8d4095c611507f2e2a1e1542f9e2d6ad3d2"
+      "lines": 543,
+      "sha256": "a4b904127d6ae9abdf9632f75937953bc45d4d0f583c6d94c86720ed54c9deba"
+    },
+    "scripts/tests/test_td161_rewrite_bare_returncode.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-",
+        "# ---- Fast unit tests (MUST precede subprocess integration tests per TD-153 (1)) -------------------------------------",
+        "# ---- Subprocess / Popen integration tests (placed at bottom for check_test_order_fast_first) ------------------------"
+      ],
+      "lines": 523,
+      "sha256": "72041dff3238741423229b691c959f83fa174a7ba25977897d0b2eb926683f9e"
     },
     "scripts/tests/test_td184_delivery_pack.py": {
       "fences": 0,
@@ -2780,8 +2798,8 @@
       "headings": [
         "# --- SO E27 reference tests: wall clock, fail-closed branches and diagnostic hygiene. ---"
       ],
-      "lines": 2226,
-      "sha256": "661bdfd11a0efde7c30c096aed711877ab51ac9cc11bd69fd9aa1754278967ce"
+      "lines": 2231,
+      "sha256": "dc0e001b2d0d8648c4b04aa445c86a4972a952f9dbb051671bdeeeff456df503"
     },
     "scripts/tests/test_verifier_fail_closed.py": {
       "fences": 0,
@@ -2887,7 +2905,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-13T07:21:02Z",
+  "generated_at": "2026-12-13T13:13:40Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

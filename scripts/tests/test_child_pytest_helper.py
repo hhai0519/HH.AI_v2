@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import Any
 
 SCRIPTS_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = SCRIPTS_DIR.parent
@@ -29,22 +30,7 @@ import gate_runner  # noqa: E402
 _LEGACY_DIRECT_CHILD_PYTEST_FILES: frozenset[str] = frozenset()
 
 # Shrinking no-regression allowlist of legacy bare `assert *.returncode` counts per test file (TD-135 -> TD-161).
-_LEGACY_BARE_RETURNCODE_COUNTS: dict[str, int] = {
-    "test_anchor.py": 5,
-    "test_bounded_process.py": 7,
-    "test_bundle_after_push.py": 5,
-    "test_check_17_18.py": 1,
-    "test_draft_precheck.py": 2,
-    "test_gate_runner.py": 1,
-    "test_governance_preflight.py": 44,
-    "test_history_guard.py": 7,
-    "test_prompt_builder.py": 1,
-    "test_prompt_manifest.py": 3,
-    "test_s1_recover.py": 5,
-    "test_secret_hardening.py": 12,
-    "test_secret_scan_fail_closed.py": 1,
-    "test_verification_primitives.py": 49,
-}
+_LEGACY_BARE_RETURNCODE_COUNTS: dict[str, int] = {}
 
 _COLOR_ENV_KEYS: frozenset[str] = frozenset({
     "FORCE_COLOR",
@@ -68,28 +54,58 @@ def _has_short_path_segment(value: str) -> bool:
     return os.name == "nt" and any("~" in part for part in Path(value).parts)
 
 
-def _decode_stream(data: bytes | str | None) -> str:
+def _require_process_result(cp: Any) -> None:
+    missing = [attr for attr in ("returncode", "stdout", "stderr") if not hasattr(cp, attr)]
+    if missing:
+        raise TypeError(f"UNSUPPORTED_PROCESS_RESULT: {type(cp).__name__} missing {missing}")
+
+
+def _read_stream(data: Any, *, exited: bool) -> Any:
+    if hasattr(data, "read"):
+        if not exited:
+            return "<stream still open while returncode is None>"
+        if getattr(data, "closed", False):
+            return ""
+        return data.read()
+    return data
+
+
+def _decode_stream(data: Any) -> str:
     if data is None:
         return ""
     if isinstance(data, bytes):
         return data.decode("utf-8", errors="replace")
-    return data
+    return str(data)
 
 
-def format_child_output(cp: subprocess.CompletedProcess) -> str:
-    """Format complete decoded stdout/stderr of a CompletedProcess without truncation."""
-    stdout = _decode_stream(cp.stdout)
-    stderr = _decode_stream(cp.stderr)
+def format_child_output(cp: Any) -> str:
+    """Format complete decoded stdout/stderr of a CompletedProcess/BoundedResult/Popen without truncation."""
+    _require_process_result(cp)
+    exited = cp.returncode is not None
+    stdout = _decode_stream(_read_stream(cp.stdout, exited=exited))
+    stderr = _decode_stream(_read_stream(cp.stderr, exited=exited))
     return f"STDOUT:\n{stdout}\nSTDERR:\n{stderr}"
 
 
-def assert_child_returncode(cp: subprocess.CompletedProcess, expected: int, *, context: str = "") -> None:
+def assert_child_returncode(cp: Any, expected: int, *, context: str = "") -> None:
     """Assert child process returncode == expected with full untruncated stdout/stderr diagnostics."""
+    _require_process_result(cp)
     if cp.returncode == expected:
         return
     prefix = f"{context}: " if context else ""
     raise AssertionError(
         f"{prefix}expected returncode {expected}, got {cp.returncode}\n{format_child_output(cp)}"
+    )
+
+
+def assert_child_returncode_nonzero(cp: Any, *, context: str = "") -> None:
+    """Assert child process exited non-zero (rejecting 0 and None) with full diagnostics."""
+    _require_process_result(cp)
+    if cp.returncode is not None and cp.returncode != 0:
+        return
+    prefix = f"{context}: " if context else ""
+    raise AssertionError(
+        f"{prefix}expected non-zero returncode, got {cp.returncode}\n{format_child_output(cp)}"
     )
 
 
@@ -492,6 +508,20 @@ def test_fast_unit_ast_guard_no_new_bare_returncode_asserts():
         "test_diff_ast_mutate.py",
         "test_s1_registry.py",
         "test_gate_report.py",
+        "test_anchor.py",
+        "test_bounded_process.py",
+        "test_bundle_after_push.py",
+        "test_check_17_18.py",
+        "test_draft_precheck.py",
+        "test_gate_runner.py",
+        "test_governance_preflight.py",
+        "test_history_guard.py",
+        "test_prompt_builder.py",
+        "test_prompt_manifest.py",
+        "test_s1_recover.py",
+        "test_secret_hardening.py",
+        "test_secret_scan_fail_closed.py",
+        "test_verification_primitives.py",
     )
     for name in zero_required:
         assert name not in actual, f"{name} must have 0 bare `assert *.returncode` statements, found lines {actual.get(name)}"

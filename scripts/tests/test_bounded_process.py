@@ -23,6 +23,11 @@ if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
 import bounded_process as bp  # noqa: E402
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode, format_child_output  # noqa: E402
 
 PY = sys.executable
 
@@ -63,7 +68,8 @@ def wait_dead(pid, seconds):
 def test_exit_code_and_separate_streams(tmp_path):
     res = bp.run_bounded([PY, "-c", "import sys; print('out'); print('err', file=sys.stderr); sys.exit(3)"],
                          cwd=str(tmp_path), timeout=60)
-    assert res.returncode == 3 and not res.timed_out and res.launch_error is None
+    assert_child_returncode(res, 3)
+    assert not res.timed_out and res.launch_error is None
     assert res.stdout.strip() == b"out" and res.stderr.strip() == b"err"
     assert res.kill_status == bp.KILL_NOT_NEEDED
 
@@ -71,18 +77,19 @@ def test_exit_code_and_separate_streams(tmp_path):
 def test_merged_streams(tmp_path):
     res = bp.run_bounded([PY, "-c", "import sys; print('a', flush=True); print('b', file=sys.stderr)"],
                          cwd=str(tmp_path), timeout=60, merge_stderr=True)
-    assert res.returncode == 0
+    assert_child_returncode(res, 0)
     assert b"a" in res.stdout and b"b" in res.stdout and res.stderr == b""
 
 
 def test_stdin_is_not_inherited(tmp_path):
     res = bp.run_bounded([PY, "-c", "import sys; print(repr(sys.stdin.read()))"], cwd=str(tmp_path), timeout=60)
-    assert res.returncode == 0 and res.stdout.strip() == b"''"
+    assert_child_returncode(res, 0)
+    assert res.stdout.strip() == b"''"
 
 
 def test_launch_error_is_reported_not_raised(tmp_path):
     res = bp.run_bounded([os.path.join(str(tmp_path), "no-such-program")], cwd=str(tmp_path), timeout=60)
-    assert res.launch_error is not None and res.returncode is None and not res.timed_out
+    assert res.launch_error is not None and res.returncode is None and not res.timed_out, format_child_output(res)
 
 
 def test_timeout_terminates_whole_tree(tmp_path):
@@ -91,7 +98,7 @@ def test_timeout_terminates_whole_tree(tmp_path):
     # The limit leaves room for two interpreter start-ups on slow Windows hosts before the tree is terminated.
     res = bp.run_bounded([PY, "-c", TREE_CHILD, str(pid_file)], cwd=str(tmp_path), timeout=10)
     assert time.monotonic() - started < 90
-    assert res.timed_out and res.returncode is None and res.kill_status == bp.KILL_TREE_SIGNALLED
+    assert res.timed_out and res.returncode is None and res.kill_status == bp.KILL_TREE_SIGNALLED, format_child_output(res)
     assert b"tree started" in res.stdout, "output written before the timeout must be kept"
     assert pid_file.exists(), "grandchild must have started before the timeout"
     assert wait_dead(int(pid_file.read_text()), 15), "grandchild must be terminated with the tree"
@@ -256,7 +263,8 @@ def _assert_g11_live_fsync_barrier(tmp_path, monkeypatch, spawn_delay, disable_s
     finally:
         release.touch(exist_ok=True)
         thread.join(timeout=5)
-    assert not thread.is_alive() and len(result) == 1 and result[0].returncode == 0
+    assert not thread.is_alive() and len(result) == 1
+    assert_child_returncode(result[0], 0)
     assert b'DURABLE_EARLY' in capture.read_bytes() and b'DURABLE_LATE' in capture.read_bytes()
 
 
@@ -273,5 +281,5 @@ def test_g11_raw_capture_timeout_remains_nonzero(tmp_path):
     capture = tmp_path / 'time.raw'
     res = bp.run_bounded([PY, '-c', "import time; print('ALIVE',flush=True); time.sleep(12)"],
                          cwd=str(tmp_path), timeout=1, merge_stderr=True, capture_path=str(capture))
-    assert res.timed_out and res.returncode is None
+    assert res.timed_out and res.returncode is None, format_child_output(res)
     assert b'ALIVE' in capture.read_bytes()

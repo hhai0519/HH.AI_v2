@@ -16,6 +16,11 @@ REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
 import check_consistency as cc  # noqa: E402
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode  # noqa: E402
 
 
 def _run(cwd, *args):
@@ -585,8 +590,8 @@ def test_18_unreachable_but_existing_commit_fails():
         _commit(d, "c2")
         _run(d, "git", "branch", "-q", "-D", "side")
         # 物件仍在：cat-file 找得到
-        assert subprocess.run(["git", "cat-file", "-e", side + "^{commit}"],
-                              cwd=d).returncode == 0
+        assert_child_returncode(subprocess.run(["git", "cat-file", "-e", side + "^{commit}"],
+                                             cwd=d, capture_output=True), 0)
         fails, _ = cc.check_18_tag_integrity(d)
         assert any("無法由目前 HEAD 到達" in f for f in fails), fails
 

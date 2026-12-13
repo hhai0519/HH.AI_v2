@@ -1659,6 +1659,22 @@
      "unit_bytes": 1745
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0049.md",
+   "batch": "B117-TD161-BARE-RETURNCODE-R2-261213",
+   "checkpoint_oid": "eb1a2a9fbd082c7c26fd6d4d769ffa4c69c75aa1",
+   "file_sha256": "119aae7659eb80ffc63b4973f1ea1fc5277823ff8cb32e63e3b5b36895d7d709",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD177A-DOCKER-SANDBOX-R1-261208",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "5d5c0f8dfd7134729400e09d60c2c6b5009fbf65d577fbdc85148eb885c000b6",
+     "unit_bytes": 1793
+    }
+   ]
   }
  ]
 }

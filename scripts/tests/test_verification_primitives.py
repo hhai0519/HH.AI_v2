@@ -18,6 +18,11 @@ import urllib.parse
 from pathlib import Path
 
 import pytest
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode  # noqa: E402
 
 TOOL_PATH = Path(__file__).resolve().parent.parent / "verification_primitives.py"
 
@@ -588,7 +593,7 @@ def test_t1_count_match(tmp_path: Path) -> None:
     needle.write_bytes(b"apple\n")
 
     res = run_tool("count", "--target", str(target), "--needle-file", str(needle), "--expect", "2")
-    assert res.returncode == 0
+    assert_child_returncode(res, 0)
     data = json.loads(res.stdout.decode("ascii"))
     assert data["tool"] == "verification_primitives"
     assert data["version"] == 1
@@ -606,7 +611,7 @@ def test_t2_count_mismatch(tmp_path: Path) -> None:
     needle.write_bytes(b"apple\n")
 
     res = run_tool("count", "--target", str(target), "--needle-file", str(needle), "--expect", "1")
-    assert res.returncode == 1
+    assert_child_returncode(res, 1)
     data = json.loads(res.stdout.decode("ascii"))
     assert data["command"] == "count"
     assert data["status"] == "CANDIDATE_INVALID"
@@ -621,7 +626,7 @@ def test_t3_count_no_expect(tmp_path: Path) -> None:
     needle.write_bytes(b"apple\n")
 
     res = run_tool("count", "--target", str(target), "--needle-file", str(needle))
-    assert res.returncode == 0
+    assert_child_returncode(res, 0)
     data = json.loads(res.stdout.decode("ascii"))
     assert data["command"] == "count"
     assert data["status"] == "REPORT"
@@ -641,8 +646,8 @@ def test_t4_count_crlf_target_and_lf_target(tmp_path: Path) -> None:
     res_crlf = run_tool("count", "--target", str(target_crlf), "--needle-file", str(needle_lf))
     res_lf = run_tool("count", "--target", str(target_lf), "--needle-file", str(needle_lf))
 
-    assert res_crlf.returncode == 0
-    assert res_lf.returncode == 0
+    assert_child_returncode(res_crlf, 0)
+    assert_child_returncode(res_lf, 0)
     data_crlf = json.loads(res_crlf.stdout.decode("ascii"))
     data_lf = json.loads(res_lf.stdout.decode("ascii"))
 
@@ -664,8 +669,8 @@ def test_t5_needle_trailing_newline_strip(tmp_path: Path) -> None:
     res_single = run_tool("count", "--target", str(target), "--needle-file", str(needle_single))
     res_double = run_tool("count", "--target", str(target), "--needle-file", str(needle_double))
 
-    assert res_single.returncode == 0
-    assert res_double.returncode == 0
+    assert_child_returncode(res_single, 0)
+    assert_child_returncode(res_double, 0)
     data_single = json.loads(res_single.stdout.decode("ascii"))
     data_double = json.loads(res_double.stdout.decode("ascii"))
 
@@ -682,7 +687,7 @@ def test_t6_needle_has_bom_and_target_has_bom(tmp_path: Path) -> None:
     target_clean.write_bytes(b"pattern exists here\n")
 
     res_bom = run_tool("count", "--target", str(target_clean), "--needle-file", str(needle_bom))
-    assert res_bom.returncode == 2
+    assert_child_returncode(res_bom, 2)
     data_bom = json.loads(res_bom.stdout.decode("ascii"))
     assert data_bom["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
     assert data_bom["reason"] == "NEEDLE_HAS_BOM"
@@ -693,7 +698,7 @@ def test_t6_needle_has_bom_and_target_has_bom(tmp_path: Path) -> None:
     needle_clean.write_bytes(b"pattern\n")
 
     res_tb = run_tool("count", "--target", str(target_bom), "--needle-file", str(needle_clean))
-    assert res_tb.returncode == 0
+    assert_child_returncode(res_tb, 0)
     data_tb = json.loads(res_tb.stdout.decode("ascii"))
     assert data_tb["count"] == 1
 
@@ -706,13 +711,13 @@ def test_t7_count_error_conditions(tmp_path: Path) -> None:
     good_needle.write_bytes(b"test\n")
 
     res_utf8 = run_tool("count", "--target", str(bad_target), "--needle-file", str(good_needle))
-    assert res_utf8.returncode == 2
+    assert_child_returncode(res_utf8, 2)
     assert json.loads(res_utf8.stdout.decode("ascii"))["reason"] == "UTF8_DECODE_ERROR"
 
     # 2. FILE_READ_ERROR
     missing_target = tmp_path / "non_existent.txt"
     res_fnf = run_tool("count", "--target", str(missing_target), "--needle-file", str(good_needle))
-    assert res_fnf.returncode == 2
+    assert_child_returncode(res_fnf, 2)
     assert json.loads(res_fnf.stdout.decode("ascii"))["reason"] == "FILE_READ_ERROR"
 
     # 3. EMPTY_NEEDLE (empty file, only LF, or only CRLF)
@@ -722,19 +727,19 @@ def test_t7_count_error_conditions(tmp_path: Path) -> None:
     good_target.write_bytes(b"some content\n")
 
     res_empty = run_tool("count", "--target", str(good_target), "--needle-file", str(empty_needle))
-    assert res_empty.returncode == 2
+    assert_child_returncode(res_empty, 2)
     assert json.loads(res_empty.stdout.decode("ascii"))["reason"] == "EMPTY_NEEDLE"
 
     lf_only_needle = tmp_path / "lf_only.txt"
     lf_only_needle.write_bytes(b"\n")
     res_lf_only = run_tool("count", "--target", str(good_target), "--needle-file", str(lf_only_needle))
-    assert res_lf_only.returncode == 2
+    assert_child_returncode(res_lf_only, 2)
     assert json.loads(res_lf_only.stdout.decode("ascii"))["reason"] == "EMPTY_NEEDLE"
 
     crlf_only_needle = tmp_path / "crlf_only.txt"
     crlf_only_needle.write_bytes(b"\r\n")
     res_crlf_only = run_tool("count", "--target", str(good_target), "--needle-file", str(crlf_only_needle))
-    assert res_crlf_only.returncode == 2
+    assert_child_returncode(res_crlf_only, 2)
     assert json.loads(res_crlf_only.stdout.decode("ascii"))["reason"] == "EMPTY_NEEDLE"
 
 
@@ -756,7 +761,7 @@ def test_t8_near_production_encoding_cp950(tmp_path: Path) -> None:
     env["PYTHONUTF8"] = "0"
 
     res = run_tool("count", "--target", str(target), "--needle-file", str(needle), "--expect", "1", env=env)
-    assert res.returncode == 0
+    assert_child_returncode(res, 0)
     assert all(b < 128 for b in res.stdout)
     data = json.loads(res.stdout.decode("ascii"))
     assert data["status"] == "PASS"
@@ -774,7 +779,7 @@ def test_t9_sha256_behaviors(tmp_path: Path) -> None:
 
     # CRLF file: raw and lf sha256 differ
     res_crlf = run_tool("sha256", "--file", str(crlf_file))
-    assert res_crlf.returncode == 0
+    assert_child_returncode(res_crlf, 0)
     data_crlf = json.loads(res_crlf.stdout.decode("ascii"))
     assert data_crlf["sha256_raw"] != data_crlf["sha256_lf"]
     assert data_crlf["sha256_raw"] == hashlib.sha256(crlf_bytes).hexdigest()
@@ -782,13 +787,13 @@ def test_t9_sha256_behaviors(tmp_path: Path) -> None:
 
     # LF file: raw and lf sha256 are identical
     res_lf = run_tool("sha256", "--file", str(lf_file))
-    assert res_lf.returncode == 0
+    assert_child_returncode(res_lf, 0)
     data_lf = json.loads(res_lf.stdout.decode("ascii"))
     assert data_lf["sha256_raw"] == data_lf["sha256_lf"]
 
     # Expect mismatch -> exit 1 / CANDIDATE_INVALID
     res_mismatch = run_tool("sha256", "--file", str(crlf_file), "--expect-raw", "0" * 64)
-    assert res_mismatch.returncode == 1
+    assert_child_returncode(res_mismatch, 1)
     data_mm = json.loads(res_mismatch.stdout.decode("ascii"))
     assert data_mm["status"] == "CANDIDATE_INVALID"
 
@@ -796,13 +801,13 @@ def test_t9_sha256_behaviors(tmp_path: Path) -> None:
     raw_sha = data_crlf["sha256_raw"]
     lf_sha = data_crlf["sha256_lf"]
     res_match = run_tool("sha256", "--file", str(crlf_file), "--expect-raw", raw_sha, "--expect-lf", lf_sha)
-    assert res_match.returncode == 0
+    assert_child_returncode(res_match, 0)
     data_m = json.loads(res_match.stdout.decode("ascii"))
     assert data_m["status"] == "PASS"
 
     # Non-hex expect -> exit 2 / INVALID_EXPECT
     res_invalid_expect = run_tool("sha256", "--file", str(crlf_file), "--expect-raw", "not_a_valid_hex")
-    assert res_invalid_expect.returncode == 2
+    assert_child_returncode(res_invalid_expect, 2)
     data_ie = json.loads(res_invalid_expect.stdout.decode("ascii"))
     assert data_ie["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
     assert data_ie["reason"] == "INVALID_EXPECT"
@@ -847,7 +852,7 @@ def test_t10_git_diff_digest(tmp_path: Path) -> None:
 
     # 3. Run tool worktree mode
     res1 = run_tool("git-diff-digest", "--base", base_sha, "--repo-root", str(tmp_path))
-    assert res1.returncode == 0
+    assert_child_returncode(res1, 0)
     data1 = json.loads(res1.stdout.decode("ascii"))
     assert data1["status"] == "REPORT"
     assert data1["changed_paths"] == ["tracked.txt"]
@@ -879,7 +884,7 @@ def test_t10_git_diff_digest(tmp_path: Path) -> None:
 
     # 5. Continuous two runs yield identical results
     res2 = run_tool("git-diff-digest", "--base", base_sha, "--repo-root", str(tmp_path))
-    assert res2.returncode == 0
+    assert_child_returncode(res2, 0)
     data2 = json.loads(res2.stdout.decode("ascii"))
     assert data1 == data2
 
@@ -889,7 +894,7 @@ def test_t10_git_diff_digest(tmp_path: Path) -> None:
 
     # 7. Expect mismatch -> exit 1
     res_mismatch = run_tool("git-diff-digest", "--base", base_sha, "--expect", "0" * 64, "--repo-root", str(tmp_path))
-    assert res_mismatch.returncode == 1
+    assert_child_returncode(res_mismatch, 1)
     data_mm = json.loads(res_mismatch.stdout.decode("ascii"))
     assert data_mm["status"] == "CANDIDATE_INVALID"
 
@@ -903,14 +908,14 @@ def test_t10_git_diff_digest(tmp_path: Path) -> None:
         "--repo-root",
         str(tmp_path),
     )
-    assert res_match.returncode == 0
+    assert_child_returncode(res_match, 0)
     data_m = json.loads(res_match.stdout.decode("ascii"))
     assert data_m["status"] == "PASS"
 
     # 9. Cached mode
     subprocess.run(["git", "add", "tracked.txt"], cwd=tmp_path, check=True)
     res_cached = run_tool("git-diff-digest", "--base", base_sha, "--mode", "cached", "--repo-root", str(tmp_path))
-    assert res_cached.returncode == 0
+    assert_child_returncode(res_cached, 0)
     data_cached = json.loads(res_cached.stdout.decode("ascii"))
     assert data_cached["mode"] == "cached"
     assert data_cached["changed_paths"] == ["tracked.txt"]
@@ -924,26 +929,26 @@ def test_t10_git_diff_digest(tmp_path: Path) -> None:
         stderr=subprocess.PIPE,
     )
     res_head = run_tool("git-diff-digest", "--base", base_sha, "--mode", "head", "--repo-root", str(tmp_path))
-    assert res_head.returncode == 0
+    assert_child_returncode(res_head, 0)
     data_head = json.loads(res_head.stdout.decode("ascii"))
     assert data_head["mode"] == "head"
     assert data_head["changed_paths"] == ["tracked.txt"]
 
     # 11. INVALID_BASE -> exit 2
     res_inv = run_tool("git-diff-digest", "--base", "INVALID_BASE_HEX", "--repo-root", str(tmp_path))
-    assert res_inv.returncode == 2
+    assert_child_returncode(res_inv, 2)
     assert json.loads(res_inv.stdout.decode("ascii"))["reason"] == "INVALID_BASE"
 
     # 12. BASE_NOT_FOUND (non-existent commit) -> exit 2
     res_bnf = run_tool("git-diff-digest", "--base", "0" * 40, "--repo-root", str(tmp_path))
-    assert res_bnf.returncode == 2
+    assert_child_returncode(res_bnf, 2)
     assert json.loads(res_bnf.stdout.decode("ascii"))["reason"] == "BASE_NOT_FOUND"
 
     # 13. BASE_NOT_FOUND (non-repo directory) -> exit 2
     non_repo_dir = tmp_path / "non_repo_directory"
     non_repo_dir.mkdir()
     res_non_repo = run_tool("git-diff-digest", "--base", "a" * 40, "--repo-root", str(non_repo_dir))
-    assert res_non_repo.returncode == 2
+    assert_child_returncode(res_non_repo, 2)
     assert json.loads(res_non_repo.stdout.decode("ascii"))["reason"] == "BASE_NOT_FOUND"
 
 
@@ -955,7 +960,7 @@ def test_t11_multiline_crlf_normalization(tmp_path: Path) -> None:
     needle1.write_bytes(b"alpha\nbeta\n")
 
     res1 = run_tool("count", "--target", str(target1), "--needle-file", str(needle1), "--expect", "1")
-    assert res1.returncode == 0
+    assert_child_returncode(res1, 0)
     data1 = json.loads(res1.stdout.decode("ascii"))
     assert data1["status"] == "PASS"
     assert data1["count"] == 1
@@ -967,7 +972,7 @@ def test_t11_multiline_crlf_normalization(tmp_path: Path) -> None:
     needle2.write_bytes(b"alpha\r\nbeta\r\n")
 
     res2 = run_tool("count", "--target", str(target2), "--needle-file", str(needle2), "--expect", "1")
-    assert res2.returncode == 0
+    assert_child_returncode(res2, 0)
     data2 = json.loads(res2.stdout.decode("ascii"))
     assert data2["status"] == "PASS"
     assert data2["count"] == 1
@@ -994,7 +999,7 @@ def test_t12_non_utf8_diff(tmp_path: Path) -> None:
     f.write_bytes(non_utf8_payload)
 
     res = run_tool("git-diff-digest", "--base", base_sha, "--repo-root", str(repo_dir))
-    assert res.returncode == 0
+    assert_child_returncode(res, 0)
     data = json.loads(res.stdout.decode("ascii"))
 
     # Compute expected diff_sha256 from raw git diff bytes
@@ -1048,7 +1053,7 @@ def test_t13_non_ascii_output_digest(tmp_path: Path) -> None:
     env["PYTHONUTF8"] = "0"
 
     res = run_tool("git-diff-digest", "--base", base_sha, "--repo-root", str(repo_dir), env=env)
-    assert res.returncode == 0
+    assert_child_returncode(res, 0)
     assert all(b < 128 for b in res.stdout)
     data = json.loads(res.stdout.decode("ascii"))
     assert filename in data["changed_paths"]
@@ -1203,7 +1208,7 @@ def test_t14_ci_status_pass() -> None:
             "--max-attempts", "5",
             "--interval-seconds", "0",
         )
-        assert res.returncode == 0
+        assert_child_returncode(res, 0)
         data = json.loads(res.stdout.decode("ascii"))
         assert data["status"] == "PASS"
         assert data["command"] == "ci-status"
@@ -1294,7 +1299,7 @@ def test_t14_ci_status_pass() -> None:
             "--max-attempts", "5",
             "--interval-seconds", "0",
         )
-        assert res2.returncode == 0
+        assert_child_returncode(res2, 0)
         data2 = json.loads(res2.stdout.decode("ascii"))
         assert data2["status"] == "PASS"
         assert data2["attempts_used"] == 3
@@ -1340,7 +1345,7 @@ def test_t15_ci_status_candidate_invalid() -> None:
             "--max-attempts", "2",
             "--interval-seconds", "0",
         )
-        assert res1.returncode == 1
+        assert_child_returncode(res1, 1)
         data1 = json.loads(res1.stdout.decode("ascii"))
         assert data1["status"] == "CANDIDATE_INVALID"
         assert data1["run_conclusion"] == "failure"
@@ -1379,7 +1384,7 @@ def test_t15_ci_status_candidate_invalid() -> None:
             "--max-attempts", "2",
             "--interval-seconds", "0",
         )
-        assert res2.returncode == 1
+        assert_child_returncode(res2, 1)
         data2 = json.loads(res2.stdout.decode("ascii"))
         assert data2["status"] == "CANDIDATE_INVALID"
         assert data2["jobs"]["verify"]["conclusion"] == "failure"
@@ -1417,7 +1422,7 @@ def test_t15_ci_status_candidate_invalid() -> None:
             "--max-attempts", "2",
             "--interval-seconds", "0",
         )
-        assert res3.returncode == 1
+        assert_child_returncode(res3, 1)
         data3 = json.loads(res3.stdout.decode("ascii"))
         assert data3["status"] == "CANDIDATE_INVALID"
         assert data3["jobs"]["gateway-windows"] is None
@@ -1454,7 +1459,7 @@ def test_t16_ci_status_unable() -> None:
             "--max-attempts", "2",
             "--interval-seconds", "0",
         )
-        assert res1.returncode == 2
+        assert_child_returncode(res1, 2)
         data1 = json.loads(res1.stdout.decode("ascii"))
         assert data1["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
         assert data1["reason"] == "CI_PENDING_TIMEOUT"
@@ -1473,7 +1478,7 @@ def test_t16_ci_status_unable() -> None:
             "--max-attempts", "2",
             "--interval-seconds", "0",
         )
-        assert res2.returncode == 2
+        assert_child_returncode(res2, 2)
         data2 = json.loads(res2.stdout.decode("ascii"))
         assert data2["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
         assert data2["reason"] == "CI_PENDING_TIMEOUT"
@@ -1516,7 +1521,7 @@ def test_t16_ci_status_unable() -> None:
             "--max-attempts", "1",
             "--interval-seconds", "0",
         )
-        assert res3.returncode == 2
+        assert_child_returncode(res3, 2)
         data3 = json.loads(res3.stdout.decode("ascii"))
         assert data3["reason"] == "AMBIGUOUS_RUNS"
 
@@ -1577,7 +1582,7 @@ def test_t16_ci_status_unable() -> None:
             "--max-attempts", "1",
             "--interval-seconds", "0",
         )
-        assert res4.returncode == 0
+        assert_child_returncode(res4, 0)
         data4 = json.loads(res4.stdout.decode("ascii"))
         assert data4["status"] == "PASS"
         assert data4["run_id"] == 4004
@@ -1594,7 +1599,7 @@ def test_t16_ci_status_unable() -> None:
             "--max-attempts", "1",
             "--interval-seconds", "0",
         )
-        assert res5.returncode == 2
+        assert_child_returncode(res5, 2)
         data5 = json.loads(res5.stdout.decode("ascii"))
         assert data5["reason"] == "HTTP_ERROR"
         srv.state["status_code_override"] = None
@@ -1611,7 +1616,7 @@ def test_t16_ci_status_unable() -> None:
             "--max-attempts", "1",
             "--interval-seconds", "0",
         )
-        assert res6.returncode == 2
+        assert_child_returncode(res6, 2)
         data6 = json.loads(res6.stdout.decode("ascii"))
         assert data6["reason"] == "INVALID_RESPONSE"
         srv.state["raw_response_override"] = None
@@ -1628,7 +1633,7 @@ def test_t16_ci_status_unable() -> None:
             "--max-attempts", "1",
             "--interval-seconds", "0",
         )
-        assert res7.returncode == 2
+        assert_child_returncode(res7, 2)
         data7 = json.loads(res7.stdout.decode("ascii"))
         assert data7["reason"] == "INVALID_API_BASE"
         assert len(srv.state["recorded_requests"]) == 0
@@ -1644,7 +1649,7 @@ def test_t16_ci_status_unable() -> None:
             "--max-attempts", "1",
             "--interval-seconds", "0",
         )
-        assert res8.returncode == 2
+        assert_child_returncode(res8, 2)
         data8 = json.loads(res8.stdout.decode("ascii"))
         assert data8["reason"] == "INVALID_HEAD_SHA"
 
@@ -1748,7 +1753,7 @@ def test_t17_ci_status_reject_trailing_newline() -> None:
             "--max-attempts", "1",
             "--interval-seconds", "0",
         )
-        assert res_sha.returncode == 2
+        assert_child_returncode(res_sha, 2)
         data_sha = json.loads(res_sha.stdout.decode("ascii"))
         assert data_sha["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
         assert data_sha["reason"] == "INVALID_HEAD_SHA"
@@ -1766,7 +1771,7 @@ def test_t17_ci_status_reject_trailing_newline() -> None:
             "--max-attempts", "1",
             "--interval-seconds", "0",
         )
-        assert res_api.returncode == 2
+        assert_child_returncode(res_api, 2)
         data_api = json.loads(res_api.stdout.decode("ascii"))
         assert data_api["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
         assert data_api["reason"] == "INVALID_API_BASE"
@@ -1784,7 +1789,7 @@ def test_t17_ci_status_reject_trailing_newline() -> None:
             "--max-attempts", "1",
             "--interval-seconds", "0",
         )
-        assert res_repo.returncode == 2
+        assert_child_returncode(res_repo, 2)
         data_repo = json.loads(res_repo.stdout.decode("ascii"))
         assert data_repo["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
         assert data_repo["reason"] == "INVALID_ARGUMENT"

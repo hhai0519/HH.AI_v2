@@ -16,6 +16,11 @@ from scripts.validate_prompt_manifest import (
     parse_manifest_block,
     REQUIRED_KEYS,
 )
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode, assert_child_returncode_nonzero  # noqa: E402
 
 
 
@@ -308,7 +313,7 @@ def test_cli_file_mode(tmp_path):
         encoding="utf-8",
         env=utf8_child_env(),
     )
-    assert res.returncode == 0
+    assert_child_returncode(res, 0)
     assert "[PASS]" in res.stdout
 
 
@@ -321,7 +326,7 @@ def test_cli_stdin_mode():
         encoding="utf-8",
         env=utf8_child_env(),
     )
-    assert res.returncode == 0
+    assert_child_returncode(res, 0)
     assert "[PASS]" in res.stdout
 
 
@@ -336,7 +341,7 @@ def test_cli_fail_closed_mode(tmp_path):
         encoding="utf-8",
         env=utf8_child_env(),
     )
-    assert res.returncode != 0
+    assert_child_returncode_nonzero(res)
     assert "[FAIL]" in res.stderr
 
 

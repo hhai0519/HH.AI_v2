@@ -20,6 +20,11 @@ if SCRIPTS_DIR not in sys.path:
 
 import gate_runner  # noqa: E402
 from test_bounded_process import wait_dead  # noqa: E402
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode  # noqa: E402
 
 PY = gate_runner.PY
 
@@ -176,7 +181,7 @@ def test_cli_rejects_without_valid_task_prompt(tmp_path):
          "--stage", "PRECOMMIT", "--repo-root", str(tmp_path)],
         capture_output=True, text=True,
     )
-    assert proc.returncode == 1
+    assert_child_returncode(proc, 1)
     assert "CONTEXT_LOSS" in proc.stdout
     assert not (tmp_path / ".git" / "NO-PROMPT-1-local-gates.txt").exists()
 

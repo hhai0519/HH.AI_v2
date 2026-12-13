@@ -34,6 +34,11 @@ REPO_ROOT = os.path.abspath(os.path.join(SCRIPTS_DIR, ".."))
 
 import validate_prompt_manifest
 import governance_preflight
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode, assert_child_returncode_nonzero  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -520,7 +525,7 @@ def test_synthetic_unauthorized_main_push_rejected(synthetic_git_env):
 
     # Attempt to push to main without authorization
     res = subprocess.run(["git", "push", "origin", "main"], cwd=str(work_dir), capture_output=True, text=True)
-    assert res.returncode != 0
+    assert_child_returncode_nonzero(res)
     assert "PRE-PUSH BLOCK:" in res.stderr
     assert "Unauthorized main advancement" in res.stderr
 
@@ -549,7 +554,7 @@ def test_synthetic_authorized_exact_main_push_succeeds_and_single_use(synthetic_
         git_dir=str(work_dir / ".git")
     )
     res_wrong = subprocess.run(["git", "push", "origin", "main"], cwd=str(work_dir), capture_output=True, text=True)
-    assert res_wrong.returncode != 0
+    assert_child_returncode_nonzero(res_wrong)
 
     # Clean up rejected auth
     auth_file = work_dir / ".git" / "hhai-sensitive-push-auth.json"
@@ -576,7 +581,7 @@ def test_synthetic_authorized_exact_main_push_succeeds_and_single_use(synthetic_
     subprocess.run(["git", "add", "another.txt"], cwd=str(work_dir), check=True)
     subprocess.run(["git", "commit", "-m", "second commit"], cwd=str(work_dir), check=True)
     res_second = subprocess.run(["git", "push", "origin", "main"], cwd=str(work_dir), capture_output=True, text=True)
-    assert res_second.returncode != 0
+    assert_child_returncode_nonzero(res_second)
 
 
 def test_synthetic_remote_branch_deletion_authorization_and_guards(synthetic_git_env):
@@ -598,7 +603,7 @@ def test_synthetic_remote_branch_deletion_authorization_and_guards(synthetic_git
 
     # Attempt to delete remote branch WITHOUT authorization -> REJECTED
     res_unauth = subprocess.run(["git", "push", "origin", "--delete", "batch/to-delete"], cwd=str(work_dir), capture_output=True, text=True)
-    assert res_unauth.returncode != 0
+    assert_child_returncode_nonzero(res_unauth)
     assert "PRE-PUSH BLOCK:" in res_unauth.stderr
     assert "Unauthorized remote ref deletion" in res_unauth.stderr
 
@@ -608,7 +613,7 @@ def test_synthetic_remote_branch_deletion_authorization_and_guards(synthetic_git
 
     # Attempt to delete main -> ALWAYS REJECTED
     res_main_del = subprocess.run(["git", "push", "origin", "--delete", "main"], cwd=str(work_dir), capture_output=True, text=True)
-    assert res_main_del.returncode != 0
+    assert_child_returncode_nonzero(res_main_del)
     assert "PRE-PUSH BLOCK:" in res_main_del.stderr
     assert "refs/heads/main" in res_main_del.stderr
 
@@ -749,7 +754,7 @@ def test_cli_explicit_stdin_prompt_mode():
     except subprocess.TimeoutExpired:
         pipe_proc.kill()
         pytest.fail("--prompt-file - hung waiting for stdin EOF!")
-    assert pipe_proc.returncode == 1
+    assert_child_returncode(pipe_proc, 1)
 
 
 def test_cli_explicit_file_prompt_mode(tmp_path):
@@ -766,7 +771,7 @@ def test_cli_explicit_file_prompt_mode(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_ext.returncode == 1
+    assert_child_returncode(proc_ext, 1)
     assert "S1 CONTEXT_LOSS" in proc_ext.stderr
 
     # 2. Legitimate prompt at .git/<task-id>-prompt.txt succeeds
@@ -786,7 +791,7 @@ def test_cli_explicit_file_prompt_mode(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_rel.returncode == 0
+    assert_child_returncode(proc_rel, 0)
 
 
 def test_cli_prompt_binding_negative_controls(tmp_path):
@@ -801,7 +806,7 @@ def test_cli_prompt_binding_negative_controls(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_missing_task.returncode == 1
+    assert_child_returncode(proc_missing_task, 1)
     assert "S1 CONTEXT_LOSS" in proc_missing_task.stderr
     assert "--task-id is required" in proc_missing_task.stderr
 
@@ -818,7 +823,7 @@ def test_cli_prompt_binding_negative_controls(tmp_path):
     except subprocess.TimeoutExpired:
         pipe_proc.kill()
         pytest.fail("Missing --task-id hung waiting for stdin!")
-    assert pipe_proc.returncode == 1
+    assert_child_returncode(pipe_proc, 1)
 
     # 2. Unsafe ASCII task ID
     for bad_task in ["TASK/1", "../TASK", "TASK:1", "TASK ID"]:
@@ -827,7 +832,7 @@ def test_cli_prompt_binding_negative_controls(tmp_path):
             capture_output=True,
             text=True,
         )
-        assert proc_bad_task.returncode == 1
+        assert_child_returncode(proc_bad_task, 1)
         assert "S1 CONTEXT_LOSS" in proc_bad_task.stderr
 
     # 3. Contract task ID mismatch
@@ -836,7 +841,7 @@ def test_cli_prompt_binding_negative_controls(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_mismatch.returncode == 1
+    assert_child_returncode(proc_mismatch, 1)
     assert "S1 CONTEXT_LOSS" in proc_mismatch.stderr
 
     # 4. Synthetic brain / transcript path rejected without accessing real historical sessions
@@ -848,7 +853,7 @@ def test_cli_prompt_binding_negative_controls(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_brain.returncode == 1
+    assert_child_returncode(proc_brain, 1)
     assert "S1 CONTEXT_LOSS" in proc_brain.stderr
 
     # 5. Missing prompt file
@@ -857,7 +862,7 @@ def test_cli_prompt_binding_negative_controls(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_not_found.returncode == 1
+    assert_child_returncode(proc_not_found, 1)
     assert "S1 CONTEXT_LOSS" in proc_not_found.stderr
 
 
@@ -869,9 +874,9 @@ def test_cli_prompt_context_recovery_reread(tmp_path):
 
     cmd = [sys.executable, script_path, "--prompt-file", str(prompt_file), "--task-id", task_id, "--repo-root", str(repo_dir)]
     proc1 = subprocess.run(cmd, capture_output=True, text=True)
-    assert proc1.returncode == 0
+    assert_child_returncode(proc1, 0)
     proc2 = subprocess.run(cmd, capture_output=True, text=True)
-    assert proc2.returncode == 0
+    assert_child_returncode(proc2, 0)
 
 
 def test_cli_artifact_guard_positive_and_prewrite(tmp_path):
@@ -917,7 +922,7 @@ def test_cli_artifact_guard_negative_shapes(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_other.returncode == 1
+    assert_child_returncode(proc_other, 1)
     assert "S1 TASK_ARTIFACT_SCOPE" in proc_other.stderr
 
     # 2. Empty suffix (.git/<task-id>-)
@@ -927,7 +932,7 @@ def test_cli_artifact_guard_negative_shapes(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_empty.returncode == 1
+    assert_child_returncode(proc_empty, 1)
     assert "S1 TASK_ARTIFACT_SCOPE" in proc_empty.stderr
 
     # 3. Nested directory
@@ -939,7 +944,7 @@ def test_cli_artifact_guard_negative_shapes(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_nested.returncode == 1
+    assert_child_returncode(proc_nested, 1)
     assert "S1 TASK_ARTIFACT_SCOPE" in proc_nested.stderr
 
     # 4. Traversal escape
@@ -949,7 +954,7 @@ def test_cli_artifact_guard_negative_shapes(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_trav.returncode == 1
+    assert_child_returncode(proc_trav, 1)
     assert "S1 TASK_ARTIFACT_SCOPE" in proc_trav.stderr
 
     # 5. Trailing slash / directory destination
@@ -959,7 +964,7 @@ def test_cli_artifact_guard_negative_shapes(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_dir_dest.returncode == 1
+    assert_child_returncode(proc_dir_dest, 1)
     assert "S1 TASK_ARTIFACT_SCOPE" in proc_dir_dest.stderr
 
     # 6. Existing directory as artifact
@@ -970,7 +975,7 @@ def test_cli_artifact_guard_negative_shapes(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_dir_exist.returncode == 1
+    assert_child_returncode(proc_dir_exist, 1)
     assert "S1 TASK_ARTIFACT_SCOPE" in proc_dir_exist.stderr
 
 
@@ -1031,7 +1036,7 @@ def test_cli_symlink_traversal_counterexample_w2_f1(tmp_path):
             capture_output=True,
             text=True,
         )
-        assert proc_abs_escape.returncode == 1
+        assert_child_returncode(proc_abs_escape, 1)
         assert "S1 TASK_ARTIFACT_SCOPE" in proc_abs_escape.stderr
         assert sentinel_file.read_text(encoding="utf-8") == sentinel_content
 
@@ -1043,7 +1048,7 @@ def test_cli_symlink_traversal_counterexample_w2_f1(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_plain.returncode == 1
+    assert_child_returncode(proc_plain, 1)
     assert "S1 TASK_ARTIFACT_SCOPE" in proc_plain.stderr
 
     direct_parent_trav = f".git/../{task_id}-escape.txt"
@@ -1053,7 +1058,7 @@ def test_cli_symlink_traversal_counterexample_w2_f1(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_dir_parent.returncode == 1
+    assert_child_returncode(proc_dir_parent, 1)
     assert "S1 TASK_ARTIFACT_SCOPE" in proc_dir_parent.stderr
 
 
@@ -1080,7 +1085,7 @@ def test_cli_location_and_anchor_defenses(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_trav.returncode == 1
+    assert_child_returncode(proc_trav, 1)
     assert "S1 CONTEXT_LOSS" in proc_trav.stderr
 
     # 2. Prompt leaf symlink rejection
@@ -1096,7 +1101,7 @@ def test_cli_location_and_anchor_defenses(tmp_path):
             capture_output=True,
             text=True,
         )
-        assert proc_sym_prompt.returncode == 1
+        assert_child_returncode(proc_sym_prompt, 1)
         assert "S1 CONTEXT_LOSS" in proc_sym_prompt.stderr
     except OSError:
         pass
@@ -1136,7 +1141,7 @@ def test_cli_location_and_anchor_defenses(tmp_path):
             capture_output=True,
             text=True,
         )
-        assert proc_anchor.returncode == 1
+        assert_child_returncode(proc_anchor, 1)
         assert "S1 CONTEXT_LOSS" in proc_anchor.stderr
 
         proc_anchor_art = subprocess.run(
@@ -1145,7 +1150,7 @@ def test_cli_location_and_anchor_defenses(tmp_path):
             capture_output=True,
             text=True,
         )
-        assert proc_anchor_art.returncode == 1
+        assert_child_returncode(proc_anchor_art, 1)
         assert "S1 CONTEXT_LOSS" in proc_anchor_art.stderr
 
 
@@ -1179,7 +1184,7 @@ def test_cli_sentinel_containment_and_safe_diagnostics_w2_f2(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert p1_proc.returncode == 1
+    assert_child_returncode(p1_proc, 1)
     assert "S1 CONTEXT_LOSS" in p1_proc.stderr
     assert sentinel_alpha not in p1_proc.stdout
     assert sentinel_alpha not in p1_proc.stderr
@@ -1191,7 +1196,7 @@ def test_cli_sentinel_containment_and_safe_diagnostics_w2_f2(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert p1_art.returncode == 1
+    assert_child_returncode(p1_art, 1)
     assert "S1 CONTEXT_LOSS" in p1_art.stderr
     assert sentinel_alpha not in p1_art.stdout
     assert sentinel_alpha not in p1_art.stderr
@@ -1205,7 +1210,7 @@ def test_cli_sentinel_containment_and_safe_diagnostics_w2_f2(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert p2_proc.returncode == 1
+    assert_child_returncode(p2_proc, 1)
     assert "S1 CONTEXT_LOSS" in p2_proc.stderr
     assert sentinel_beta not in p2_proc.stdout
     assert sentinel_beta not in p2_proc.stderr
@@ -1215,7 +1220,7 @@ def test_cli_sentinel_containment_and_safe_diagnostics_w2_f2(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert p2_art.returncode == 1
+    assert_child_returncode(p2_art, 1)
     assert "S1 CONTEXT_LOSS" in p2_art.stderr
     assert sentinel_beta not in p2_art.stdout
     assert sentinel_beta not in p2_art.stderr
@@ -1229,7 +1234,7 @@ def test_cli_sentinel_containment_and_safe_diagnostics_w2_f2(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert p3_proc.returncode == 1
+    assert_child_returncode(p3_proc, 1)
     assert "S1 CONTEXT_LOSS" in p3_proc.stderr
     assert sentinel_gamma not in p3_proc.stdout
     assert sentinel_gamma not in p3_proc.stderr
@@ -1239,7 +1244,7 @@ def test_cli_sentinel_containment_and_safe_diagnostics_w2_f2(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert p3_art.returncode == 1
+    assert_child_returncode(p3_art, 1)
     assert "S1 CONTEXT_LOSS" in p3_art.stderr
     assert sentinel_gamma not in p3_art.stdout
     assert sentinel_gamma not in p3_art.stderr
@@ -1253,7 +1258,7 @@ def test_cli_sentinel_containment_and_safe_diagnostics_w2_f2(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert p4_proc.returncode == 1
+    assert_child_returncode(p4_proc, 1)
     assert "S1 CONTEXT_LOSS" in p4_proc.stderr
     assert sentinel_delta not in p4_proc.stdout
     assert sentinel_delta not in p4_proc.stderr
@@ -1263,7 +1268,7 @@ def test_cli_sentinel_containment_and_safe_diagnostics_w2_f2(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert p4_art.returncode == 1
+    assert_child_returncode(p4_art, 1)
     assert "S1 CONTEXT_LOSS" in p4_art.stderr
     assert sentinel_delta not in p4_art.stdout
     assert sentinel_delta not in p4_art.stderr
@@ -1275,7 +1280,7 @@ def test_cli_sentinel_containment_and_safe_diagnostics_w2_f2(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_valid.returncode == 0
+    assert_child_returncode(proc_valid, 0)
     assert "[GOVERNANCE PREFLIGHT PASS]" in proc_valid.stdout
 
     proc_art_valid = subprocess.run(
@@ -1283,7 +1288,7 @@ def test_cli_sentinel_containment_and_safe_diagnostics_w2_f2(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc_art_valid.returncode == 0
+    assert_child_returncode(proc_art_valid, 0)
     assert "[TASK ARTIFACT PASS]" in proc_art_valid.stdout
 
 
@@ -1317,7 +1322,7 @@ def test_cli_artifact_guard_reparse_junction_windows(tmp_path):
             capture_output=True,
             text=True,
         )
-        assert proc_junc.returncode == 1
+        assert_child_returncode(proc_junc, 1)
         assert "S1 TASK_ARTIFACT_SCOPE" in proc_junc.stderr
 
         # Check that file inside junction is rejected as nested/reparse escape
@@ -1327,7 +1332,7 @@ def test_cli_artifact_guard_reparse_junction_windows(tmp_path):
             capture_output=True,
             text=True,
         )
-        assert proc_junc_file.returncode == 1
+        assert_child_returncode(proc_junc_file, 1)
         assert "S1 TASK_ARTIFACT_SCOPE" in proc_junc_file.stderr
 
     # Test symlink rejection if symlinks supported
@@ -1341,7 +1346,7 @@ def test_cli_artifact_guard_reparse_junction_windows(tmp_path):
             capture_output=True,
             text=True,
         )
-        assert proc_sym.returncode == 1
+        assert_child_returncode(proc_sym, 1)
         assert "S1 TASK_ARTIFACT_SCOPE" in proc_sym.stderr
     except OSError:
         pass
@@ -1363,7 +1368,7 @@ def test_cli_failure_output_sentinel_containment(tmp_path):
         capture_output=True,
         text=True,
     )
-    assert proc.returncode == 1
+    assert_child_returncode(proc, 1)
     # Check that sentinel is never dumped in stdout or stderr
     assert sentinel not in proc.stdout
     assert sentinel not in proc.stderr
@@ -1404,7 +1409,7 @@ def test_cli_help():
         text=True,
         timeout=2.0,
     )
-    assert proc.returncode == 0
+    assert_child_returncode(proc, 0)
     assert "--prompt-file" in proc.stdout
     assert "--check-task-artifact" in proc.stdout
     assert "--verify-push" in proc.stdout

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""TD-156 checklist + TD-158 (R1/R2/Q2 + A1-A8) cross-platform unit tests (0 skips)."""
+"""TD-156 + TD-158 (A1-A8) + TD-186 (C3 S_ISREG/A9 mock & real mkfifo skipped only on Windows)."""
 
 from __future__ import annotations
 
@@ -490,3 +490,54 @@ def test_reply_time_without_utc_offset_and_cli_argument_requirements(tmp_path: P
     assert "RUN_REPORT_GATE FAIL REPLY_UNREADABLE" in capsys.readouterr().out
     assert rrg.main(["check", "--recv-time", RECV_ISO, "--reply", str(tmp_path / "none.md")]) == 1
     assert "RUN_REPORT_GATE FAIL REPLY_UNREADABLE" in capsys.readouterr().out
+
+
+def test_non_regular_fifo_rejected_before_read_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """C3 / A9: Non-regular file (FIFO mock) fails with RUN_REPORT_UNREADABLE before read_bytes()."""
+    rr_p = _write_rr(tmp_path)
+    orig_lstat = Path.lstat
+    orig_read_bytes = Path.read_bytes
+
+    def _fifo_lstat(self: Path):
+        if self == rr_p:
+            return types.SimpleNamespace(st_mode=stat.S_IFIFO | 0o600, st_file_attributes=0)
+        return orig_lstat(self)
+
+    def _forbid_read(self: Path) -> bytes:
+        if self == rr_p:
+            raise AssertionError("read_bytes() must NOT be called on non-regular FIFO path")
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, "lstat", _fifo_lstat)
+    monkeypatch.setattr(Path, "read_bytes", _forbid_read)
+    with pytest.raises(rrg.GateError) as exc:
+        rrg.validate_run_report_file(rr_p)
+    assert str(exc.value) == "RUN_REPORT_UNREADABLE"
+    monkeypatch.undo()
+
+    def _fail_read(self: Path) -> bytes:
+        if self == rr_p:
+            raise PermissionError("denied")
+        return orig_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", _fail_read)
+    with pytest.raises(rrg.GateError) as exc_io:
+        rrg.validate_run_report_file(rr_p)
+    assert str(exc_io.value) == "RUN_REPORT_UNREADABLE"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX mkfifo only")
+def test_real_posix_mkfifo_rejected_without_blocking(tmp_path: Path) -> None:
+    """C3(2): Real POSIX named pipe fails closed quickly in a subprocess with timeout=5."""
+    fifo_p = tmp_path / VALID_RR_NAME
+    os.mkfifo(fifo_p)
+    proc = subprocess.run(
+        [
+            sys.executable, "-B", str(REPO_ROOT / "scripts" / "run_report_gate.py"),
+            "check", "--recv-time", RECV_ISO, "--reply-time", "2026-12-11T12:05:00+08:00",
+            "--run-report", str(fifo_p),
+        ],
+        cwd=str(tmp_path), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
+    )
+    assert_child_returncode(proc, 1)
+    assert "RUN_REPORT_GATE FAIL RUN_REPORT_UNREADABLE" in proc.stdout

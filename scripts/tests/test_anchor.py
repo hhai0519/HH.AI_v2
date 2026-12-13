@@ -5,6 +5,11 @@ import pytest
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 from anchor import extract_anchor
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode  # noqa: E402
 
 ANCHOR_PY = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "anchor.py"))
 
@@ -21,7 +26,7 @@ def test_anchor_unique_positive(tmp_path):
 
     # 測試 CLI
     res = subprocess.run([sys.executable, ANCHOR_PY, str(f), "2", "2"], capture_output=True, text=True, encoding="utf-8")
-    assert res.returncode == 0
+    assert_child_returncode(res, 0)
     assert "count: 1" in res.stdout
     assert "unique anchor line" in res.stdout
 
@@ -35,7 +40,7 @@ def test_anchor_duplicate_negative(tmp_path):
     assert data["count"] == 2
 
     res = subprocess.run([sys.executable, ANCHOR_PY, str(f), "1", "1"], capture_output=True, text=True, encoding="utf-8")
-    assert res.returncode == 1
+    assert_child_returncode(res, 1)
     assert "錨點不唯一（count=2）" in res.stderr
 
 
@@ -45,14 +50,14 @@ def test_anchor_out_of_bounds_negative(tmp_path):
     f.write_text("line one\nline two\n", encoding="utf-8")
 
     res = subprocess.run([sys.executable, ANCHOR_PY, str(f), "1", "10"], capture_output=True, text=True, encoding="utf-8")
-    assert res.returncode == 2
+    assert_child_returncode(res, 2)
     assert "越界" in res.stderr
 
     res_zero = subprocess.run([sys.executable, ANCHOR_PY, str(f), "0", "1"], capture_output=True, text=True, encoding="utf-8")
-    assert res_zero.returncode == 2
+    assert_child_returncode(res_zero, 2)
 
     res_reverse = subprocess.run([sys.executable, ANCHOR_PY, str(f), "2", "1"], capture_output=True, text=True, encoding="utf-8")
-    assert res_reverse.returncode == 2
+    assert_child_returncode(res_reverse, 2)
 
 
 def test_anchor_no_trailing_newline(tmp_path):

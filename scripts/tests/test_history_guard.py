@@ -25,6 +25,11 @@ sys.path.insert(0, os.path.join(REPO_ROOT, "scripts"))
 
 import check_consistency as cc  # noqa: E402
 import history_guard as hg  # noqa: E402
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode  # noqa: E402
 
 PH = hg.placeholder
 
@@ -766,18 +771,22 @@ def test_cli_reports_fixed_lines_and_exit_codes(repo):
     script = os.path.join(REPO_ROOT, "scripts", "history_guard.py")
     ok = subprocess.run([sys.executable, script, "--repo", repo.root, "--base", base, "--target", head],
                         capture_output=True, text=True, encoding="utf-8")
-    assert ok.returncode == 0 and ok.stdout.splitlines()[-1] == "HISTORY_GUARD PASS"
+    assert_child_returncode(ok, 0)
+    assert ok.stdout.splitlines()[-1] == "HISTORY_GUARD PASS"
     bad = subprocess.run([sys.executable, script, "--repo", repo.root, "--base", head, "--target", base],
                          capture_output=True, text=True, encoding="utf-8")
-    assert bad.returncode == 1 and bad.stdout.splitlines()[-1] == "HISTORY_GUARD FAIL"
+    assert_child_returncode(bad, 1)
+    assert bad.stdout.splitlines()[-1] == "HISTORY_GUARD FAIL"
     assert any(line.startswith("FAIL HISTORY_BASE_NOT_ANCESTOR") for line in bad.stdout.splitlines())
     with tempfile.TemporaryDirectory() as d:
         none = subprocess.run([sys.executable, script, "--repo", d, "--base", "x", "--target", "y"],
                               capture_output=True, text=True, encoding="utf-8")
-    assert none.returncode == 1 and "FAIL HISTORY_NOT_GIT_REPO" in none.stdout
+    assert_child_returncode(none, 1)
+    assert "FAIL HISTORY_NOT_GIT_REPO" in none.stdout
     nested = subprocess.run([sys.executable, script, "--repo", os.path.join(repo.root, "docs"), "--base", base,
                              "--target", head], capture_output=True, text=True, encoding="utf-8")
-    assert nested.returncode == 1 and "FAIL HISTORY_ROOT_NOT_TOPLEVEL" in nested.stdout
+    assert_child_returncode(nested, 1)
+    assert "FAIL HISTORY_ROOT_NOT_TOPLEVEL" in nested.stdout
 
 # G4 C7: real prior-incident shapes must be rejected by the production detector,
 # not by a test-only assertion. Old history before activation remains valid.
@@ -921,7 +930,8 @@ def test_c7_formal_entries_pass_compliant_batch(c7repo):
     script = os.path.join(REPO_ROOT, "scripts", "history_guard.py")
     ok = subprocess.run([sys.executable, script, "--repo", c7repo.root, "--base", base, "--target", head],
                         capture_output=True, text=True, encoding="utf-8")
-    assert ok.returncode == 0 and ok.stdout.splitlines()[-1] == "HISTORY_GUARD PASS"
+    assert_child_returncode(ok, 0)
+    assert ok.stdout.splitlines()[-1] == "HISTORY_GUARD PASS"
 
 
 def test_c7_formal_entries_reject_stale_taskboard_before_and_after_commit(c7repo):
@@ -931,13 +941,15 @@ def test_c7_formal_entries_reject_stale_taskboard_before_and_after_commit(c7repo
     worktree = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "history_guard.py"),
                                "--repo", c7repo.root, "--base", base, "--target", "WORKTREE"],
                               capture_output=True, text=True, encoding="utf-8")
-    assert worktree.returncode == 1 and "FAIL C7_LAST_UPDATE_STALE" in worktree.stdout
+    assert_child_returncode(worktree, 1)
+    assert "FAIL C7_LAST_UPDATE_STALE" in worktree.stdout
     head = c7repo.commit("c1")
     assert _fail_codes(hg.check_repo(c7repo.root)[0]) == ["C7_LAST_UPDATE_STALE"]
     committed = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "scripts", "history_guard.py"),
                                 "--repo", c7repo.root, "--base", base, "--target", head],
                                capture_output=True, text=True, encoding="utf-8")
-    assert committed.returncode == 1 and committed.stdout.splitlines()[-1] == "HISTORY_GUARD FAIL"
+    assert_child_returncode(committed, 1)
+    assert committed.stdout.splitlines()[-1] == "HISTORY_GUARD FAIL"
     assert "FAIL C7_LAST_UPDATE_STALE" in committed.stdout
 
 

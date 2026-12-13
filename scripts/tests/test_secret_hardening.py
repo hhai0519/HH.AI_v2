@@ -25,6 +25,11 @@ if SCRIPTS_DIR not in sys.path:
 import secret_presence
 import secret_scan
 import install_git_hooks
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode, assert_child_returncode_nonzero  # noqa: E402
 
 
 # ---------------------------------------------------------------------------
@@ -350,7 +355,7 @@ def test_scan_staged_mode_reads_index_blob_not_working_tree(tmp_path):
         capture_output=True,
         text=True
     )
-    assert proc.returncode == 0
+    assert_child_returncode(proc, 0)
     assert "SECRET_SCAN PASS mode=STAGED" in proc.stdout
 
     # Now stage the leak -> staged scan must block
@@ -361,7 +366,7 @@ def test_scan_staged_mode_reads_index_blob_not_working_tree(tmp_path):
         capture_output=True,
         text=True
     )
-    assert proc2.returncode == 1
+    assert_child_returncode(proc2, 1)
     assert "SECRET_SCAN BLOCK" in proc2.stdout
     # Safe output: never prints the secret value
     assert leaked not in proc2.stdout
@@ -393,7 +398,7 @@ def test_scan_staged_deleted_file_does_not_fail(tmp_path):
         capture_output=True,
         text=True
     )
-    assert proc.returncode == 0
+    assert_child_returncode(proc, 0)
     assert "SECRET_SCAN PASS mode=STAGED" in proc.stdout
 
 
@@ -429,7 +434,7 @@ def test_scan_tracked_mode_detects_tracked_leak(tmp_path):
         capture_output=True,
         text=True
     )
-    assert proc.returncode == 1
+    assert_child_returncode(proc, 1)
     assert "SECRET_SCAN BLOCK detector=GITHUB_CREDENTIAL" in proc.stdout
     assert raw_token not in proc.stdout
 
@@ -483,7 +488,7 @@ def test_hook_installer_and_execution_lifecycle(tmp_path):
         capture_output=True,
         text=True
     )
-    assert proc_check_init.returncode != 0
+    assert_child_returncode_nonzero(proc_check_init)
 
     # B. Install hooks
     proc_install = subprocess.run(
@@ -492,7 +497,7 @@ def test_hook_installer_and_execution_lifecycle(tmp_path):
         capture_output=True,
         text=True
     )
-    assert proc_install.returncode == 0
+    assert_child_returncode(proc_install, 0)
     assert "HOOK_INSTALL PASS" in proc_install.stdout
 
     # C. Check passes after install
@@ -502,7 +507,7 @@ def test_hook_installer_and_execution_lifecycle(tmp_path):
         capture_output=True,
         text=True
     )
-    assert proc_check_post.returncode == 0
+    assert_child_returncode(proc_check_post, 0)
     assert "HOOK_CHECK PASS" in proc_check_post.stdout
 
     # D. Test --check fails when hook file is missing
@@ -514,7 +519,7 @@ def test_hook_installer_and_execution_lifecycle(tmp_path):
         capture_output=True,
         text=True
     )
-    assert proc_missing.returncode != 0
+    assert_child_returncode_nonzero(proc_missing)
     assert "HOOK_CHECK FAIL" in proc_missing.stderr
 
     # E. Test --check fails when hook path is a directory rather than regular file
@@ -525,7 +530,7 @@ def test_hook_installer_and_execution_lifecycle(tmp_path):
         capture_output=True,
         text=True
     )
-    assert proc_dir.returncode != 0
+    assert_child_returncode_nonzero(proc_dir)
     assert "HOOK_CHECK FAIL" in proc_dir.stderr
     hook_dest.rmdir()
 
@@ -545,7 +550,7 @@ def test_hook_installer_and_execution_lifecycle(tmp_path):
             capture_output=True,
             text=True
         )
-        assert proc_no_x.returncode != 0
+        assert_child_returncode_nonzero(proc_no_x)
         assert "HOOK_CHECK FAIL" in proc_no_x.stderr
 
         # --install restores executable permissions on POSIX
@@ -555,7 +560,7 @@ def test_hook_installer_and_execution_lifecycle(tmp_path):
             capture_output=True,
             text=True
         )
-        assert proc_reinstall.returncode == 0
+        assert_child_returncode(proc_reinstall, 0)
         assert "HOOK_INSTALL PASS" in proc_reinstall.stdout
 
         proc_check_restored = subprocess.run(
@@ -564,7 +569,7 @@ def test_hook_installer_and_execution_lifecycle(tmp_path):
             capture_output=True,
             text=True
         )
-        assert proc_check_restored.returncode == 0
+        assert_child_returncode(proc_check_restored, 0)
         assert "HOOK_CHECK PASS" in proc_check_restored.stdout
 
     # G. Global git config is unchanged
@@ -889,4 +894,3 @@ def test_remote_metadata_safety_no_credential_fallback():
     # Negative: attempting credential read / token fallback fails closed
     with pytest.raises(PermissionError, match="strictly forbidden"):
         resolve_ci_metadata(None, allow_credential_read=True)
-

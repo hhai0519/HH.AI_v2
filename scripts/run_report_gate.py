@@ -156,9 +156,10 @@ def _read_safe_utf8_file(path, *, missing_code, unreadable_code, bom_code):
     p = Path(os.fspath(path))
     _require(not _has_reparse_or_symlink(p), unreadable_code)
     try:
-        p.lstat()
+        st = p.lstat()
     except OSError:
         raise GateError(missing_code) from None
+    _require(stat.S_ISREG(st.st_mode), unreadable_code)
     try:
         raw = p.read_bytes()
     except OSError:

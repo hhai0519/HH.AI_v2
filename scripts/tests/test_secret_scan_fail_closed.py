@@ -20,6 +20,11 @@ if SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, SCRIPTS_DIR)
 
 import secret_scan  # noqa: E402
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode  # noqa: E402
 
 ALNUM = "Ab3Kq9Zx7Lm2Np5Rt8Vw1Yc4Hd6Jf0GsBn7Mc2Xe5Wr8Ty1Ui4Op6As3Df9Gh0Jk"
 assert len(ALNUM) == 64
@@ -210,6 +215,6 @@ def test_cli_read_error_blocks_without_content(repo):
                               cwd=repo, capture_output=True, text=True)
     finally:
         os.chmod(repo / "g.txt", 0o644)
-    assert proc.returncode == 1
+    assert_child_returncode(proc, 1)
     assert "SECRET_SCAN BLOCK detector=SCAN_READ_ERROR path=g.txt line=0" in proc.stdout
     assert "hello" not in proc.stdout

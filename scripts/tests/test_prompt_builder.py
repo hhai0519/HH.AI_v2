@@ -24,6 +24,11 @@ if SCRIPTS_DIR not in sys.path:
 
 import batch_runner as br  # noqa: E402
 import prompt_builder as pb  # noqa: E402
+import os as _td161_os
+import sys as _td161_sys
+if _td161_os.path.dirname(_td161_os.path.abspath(__file__)) not in _td161_sys.path:
+    _td161_sys.path.insert(0, _td161_os.path.dirname(_td161_os.path.abspath(__file__)))
+from test_child_pytest_helper import assert_child_returncode  # noqa: E402
 
 TASK = "UNIT-BUILD-R1-261009"
 
@@ -1207,7 +1212,7 @@ def test_auto_production_r2_cli_error_is_fixed_code(tmp_path, repo):
     res = subprocess.run([sys.executable, str(Path(pb.__file__)), 'auto-production',
                           '--repo', str(root), '--definition', str(f), '--out-dir', str(out)],
                          text=True, capture_output=True, timeout=45)
-    assert res.returncode == 1
+    assert_child_returncode(res, 1)
     assert res.stdout.strip() == 'PROMPT_BUILDER FAIL PRODUCTION_OUTPUT_EXISTS'
     assert not res.stderr.strip()
     assert (out/'authors.json').read_text() == 'UNTOUCHED'
