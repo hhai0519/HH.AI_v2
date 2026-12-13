@@ -1,5 +1,5 @@
 {
-  "base_head": "918021d",
+  "base_head": "3ba02f0",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 470,
-      "sha256": "7cb1f12b0043af9cf4300fde747dd7ded423bf6dadf37003aa5133d2c32d2aec"
+      "lines": 471,
+      "sha256": "b16c57fa2d03c07ad331ca9b35dbe0a35cbcbd979390d86627c1053a5c125e17"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 440,
-      "sha256": "72211a12a5bd40c3321535db3c059fc0268e4eed3b19a4a0602bae6fd403a17f"
+      "lines": 441,
+      "sha256": "a4102cf340d34e8cae16723149859f713ca1426346c9fa4fe0b21ce6e157e940"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "e12136e05616822fd85405641f6cf65f5c678ca3d2ac81499971ccc672a8df4d"
+      "sha256": "9cfea17cc4b884a1ac6e935303c524eb544936d2fc7d722f66c8513ae8a73f5b"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 249,
-      "sha256": "bed9cf36ae73eb5cc15dfc49c6e3be313ee686c5c033b9f4f51ba8635c9a8622"
+      "lines": 253,
+      "sha256": "3ef843ae7f8c16f39d22535238aea37221e19f55d68956b57123bb1e648d4836"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6533,
-      "sha256": "3ab807f5ae6c9528ad122ba7a462e7e20771e0cfdeeabab9f2522fc9c1b0661c"
+      "lines": 6534,
+      "sha256": "c211b2b1e99147033527c7690e8a04985b79c919c60165c8a1ae0a88727ab565"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1221,8 +1221,8 @@
         "# The work tree must show no file change for this long before a native_preview batch may start (formerly the",
         "# hand-run PRESTART block C): an IDE or another tool that still writes into the tree makes the run unsafe."
       ],
-      "lines": 2413,
-      "sha256": "8c36a27f87e0e2dc1c71af88b1ab07e0d07aa02a3db9f37642b01c4fa413ed25"
+      "lines": 2642,
+      "sha256": "3009cc75a5d318079c6c284e01734a6783c7905b7c2df67b7304c50680a738c9"
     },
     "scripts/batch_sim.py": {
       "fences": 0,
@@ -1353,8 +1353,8 @@
         "# -- G3 R2 TD-103: Downloads precheck, safe-create staging, verify & formatting --------------------------",
         "# -- verify-reply and G3 R2 TD-036 two-layer reply composer/structure verifier ----------------------------"
       ],
-      "lines": 1111,
-      "sha256": "e73b32d04ed5274c74782a9308fd6918495ebb8a0c9c6f2bc020a8d198e0d160"
+      "lines": 1117,
+      "sha256": "88a74057ba417a83e6e09cc7b556dc2167dce6cf785dba9afed7c4eeae9a3c04"
     },
     "scripts/diff_ast_mutate.py": {
       "fences": 0,
@@ -1568,8 +1568,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 282,
-      "sha256": "98b9f980a7dd6dda99a66c00d46521938f7969cdbd6cd638e427a0ed6948ee07"
+      "lines": 301,
+      "sha256": "befb164fb5ecd5d98ed21b8d132738eb0e44119e6e690228f5bc6871682d47f5"
     },
     "scripts/readonly_probe.py": {
       "fences": 0,
@@ -1590,8 +1590,8 @@
         "# name -> (prefix, exact format, positions of commit SHAs, positions of file SHA-256)",
         "# Alpha 1 lines a bounded gate step can leave in an S1 reply: the grouped gate 4 result and the timeout progress."
       ],
-      "lines": 780,
-      "sha256": "bf92b59e68185112c0c70d0ada053b6708a298261ba79eebacfa44a220df5f05"
+      "lines": 781,
+      "sha256": "6b924128b16a0311785fcfddd20108a019a4390381df79d1ba0a3fd96a1aa70e"
     },
     "scripts/run_report_gate.py": {
       "fences": 0,
@@ -1845,8 +1845,8 @@
         "# G5-b2: a runner update stops the run once; the 210 s idle check of a native_preview batch is part of run",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 3244,
-      "sha256": "89a8ebfbb60b74d9fafb1584c9a25d69fa2d177cde6e051b26ea06d5947c5b76"
+      "lines": 3248,
+      "sha256": "14e854a7a93bbc5a7df8be46c52492cc09b3e59c8e223a05a6aaa3de12d2a310"
     },
     "scripts/tests/test_batch_sim.py": {
       "fences": 0,
@@ -2093,8 +2093,8 @@
         "# ---- block 1 in a real PowerShell (Windows PowerShell 5.1 on Windows) ----------------------------------------",
         "# ---- pre-execution sequence of a native_preview production (PRESTART.txt, TD-131 M2A + TD-026) --------------"
       ],
-      "lines": 688,
-      "sha256": "3d46b140e6512a01105643715f354249fd83a34439368fe48a67c6a844058943"
+      "lines": 708,
+      "sha256": "34f9aeb92adcd84a3fa8c24a5df0306422308531c9ea2f78095675f45dce7793"
     },
     "scripts/tests/test_delivery_pack_r1.py": {
       "fences": 0,
@@ -2712,6 +2712,14 @@
       "lines": 217,
       "sha256": "e36269dbb795aa6ca647e34dc75d96b25c5a2a574b0e587897b38da289e6dfaa"
     },
+    "scripts/tests/test_td188_sync_guard.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-"
+      ],
+      "lines": 771,
+      "sha256": "717b6351e67cf45c1b84f471cb02ac2bf711933eebccb9431a83dec0bd21a668"
+    },
     "scripts/tests/test_todo_ledger_check.py": {
       "fences": 0,
       "headings": [
@@ -2879,7 +2887,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-12T16:54:11Z",
+  "generated_at": "2026-12-13T07:21:02Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

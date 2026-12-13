@@ -38,3 +38,8 @@ Executor 立即停止，保留本批 .git 證據和 %TEMP% 目錄，將 runner �
 
 - **固定帶工作區旗標（`M-261211-1838-SO-1 O1`）**：`TD-184` 之固定工作區比對與存在性檢核只在傳入旗標時生效，故自本批晉級後的下一批起，審查官於 repo 外之交付腳本，呼叫 `scripts/delivery_pack.py` 的 `build`、`render-reply` 與 `verify-reply` 時固定帶 `--expected-workspace C:\Users\HH.AI_260806\Desktop\HH.AI_v2_W2`，其中 `build` 與 `render-reply` 另帶 `--require-workspace-exists`；不帶旗標時只剩使用者根目錄陷阱會無條件攔截。本批交付 Executor 時所用之工具仍為 Base 版，不適用。
 - **接續 RUN-REPORT 檢查**：`render-reply` 之後，交付腳本另行執行 `python scripts/run_report_gate.py check --recv-time <收件時間> --reply <回覆檔> [--run-report <RUN-REPORT 檔>]`（契約見 `docs/ops/aud-pipeline.md`），結果非 `PASS` 即不得交付。
+
+## PRESTART 雲端硬碟同步與 W2 `desktop.ini` 檢查（`TD-188`／`D-GDRIVE-261212=B`）
+
+- **關閉 Google 雲端硬碟桌面版前置**：每次 Executor 執行或審查官預查／`delivery_pack` 前須完全結束 `GoogleDriveFS*` 行程，不得僅按暫停；`prestart_ready_block` 會在 `$ap` 檢查後、`$ws` Git 檢查前偵測 `GoogleDriveFS*`（失敗碼 `SYNC_CLIENT_RUNNING`）及掃描 `$ws` 是否含 `desktop.ini`。
+- **失敗關閉掃描錯誤**：`desktop.ini` 掃描採用 `-ErrorAction Continue -ErrorVariable iniErr`（嚴禁 `SilentlyContinue`），任一目錄存取錯誤立即擲回 `W2_DESKTOP_INI_SCAN_FAILED`，發現檔案則擲回 `W2_DESKTOP_INI_FOUND`。

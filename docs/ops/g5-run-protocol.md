@@ -79,3 +79,10 @@
 ## 8. 測試與證據
 
 位置判定、續跑、鎖、符號連結、中斷、主程式分派與 RUNNER_UPDATED、閒置檢查的測試在 `scripts/tests/test_batch_runner.py`（名稱含 `test_g5b_` 與 `test_g5b2_`）；以 run 演練的批次模擬與日誌格式在 `scripts/tests/test_batch_sim.py`、`scripts/tests/test_native_preview.py`；命令清單與固定文字在 `scripts/tests/test_prompt_builder.py`；PRESTART 在 `scripts/tests/test_delivery_pack.py`。
+
+## 9. 環境同步衛生守衛與寫前乾淨拒絕（`TD-188`／`C1`–`C4`）
+
+- **行程探針正向自檢（`C1`）**：`check_sync_client_stopped` 透過 Win32 `CreateToolhelp32Snapshot`（顯式 `HANDLE`／`dwSize`／`ERROR_NO_MORE_FILES == 18` 與 `CloseHandle`）或 `/proc/<pid>/comm` 列舉行程，強制確認包含目前 `os.getpid()`，缺漏或錯誤一律 `SYNC_CLIENT_PROBE_FAILED`，發現 `GoogleDriveFS` 前綴一律 `SYNC_CLIENT_RUNNING`。
+- **工作樹同步衛生（`C2`）**：`check_worktree_sync_hygiene` 跳過 `.venv` 與 `node_modules`，對每個目錄與檔案改以 `os.lstat`（不採 Windows `DirEntry.stat()`）、`os.walk(..., onerror=...)` fail-closed，阻擋 `W2_DESKTOP_INI_FOUND`、非 `.git/objects/` `st_nlink != 1`（`W2_HARDLINK_FOUND`）、`S_ISLNK`／`st_reparse_tag`／`0x400` reparse／junction（`W2_REPARSE_FOUND` 且不往下走）、`git fsck` 損毀（`W2_GIT_FSCK_FAILED`）或逾時（`W2_GIT_FSCK_TIMEOUT`），並輸出 `SYNC_HYGIENE_OK`／`SYNC_HYGIENE_SLOW`（`budget_sec=30.0`）。
+- **寫產物前乾淨拒絕（`C3`）**：`prompt_intake` 寫入 `.git/<TASK_ID>-prompt.txt` 前、`run_all` 開鎖前與 `main` 在 `control is None` 呼叫 `precontrol_start_guard` 前，若環境前置失敗則印 `PRECONDITION_REFUSED CODE=…`／`RUN_REFUSED CODE=…` 並回傳非零（不建立 `.git/<TASK_ID>-*` 產物），排除環境問題後得以相同 `TASK_ID` 重跑而不觸發 `TARGET_EXISTS`；執行中途 `save_control` 仍維持標準 `Halt`/`S1`，`write_new_artifact` 與 `save_control` 寫後即時驗證 `_verify_regular_unlinked_file`（失敗報 `ARTIFACT_POSTWRITE_TAMPERED`）。是否調整 `D6(二)` 定義已列為 `D-S1-PRECOND-261213`（`TD-193`）待 USER 裁決。
+- **`FAILURE_CLASSES` 範圍明細（`C4`）**：`ARTIFACT_HARDLINK_UNSAFE`、`ARTIFACT_REPARSE_POINT`、`ARTIFACT_SYMLINK`、`ARTIFACT_NOT_REGULAR` 與 `GIT_DIR_LINK_OR_MISSING` 納入 `batch_runner.FAILURE_CLASSES`，免於退化成 `DETAIL_UNAVAILABLE`。

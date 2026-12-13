@@ -1610,6 +1610,8 @@ def _u04_git(monkeypatch, *, head=BASE, branch='', remote=BASE, shallow=False):
     monkeypatch.setattr(br,'git',fake)
     monkeypatch.setattr(br,'status_lines',lambda root: [])
     monkeypatch.setattr(br,'runtime_readiness_check',lambda root: None)
+    monkeypatch.setattr(br,'check_sync_client_stopped',lambda *a, **k: None)
+    monkeypatch.setattr(br,'check_worktree_sync_hygiene',lambda root: {'files_checked':0,'elapsed_sec':0.0,'budget_sec':30.0,'budget_exceeded':False})
     return calls
 
 
@@ -2695,6 +2697,8 @@ def _run_world(tmp_path, monkeypatch, done=None, halted=None):
     batch = _RunBatch(tmp_path)
     monkeypatch.setattr(br, 'Batch', lambda root, task: batch)
     monkeypatch.setattr(br, 'derive_steps', lambda spec: list(RUN_STEPS))
+    monkeypatch.setattr(br, 'check_sync_client_stopped', lambda *a, **k: None)
+    monkeypatch.setattr(br, 'check_worktree_sync_hygiene', lambda root: {'files_checked':0,'elapsed_sec':0.0,'budget_sec':30.0,'budget_exceeded':False})
     if done is not None:
         _run_control(tmp_path, done, halted)
         _run_passed(tmp_path, done)

@@ -57,6 +57,11 @@ from scripts.governance_preflight import (  # noqa: E402
     check_raw_path_segments,
     get_canonical_git_dir,
 )
+from scripts.batch_runner import (  # noqa: E402
+    Halt as RunnerHalt,
+    check_sync_client_stopped,
+    check_worktree_sync_hygiene,
+)
 
 MAX_PROMPT_BYTES = 1024 * 1024
 MAX_CONTROL_BYTES = 1024 * 1024
@@ -73,6 +78,12 @@ EXIT_SOURCE_HASH_MISMATCH = 5
 EXIT_TARGET_EXISTS = 6
 EXIT_PATH_NOT_SAFE = 7
 EXIT_COPY_VERIFY_FAILED = 8
+EXIT_PRECONDITION_REFUSED = 9
+
+
+class PreconditionRefused(Exception):
+    def __init__(self, code: str):
+        self.code = code
 
 
 class IntakeError(Exception):
@@ -237,6 +248,11 @@ def intake(task_id: str, source: str, expected_sha256: str, repo_root_arg: str) 
     if os.path.lexists(target):
         raise IntakeError(EXIT_TARGET_EXISTS, describe_existing_target(git_dir_abs, task_id, expected))
     try:
+        check_sync_client_stopped()
+        check_worktree_sync_hygiene(repo_root_abs)
+    except RunnerHalt as exc:
+        raise PreconditionRefused(str(exc)) from None
+    try:
         with open(target, "xb") as handle:
             handle.write(data)
             handle.flush()
@@ -271,6 +287,9 @@ def main(argv=None) -> int:
         return EXIT_USAGE
     try:
         rel_target = intake(args.task_id, args.source, args.sha256, args.repo_root)
+    except PreconditionRefused as exc:
+        print(f"PRECONDITION_REFUSED CODE={exc.code}")
+        return EXIT_PRECONDITION_REFUSED
     except IntakeError as exc:
         print(f"S1 {exc.label}")
         return exc.code

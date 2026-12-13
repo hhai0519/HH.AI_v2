@@ -271,7 +271,13 @@ def prestart_ready_block(download_dir, prompt_name, zip_name, sha_upper, base_oi
         "(($_.ExecutablePath -like ($aud + '\\*')) -or ($_.CommandLine -like ('*' + $aud + '\\*'))) }); "
         "if ($ap.Count -ne 0) { 'MACHINE_BUSY AUDITOR_PYTHON pids=' + "
         "(($ap | ForEach-Object { $_.ProcessId }) -join ','); throw 'MACHINE_BUSY' }; "
-        "$ws=" + lit(ws) + "; $base=" + lit(base_oid) + "; " + STATUS_CHECK
+        "$gd=@(Get-Process | Where-Object { $_.ProcessName -like 'GoogleDriveFS*' }); "
+        "if ($gd.Count -ne 0) { $gd | ForEach-Object { 'SYNC_CLIENT_RUNNING ' + $_.ProcessName + ' ' + $_.Id }; throw 'SYNC_CLIENT_RUNNING' }; "
+        "$ws=" + lit(ws) + "; $base=" + lit(base_oid) + "; "
+        "$iniErr=@(); $ini=@(Get-ChildItem -LiteralPath $ws -Recurse -Force -Filter 'desktop.ini' -ErrorAction Continue -ErrorVariable iniErr | Select-Object -First 20); "
+        "if ($iniErr.Count -ne 0) { 'W2_DESKTOP_INI_SCAN_FAILED count=' + $iniErr.Count; throw 'W2_DESKTOP_INI_SCAN_FAILED' }; "
+        "if ($ini.Count -ne 0) { $ini | ForEach-Object { $_.FullName }; throw 'W2_DESKTOP_INI_FOUND' }; "
+        + STATUS_CHECK
         + "$hd=@(git -C $ws --no-optional-locks rev-parse HEAD); "
         "if ($LASTEXITCODE -ne 0) { throw 'W2_REVPARSE_FAILED' }; "
         "if ($hd[0].Trim() -ne $base) { 'W2_HEAD_MISMATCH expected=' + $base + ' actual=' + $hd[0].Trim(); "
@@ -285,8 +291,8 @@ def prestart_lines(download_dir, prompt_name, zip_name, sha_upper, base_oid, wor
     block = prestart_ready_block(download_dir, prompt_name, zip_name, sha_upper, base_oid, workspace)
     ws = prompt_builder.windows_dir(workspace, 'WORKSPACE_INVALID')
     return [
-        '**執行前固定檢查（單一區塊）**：關閉 Antigravity IDE 後，執行一次下方區塊（預期輸出 `PRESTART_READY`）；'
-        '任何錯誤（含 `MACHINE_BUSY`、`W2_HEAD_MISMATCH expected=… actual=…`、`W2_NOT_CLEAN` 等）一律停止並回報，切勿自行切換分支或覆寫檔案。',
+        '**執行前固定檢查（單一區塊）**：關閉 Antigravity IDE 並完全結束 Google 雲端硬碟桌面版（`GoogleDriveFS`）後，執行一次下方區塊（預期輸出 `PRESTART_READY`）；'
+        '任何錯誤（含 `SYNC_CLIENT_RUNNING`、`W2_DESKTOP_INI_FOUND`、`W2_DESKTOP_INI_SCAN_FAILED`、`MACHINE_BUSY`、`W2_HEAD_MISMATCH expected=… actual=…`、`W2_NOT_CLEAN` 等）一律停止並回報，切勿自行切換分支或覆寫檔案。',
         '本批 Base：`' + base_oid + '`（已代入檢查）。',
         '```powershell',
         block,

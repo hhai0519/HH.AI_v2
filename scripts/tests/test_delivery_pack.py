@@ -606,6 +606,10 @@ def _temp_git_commit(ws, filename, text):
     'head_child_of_base',
     'head_unrelated_to_base',
     'head_ancestor_of_base',
+    'sync_client_running',
+    'desktop_ini_in_w2',
+    'desktop_ini_in_git_refs',
+    'desktop_ini_scan_error',
 ])
 def test_prestart_ready_in_powershell_never_switches_branch_and_uses_temp_repo(tmp_path, prompt, scenario):
     exe = _powershell()
@@ -641,6 +645,10 @@ def test_prestart_ready_in_powershell_never_switches_branch_and_uses_temp_repo(t
         shutil.copy(pack / zip_name, dl / zip_name)
     if scenario == 'dirty_w2':
         (ws / 'dirty.txt').write_bytes(b'dirty\n')
+    elif scenario == 'desktop_ini_in_w2':
+        (ws / 'desktop.ini').write_bytes(b'[.ShellClassInfo]\n')
+    elif scenario == 'desktop_ini_in_git_refs':
+        (ws / '.git' / 'refs' / 'desktop.ini').write_bytes(b'[.ShellClassInfo]\n')
 
     block = dp.prestart_ready_block(str(dl), pname, zip_name, prompt_sha, base_oid, str(ws), auditor_dir=str(aud))
     assert 'HH.AI_v2_W2' not in block and 'switch' not in block and 'docker' not in block.lower()
@@ -648,6 +656,8 @@ def test_prestart_ready_in_powershell_never_switches_branch_and_uses_temp_repo(t
     free_kb = 512 * 1024 if scenario == 'low_memory' else 3000 * 1024 if scenario == 'normal_memory' else 4096 * 1024
     if scenario == 'ide_running':
         gp = 'function Get-Process { @([pscustomobject]@{ ProcessName="Antigravity IDE"; Id=999 }) }; '
+    elif scenario == 'sync_client_running':
+        gp = 'function Get-Process { @([pscustomobject]@{ ProcessName="GoogleDriveFS"; Id=555 }) }; '
     elif scenario == 'docker_containers_running':
         gp = 'function Get-Process { @([pscustomobject]@{ ProcessName="com.docker.backend"; Id=888 }) }; '
     else:
@@ -663,8 +673,12 @@ def test_prestart_ready_in_powershell_never_switches_branch_and_uses_temp_repo(t
         f'elseif ($ClassName -eq "Win32_Process") {{ {win32_proc} }} else {{ @() }} }}; '
     )
     dk = 'function docker { param([Parameter(ValueFromRemainingArguments=$true)]$a) @("c1","c2","c3","c4","c5","c6") }; '
+    gci = ''
+    if scenario == 'desktop_ini_scan_error':
+        gci = ('function Get-ChildItem { param([Parameter(ValueFromRemainingArguments=$true)]$a) '
+               'Write-Error "simulated denied" -ErrorVariable +iniErr; @() }; ')
 
-    code, lines = _run_block(exe, gp + cim + dk + block)
+    code, lines = _run_block(exe, gp + cim + dk + gci + block)
     after_head = subprocess.run(['git', '-C', str(ws), 'rev-parse', 'HEAD'], check=True, capture_output=True).stdout.decode().strip()
     assert after_head == target_oid
 
@@ -681,6 +695,12 @@ def test_prestart_ready_in_powershell_never_switches_branch_and_uses_temp_repo(t
         assert any(l.startswith('MISMATCH ') for l in lines)
     elif scenario == 'ide_running':
         assert code != 0 and lines == ['STILL_RUNNING Antigravity IDE 999']
+    elif scenario == 'sync_client_running':
+        assert code != 0 and lines == ['MACHINE_INFO free_mb=4096', 'SYNC_CLIENT_RUNNING GoogleDriveFS 555']
+    elif scenario in ('desktop_ini_in_w2', 'desktop_ini_in_git_refs'):
+        assert code != 0 and any(l.endswith('desktop.ini') for l in lines) and 'PRESTART_READY' not in lines
+    elif scenario == 'desktop_ini_scan_error':
+        assert code != 0 and any(l.startswith('W2_DESKTOP_INI_SCAN_FAILED count=') for l in lines)
     elif scenario in head_by_scenario:
         assert code != 0 and lines == ['MACHINE_INFO free_mb=4096',
                                       f'W2_HEAD_MISMATCH expected={base_oid} actual={target_oid}']

@@ -1643,6 +1643,22 @@
      "unit_bytes": 1952
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0048.md",
+   "batch": "B117-TD188-S1C028-SYNC-GUARD-R1-261213",
+   "checkpoint_oid": "3ba02f087a0fcb9c1f8b109f0755e034f0e3e3c7",
+   "file_sha256": "c0b5b1881c94827382154cd17fbc9df52edf2f0d9218c404b34761c7af07cc69",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-AUD261208-TAKEOVER-STATE-R1-261208",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "259156443bb5de65230399b24cfa31c2f51e07feeec4580abe52cafafe71fdb0",
+     "unit_bytes": 1745
+    }
+   ]
   }
  ]
 }

@@ -100,6 +100,7 @@ Invariants (fail closed; a failing step prints one "S1 <CODE> | step <name>" lin
 import argparse
 import ast
 import contextlib
+import ctypes
 import hashlib
 import json
 import os
@@ -172,6 +173,11 @@ FAILURE_CLASSES = (
     ('GIT_REMOTE_REJECTED', re.compile(r'\[rejected\]|\[remote rejected\]|non-fast-forward|pre-receive hook declined')),
     ('GIT_AUTH_FAILED', re.compile(r'Authentication failed|could not read Username|Permission denied \(publickey')),
     ('NETWORK_UNAVAILABLE', re.compile(r'Could not resolve host|Failed to connect|Connection timed out|Connection refused')),
+    ('ARTIFACT_HARDLINK_UNSAFE', re.compile(r'S1 TASK_ARTIFACT_SCOPE: Existing artifact hard-link count is unsafe')),
+    ('ARTIFACT_REPARSE_POINT', re.compile(r'S1 TASK_ARTIFACT_SCOPE: Existing artifact is a reparse point')),
+    ('ARTIFACT_SYMLINK', re.compile(r'S1 TASK_ARTIFACT_SCOPE: Existing artifact is a symlink')),
+    ('ARTIFACT_NOT_REGULAR', re.compile(r'S1 TASK_ARTIFACT_SCOPE: Existing artifact is not a regular file')),
+    ('GIT_DIR_LINK_OR_MISSING', re.compile(r'S1 TASK_ARTIFACT_SCOPE: Git directory does not exist or is a link/reparse point')),
     ('FILE_IN_USE', re.compile(r'being used by another process')),
     ('ACCESS_DENIED', re.compile(r'Permission denied|Access is denied')),
     ('SELFCHECK_SOURCE_MISSING', re.compile(r'SELFCHECK_SOURCE_MISSING')),
@@ -907,6 +913,210 @@ def expect_adopt_scope(root, spec, label):
         raise Halt(label + '_SCOPE_MISMATCH')
 
 
+SYNC_CLIENT_PREFIXES = ('googledrivefs',)
+_TH32CS_SNAPPROCESS = 0x00000002
+_ERROR_NO_MORE_FILES = 18
+_WIN_MAX_PATH = 260
+_REPARSE_ATTR = stat.FILE_ATTRIBUTE_REPARSE_POINT
+HYGIENE_SKIP_DIRS = frozenset({'.venv', 'node_modules'})
+HYGIENE_BUDGET_SECONDS = 30.0
+GIT_FSCK_TIMEOUT_SECONDS = 60
+PRECONTROL_SYNC_CODES = frozenset({
+    'SYNC_CLIENT_RUNNING', 'SYNC_CLIENT_PROBE_FAILED', 'W2_DESKTOP_INI_FOUND',
+    'W2_HARDLINK_FOUND', 'W2_REPARSE_FOUND', 'W2_HYGIENE_READ_FAILED',
+    'W2_GIT_FSCK_FAILED', 'W2_GIT_FSCK_TIMEOUT',
+})
+
+
+def _list_windows_process_entries(kernel32=None, *, get_last_error=None, set_last_error=None):
+    from ctypes import wintypes
+
+    class _PROCESSENTRY32W(ctypes.Structure):
+        _fields_ = [
+            ('dwSize', wintypes.DWORD),
+            ('cntUsage', wintypes.DWORD),
+            ('th32ProcessID', wintypes.DWORD),
+            ('th32DefaultHeapID', ctypes.c_size_t),
+            ('th32ModuleID', wintypes.DWORD),
+            ('cntThreads', wintypes.DWORD),
+            ('th32ParentProcessID', wintypes.DWORD),
+            ('pcPriClassBase', wintypes.LONG),
+            ('dwFlags', wintypes.DWORD),
+            ('szExeFile', wintypes.WCHAR * _WIN_MAX_PATH),
+        ]
+
+    if kernel32 is None:
+        kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        kernel32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel32.Process32FirstW.restype = wintypes.BOOL
+        kernel32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        kernel32.Process32NextW.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+    snap = kernel32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if not snap or snap == ctypes.c_void_p(-1).value:
+        raise Halt('SYNC_CLIENT_PROBE_FAILED')
+    entries = []
+    try:
+        err_get = get_last_error if get_last_error is not None else ctypes.get_last_error
+        err_set = set_last_error if set_last_error is not None else ctypes.set_last_error
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+        err_set(0)
+        ok = kernel32.Process32FirstW(snap, ctypes.byref(entry))
+        if not ok:
+            raise Halt('SYNC_CLIENT_PROBE_FAILED')
+        while ok:
+            entries.append((int(entry.th32ProcessID), str(entry.szExeFile)))
+            err_set(0)
+            ok = kernel32.Process32NextW(snap, ctypes.byref(entry))
+        if err_get() != _ERROR_NO_MORE_FILES:
+            raise Halt('SYNC_CLIENT_PROBE_FAILED')
+    finally:
+        kernel32.CloseHandle(snap)
+    return tuple(entries)
+
+
+def _list_posix_process_entries(proc_root='/proc'):
+    try:
+        names = os.listdir(proc_root)
+    except OSError:
+        raise Halt('SYNC_CLIENT_PROBE_FAILED') from None
+    entries = []
+    for pid_str in names:
+        if not pid_str.isdigit():
+            continue
+        try:
+            with open(os.path.join(proc_root, pid_str, 'comm'), 'rb') as fh:
+                comm = fh.read(256).decode('utf-8', 'replace').strip()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        except OSError:
+            raise Halt('SYNC_CLIENT_PROBE_FAILED') from None
+        entries.append((int(pid_str), comm))
+    return tuple(entries)
+
+
+def list_running_process_entries():
+    return _list_windows_process_entries() if os.name == 'nt' else _list_posix_process_entries()
+
+
+_PROCESS_PROBE = None
+
+
+def check_sync_client_stopped(probe=None, *, self_pid=None):
+    fn = (_PROCESS_PROBE or list_running_process_entries) if probe is None else probe
+    try:
+        entries = fn()
+    except Halt:
+        raise
+    except Exception:
+        raise Halt('SYNC_CLIENT_PROBE_FAILED') from None
+    if not isinstance(entries, (list, tuple)):
+        raise Halt('SYNC_CLIENT_PROBE_FAILED')
+    expected_pid = os.getpid() if self_pid is None else self_pid
+    saw_self = False
+    running = False
+    for item in entries:
+        if not isinstance(item, (list, tuple)) or len(item) != 2:
+            raise Halt('SYNC_CLIENT_PROBE_FAILED')
+        pid, name = item
+        if type(pid) is not int or pid < 0 or not isinstance(name, str) or not name.strip():
+            raise Halt('SYNC_CLIENT_PROBE_FAILED')
+        if pid == expected_pid:
+            saw_self = True
+        if name.strip().lower().removesuffix('.exe').startswith(SYNC_CLIENT_PREFIXES):
+            running = True
+    if not saw_self:
+        raise Halt('SYNC_CLIENT_PROBE_FAILED')
+    if running:
+        raise Halt('SYNC_CLIENT_RUNNING')
+
+
+def _is_reparse_or_link(st):
+    attrs = getattr(st, 'st_file_attributes', None)
+    return (
+        stat.S_ISLNK(st.st_mode)
+        or getattr(st, 'st_reparse_tag', 0) != 0
+        or (attrs is not None and bool(attrs & _REPARSE_ATTR))
+    )
+
+
+def _verify_regular_unlinked_file(path, code='ARTIFACT_POSTWRITE_TAMPERED'):
+    try:
+        st = os.lstat(path)
+    except OSError:
+        raise Halt(code) from None
+    if _is_reparse_or_link(st) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+        raise Halt(code)
+
+
+def check_worktree_sync_hygiene(root, *, budget_sec=HYGIENE_BUDGET_SECONDS, fsck_timeout=GIT_FSCK_TIMEOUT_SECONDS):
+    start = time.monotonic()
+    try:
+        root_st = os.lstat(root)
+    except OSError:
+        raise Halt('W2_HYGIENE_READ_FAILED') from None
+    if _is_reparse_or_link(root_st):
+        raise Halt('W2_REPARSE_FOUND')
+    if not stat.S_ISDIR(root_st.st_mode):
+        raise Halt('W2_HYGIENE_READ_FAILED')
+    walk_errors = []
+    files_checked = 0
+    for cur, dnames, fnames in os.walk(root, topdown=True, onerror=walk_errors.append, followlinks=False):
+        if walk_errors:
+            raise Halt('W2_HYGIENE_READ_FAILED')
+        keep = []
+        for d in sorted(dnames):
+            if d in HYGIENE_SKIP_DIRS:
+                continue
+            try:
+                dst = os.lstat(os.path.join(cur, d))
+            except OSError:
+                raise Halt('W2_HYGIENE_READ_FAILED') from None
+            if _is_reparse_or_link(dst):
+                raise Halt('W2_REPARSE_FOUND')
+            keep.append(d)
+        dnames[:] = keep
+        rel = os.path.relpath(cur, root).replace(chr(92), '/')
+        in_obj = (rel == '.git/objects' or rel.startswith('.git/objects/'))
+        for f in sorted(fnames):
+            if f.lower() == 'desktop.ini':
+                raise Halt('W2_DESKTOP_INI_FOUND')
+            try:
+                fst = os.lstat(os.path.join(cur, f))
+            except OSError:
+                raise Halt('W2_HYGIENE_READ_FAILED') from None
+            if _is_reparse_or_link(fst):
+                raise Halt('W2_REPARSE_FOUND')
+            if stat.S_ISREG(fst.st_mode) and not in_obj and fst.st_nlink != 1:
+                raise Halt('W2_HARDLINK_FOUND')
+            files_checked += 1
+    if walk_errors:
+        raise Halt('W2_HYGIENE_READ_FAILED')
+    try:
+        cp = subprocess.run(
+            ['git', '--no-optional-locks', 'fsck', '--connectivity-only', '--no-dangling'],
+            cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            timeout=fsck_timeout, env=child_env(),
+        )
+    except subprocess.TimeoutExpired:
+        raise Halt('W2_GIT_FSCK_TIMEOUT') from None
+    except OSError:
+        raise Halt('W2_GIT_FSCK_FAILED') from None
+    if cp.returncode != 0:
+        raise Halt('W2_GIT_FSCK_FAILED')
+    elapsed = round(time.monotonic() - start, 3)
+    return {
+        'files_checked': files_checked,
+        'elapsed_sec': elapsed,
+        'budget_sec': float(budget_sec),
+        'budget_exceeded': elapsed > budget_sec,
+    }
+
+
 class Batch:
     def __init__(self, root, task_id):
         self.root = root
@@ -929,11 +1139,13 @@ class Batch:
 
     def write_new_artifact(self, suffix, text):
         rel = self.artifact(suffix)
+        target = Path(self.root) / rel
         try:
-            with open(Path(self.root) / rel, 'x', encoding='utf-8', newline='') as f:
+            with open(target, 'x', encoding='utf-8', newline='') as f:
                 f.write(text)
         except FileExistsError:
             raise Halt('ARTIFACT_ALREADY_EXISTS')
+        _verify_regular_unlinked_file(target)
         return rel
 
     def bounded(self, stage, args, limit, *, gate_timeout=False):
@@ -1083,6 +1295,7 @@ class Batch:
     # -- shared -------------------------------------------------------------
 
     def step_preflight(self):
+        check_sync_client_stopped()
         head_blob = git(self.root, 'rev-parse', 'HEAD:' + RUNNER_REL, label='RUNNER_NOT_COMMITTED')
         if git_blob_sha1((Path(self.root) / RUNNER_REL).read_bytes()) != head_blob:
             raise Halt('RUNNER_MODIFIED')
@@ -1460,6 +1673,11 @@ def precontrol_start_guard(batch):
     A pre-control rejection deliberately leaves no new control/S1 capture artifacts.
     """
     spec, root = batch.spec, batch.root
+    check_sync_client_stopped()
+    hyg = check_worktree_sync_hygiene(root)
+    print(('SYNC_HYGIENE_SLOW' if hyg['budget_exceeded'] else 'SYNC_HYGIENE_OK')
+          + ' files=' + str(hyg['files_checked']) + ' elapsed_sec=' + str(hyg['elapsed_sec'])
+          + ' budget_sec=' + str(hyg['budget_sec']), flush=True)
     if spec['kind'] != 'production':
         return
     if git(root, 'rev-parse', '--is-shallow-repository') != 'false':
@@ -1533,6 +1751,7 @@ def save_control(batch, control):
     PermissionError gets bounded retries; a failure
     may prevent persistence of the halted state, so the caller must emit S1 and stop.
     """
+    check_sync_client_stopped()
     rel = batch.artifact('control.json')
     target = Path(batch.root) / rel
     temp = None
@@ -1575,6 +1794,7 @@ def save_control(batch, control):
                     primary_error = Halt('CONTROL_TEMP_CLEANUP_FAILED')
     if primary_error is not None:
         raise primary_error from None
+    _verify_regular_unlinked_file(target)
 
 
 def save_control_or_s1(batch, control, step):
@@ -2271,6 +2491,9 @@ def run_all(root, task_id, spawn=_spawn_step, idle=_git_idle_check):
         steps = derive_steps(batch.spec)
         if not steps:
             raise Halt('UNKNOWN_STEP')
+        check_sync_client_stopped()
+        if load_control(batch) is None:
+            check_worktree_sync_hygiene(batch.root)
         lock = _open_run_lock(batch)
     except Halt as h:
         print('RUN_REFUSED CODE=' + str(h))
@@ -2326,7 +2549,13 @@ def main(argv=None):
         if control is None:
             if step != 'preflight':
                 raise Halt('CONTROL_MISSING')
-            precontrol_start_guard(batch)
+            try:
+                precontrol_start_guard(batch)
+            except Halt as pre_exc:
+                if str(pre_exc) in PRECONTROL_SYNC_CODES:
+                    print('PRECONDITION_REFUSED CODE=' + str(pre_exc) + ' | step preflight')
+                    return RUN_REFUSED_EXIT
+                raise
             control = {'task_id': task_id, 'prompt_sha256': prompt_sha, 'runner_sha256': runner_sha, 'done': [], 'halted': None}
             batch.write_new_artifact('control.json', json.dumps(control, indent=2) + chr(10))
         runner_sha = accepted_runner_sha(root, batch.spec, control, runner_sha)

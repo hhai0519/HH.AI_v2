@@ -1032,7 +1032,10 @@
       },
       "todoIds": [
         "TD-188"
-      ]
+      ],
+      "outcomes": {
+        "B117-TD161-BARE-RETURNCODE-R1-261212": "S1 preflight:ARTIFACT_PATH_GUARD_FAILED（DETAIL_UNAVAILABLE）＋重跑 S1 TARGET_EXISTS；GoogleDriveFS 同步暫時硬連結所致，已轉 TD-188 根除並預定於 TD-188 晉級且 TD-180 3/3 後以新 TASK_ID 重出 TD-161"
+      }
     }
   ]
 }

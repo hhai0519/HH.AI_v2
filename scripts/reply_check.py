@@ -542,7 +542,8 @@ def check_s1(found, task, spec, steps, capture_path, prompt_sha, block_ctx=None)
         # Every Halt save_control can raise: its own codes and the batch.artifact() guard child
         # (run(): nonzero -> code + S1_DETAIL, timeout -> _TIMEOUT, launch -> _LAUNCH_FAILED).
         _require(code in {'CONTROL_SAVE_FAILED', 'CONTROL_TEMP_CLEANUP_FAILED', 'ARTIFACT_PATH_GUARD_FAILED',
-                          'ARTIFACT_PATH_GUARD_FAILED_TIMEOUT', 'ARTIFACT_PATH_GUARD_FAILED_LAUNCH_FAILED'},
+                          'ARTIFACT_PATH_GUARD_FAILED_TIMEOUT', 'ARTIFACT_PATH_GUARD_FAILED_LAUNCH_FAILED',
+                          'SYNC_CLIENT_RUNNING', 'SYNC_CLIENT_PROBE_FAILED', 'ARTIFACT_POSTWRITE_TAMPERED'},
                  'REPLY_S1_SECONDARY_INVALID')
         done, halted, _ = state(found)
         _require(halted == 'None' and step in steps and done == steps[:steps.index(step)],
