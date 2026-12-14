@@ -109,6 +109,364 @@ def test_td140_helpers_formatting_parsing_and_min_remaining():
     assert st['min_rate_limit_remaining'] == 0
 
 
+
+
+def test_s1c029_completed_run_with_lagging_jobs_retries_until_pass(monkeypatch, capsys):
+    """Rule B: completed/success run with transient in_progress jobs polls within shared loop until PASS."""
+    vp = _td140_vp("vp_s1c029_lag_pass")
+    sha, branch = "c" * 40, "batch/s1c029-lag"
+    run_ok = {
+        "workflow_runs": [{
+            "id": 9101, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+        }]
+    }
+    jobs_lag = {"jobs": [
+        {"name": "verify", "status": "in_progress", "conclusion": None},
+        {"name": "gateway-windows", "status": "completed", "conclusion": "success"},
+    ]}
+    jobs_done = {"jobs": [
+        {"name": "verify", "status": "completed", "conclusion": "success"},
+        {"name": "gateway-windows", "status": "completed", "conclusion": "success"},
+    ]}
+    clock = _td140_clock(monkeypatch, vp, responses=[
+        _td140_ok(run_ok), _td140_ok(jobs_lag),
+        _td140_ok(run_ok), _td140_ok(jobs_lag),
+        _td140_ok(run_ok), _td140_ok(jobs_done),
+    ])
+    rc, payload = _td140_run(
+        vp, _td140_args(head_sha=sha, branch=branch, max_attempts=5, interval_seconds=5), capsys
+    )
+    assert rc == 0
+    assert payload["status"] == "PASS"
+    assert payload["attempts_used"] == 3
+    assert payload["run_id"] == 9101
+    assert payload["jobs"] == {
+        "verify": {"status": "completed", "conclusion": "success"},
+        "gateway-windows": {"status": "completed", "conclusion": "success"},
+    }
+    assert clock.sleeps == [5.0, 5.0]
+
+
+@pytest.mark.parametrize("unsettled_status", ["queued", "in_progress", "waiting", "pending", "requested", None])
+def test_s1c029_persistent_unsettled_jobs_returns_exit2_and_writes_diagnostic(tmp_path, monkeypatch, capsys, unsettled_status):
+    """Rule B exhausted: persistent unsettled job returns exit 2 reason=CI_JOBS_NOT_SETTLED and keeps jobs."""
+    vp = _td140_vp("vp_s1c029_unsettled")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    diag_rel = ".git/S1C029-TEST-candidate-ci-diagnostic.json"
+    sha, branch = "c" * 40, "batch/s1c029-unsettled"
+    run_ok = {
+        "workflow_runs": [{
+            "id": 9102, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+        }]
+    }
+    jobs_unsettled = {"jobs": [
+        {"name": "verify", "status": unsettled_status, "conclusion": None},
+        {"name": "gateway-windows", "status": "completed", "conclusion": "success"},
+    ]}
+    clock = _td140_clock(monkeypatch, vp, responses=[
+        _td140_ok(run_ok), _td140_ok(jobs_unsettled),
+        _td140_ok(run_ok), _td140_ok(jobs_unsettled),
+    ])
+    rc, payload = _td140_run(
+        vp,
+        _td140_args(head_sha=sha, branch=branch, max_attempts=2, interval_seconds=7, diagnostic_file=diag_rel),
+        capsys,
+    )
+    assert rc == 2
+    assert payload["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
+    assert payload["reason"] == "CI_JOBS_NOT_SETTLED"
+    assert payload["attempts_used"] == 2
+    assert payload["run_id"] == 9102
+    assert payload["run_attempt"] == 1
+    assert payload["run_status"] == "completed"
+    assert payload["run_conclusion"] == "success"
+    assert payload["jobs"] == {
+        "verify": {"status": unsettled_status, "conclusion": None},
+        "gateway-windows": {"status": "completed", "conclusion": "success"},
+    }
+    assert clock.sleeps == [7.0]
+    diag = json.loads((tmp_path / diag_rel).read_text(encoding="utf-8"))
+    assert diag["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
+    assert diag["reason"] == "CI_JOBS_NOT_SETTLED"
+    assert diag["run_id"] == 9102
+    assert diag["attempts_used"] == 2
+
+
+@pytest.mark.parametrize("bad_conclusion", ["failure", "cancelled", "timed_out", "skipped", None])
+def test_s1c029_mixed_unsettled_and_completed_failure_fails_closed_immediately(monkeypatch, capsys, bad_conclusion):
+    """Rule A priority: a completed non-success job fails immediately (exit 1) even if another job is unsettled."""
+    vp = _td140_vp("vp_s1c029_rule_a")
+    sha, branch = "c" * 40, "batch/s1c029-rule-a"
+    for run_conc in ("success", None):
+        run_doc = {
+            "workflow_runs": [{
+                "id": 9103, "name": "Verify", "head_sha": sha, "head_branch": branch,
+                "event": "push", "status": "completed", "conclusion": run_conc, "run_attempt": 1,
+            }]
+        }
+        jobs_mixed = {"jobs": [
+            {"name": "verify", "status": "in_progress", "conclusion": None},
+            {"name": "gateway-windows", "status": "completed", "conclusion": bad_conclusion},
+        ]}
+        clock = _td140_clock(monkeypatch, vp, responses=[_td140_ok(run_doc), _td140_ok(jobs_mixed)])
+        rc, payload = _td140_run(
+            vp, _td140_args(head_sha=sha, branch=branch, max_attempts=5, interval_seconds=10), capsys
+        )
+        assert rc == 1
+        assert payload["status"] == "CANDIDATE_INVALID"
+        assert "reason" not in payload
+        assert payload["attempts_used"] == 1
+        assert payload["jobs"]["gateway-windows"] == {"status": "completed", "conclusion": bad_conclusion}
+        assert clock.sleeps == []
+
+
+def test_s1c029_completed_run_failure_or_missing_job_remains_candidate_invalid(monkeypatch, capsys):
+    """Rule C: explicit non-success run_conclusion or missing required job (None) returns CANDIDATE_INVALID exit 1 immediately."""
+    vp = _td140_vp("vp_s1c029_rule_c")
+    sha, branch = "c" * 40, "batch/s1c029-rule-c"
+    all_jobs_ok = {"jobs": [
+        {"name": "verify", "status": "completed", "conclusion": "success"},
+        {"name": "gateway-windows", "status": "completed", "conclusion": "success"},
+    ]}
+    for bad_run_conc in ("failure", "cancelled", "timed_out"):
+        run_bad = {
+            "workflow_runs": [{
+                "id": 9104, "name": "Verify", "head_sha": sha, "head_branch": branch,
+                "event": "push", "status": "completed", "conclusion": bad_run_conc, "run_attempt": 1,
+            }]
+        }
+        clock = _td140_clock(monkeypatch, vp, responses=[_td140_ok(run_bad), _td140_ok(all_jobs_ok)])
+        rc, payload = _td140_run(
+            vp, _td140_args(head_sha=sha, branch=branch, max_attempts=3, interval_seconds=5), capsys
+        )
+        assert rc == 1
+        assert payload["status"] == "CANDIDATE_INVALID"
+        assert payload["attempts_used"] == 1
+        assert payload["run_conclusion"] == bad_run_conc
+        assert clock.sleeps == []
+
+    # Missing required job (gateway-windows omitted -> None) fails closed immediately
+    run_good = {
+        "workflow_runs": [{
+            "id": 9105, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+        }]
+    }
+    jobs_missing = {"jobs": [{"name": "verify", "status": "completed", "conclusion": "success"}]}
+    clock2 = _td140_clock(monkeypatch, vp, responses=[_td140_ok(run_good), _td140_ok(jobs_missing)])
+    rc2, payload2 = _td140_run(
+        vp, _td140_args(head_sha=sha, branch=branch, max_attempts=3, interval_seconds=5), capsys
+    )
+    assert rc2 == 1
+    assert payload2["status"] == "CANDIDATE_INVALID"
+    assert payload2["attempts_used"] == 1
+    assert payload2["jobs"]["gateway-windows"] is None
+    assert clock2.sleeps == []
+
+
+@pytest.mark.parametrize("unsettled_conclusion", [None, ""])
+def test_s1c029_completed_run_with_empty_or_null_conclusion_retries_like_unsettled(monkeypatch, capsys, unsettled_conclusion):
+    """SO Suggestion 2 + A7 kill target: completed run with null/empty conclusion retries within shared loop."""
+    vp = _td140_vp("vp_s1c029_conc_unsettled")
+    sha, branch = "c" * 40, "batch/s1c029-conc"
+    jobs_ok = {"jobs": [
+        {"name": "verify", "status": "completed", "conclusion": "success"},
+        {"name": "gateway-windows", "status": "completed", "conclusion": "success"},
+    ]}
+    run_null = {
+        "workflow_runs": [{
+            "id": 9106, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "completed", "conclusion": unsettled_conclusion, "run_attempt": 1,
+        }]
+    }
+    run_pass = {
+        "workflow_runs": [{
+            "id": 9106, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+        }]
+    }
+    run_fail = {
+        "workflow_runs": [{
+            "id": 9106, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "completed", "conclusion": "failure", "run_attempt": 1,
+        }]
+    }
+
+    # (a) Null/empty conclusion settles to success -> PASS
+    c1 = _td140_clock(monkeypatch, vp, responses=[
+        _td140_ok(run_null), _td140_ok(jobs_ok),
+        _td140_ok(run_pass), _td140_ok(jobs_ok),
+    ])
+    rc1, p1 = _td140_run(vp, _td140_args(head_sha=sha, branch=branch, max_attempts=3, interval_seconds=4), capsys)
+    assert rc1 == 0 and p1["status"] == "PASS" and p1["attempts_used"] == 2 and c1.sleeps == [4.0]
+
+    # (b) Null/empty conclusion settles to failure -> CANDIDATE_INVALID
+    c2 = _td140_clock(monkeypatch, vp, responses=[
+        _td140_ok(run_null), _td140_ok(jobs_ok),
+        _td140_ok(run_fail), _td140_ok(jobs_ok),
+    ])
+    rc2, p2 = _td140_run(vp, _td140_args(head_sha=sha, branch=branch, max_attempts=3, interval_seconds=4), capsys)
+    assert rc2 == 1 and p2["status"] == "CANDIDATE_INVALID" and p2["attempts_used"] == 2 and c2.sleeps == [4.0]
+
+    # (c) Persistent null/empty conclusion -> exit 2 CI_JOBS_NOT_SETTLED keeping jobs
+    c3 = _td140_clock(monkeypatch, vp, responses=[
+        _td140_ok(run_null), _td140_ok(jobs_ok),
+        _td140_ok(run_null), _td140_ok(jobs_ok),
+    ])
+    rc3, p3 = _td140_run(vp, _td140_args(head_sha=sha, branch=branch, max_attempts=2, interval_seconds=4), capsys)
+    assert rc3 == 2 and p3["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
+    assert p3["reason"] == "CI_JOBS_NOT_SETTLED"
+    assert p3["run_conclusion"] == unsettled_conclusion
+    assert p3["jobs"] == {
+        "verify": {"status": "completed", "conclusion": "success"},
+        "gateway-windows": {"status": "completed", "conclusion": "success"},
+    }
+    assert c3.sleeps == [4.0]
+
+
+def test_s1c029_jobs_settle_poll_respects_wall_clock_deadline_and_rerun_resets_jobs(monkeypatch, capsys):
+    """A5 & A6 kill targets: shared wall-clock deadline cap + rerun in_progress/missing resets last_jobs_dict."""
+    vp = _td140_vp("vp_s1c029_deadline_rerun")
+    sha, branch = "c" * 40, "batch/s1c029-wall"
+    run_done = {
+        "workflow_runs": [{
+            "id": 9107, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+        }]
+    }
+    run_rerun = {
+        "workflow_runs": [{
+            "id": 9107, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "in_progress", "conclusion": None, "run_attempt": 2,
+        }]
+    }
+    jobs_lag = {"jobs": [
+        {"name": "verify", "status": "in_progress", "conclusion": None},
+        {"name": "gateway-windows", "status": "completed", "conclusion": "success"},
+    ]}
+
+    # (a) Deadline breaks loop early without sleep when now + interval >= total_deadline
+    vp.CI_TOTAL_BUDGET = 40.0
+    c1 = _td140_clock(monkeypatch, vp, get_cost=15.0, responses=[_td140_ok(run_done), _td140_ok(jobs_lag)])
+    rc1, p1 = _td140_run(vp, _td140_args(head_sha=sha, branch=branch, max_attempts=5, interval_seconds=20), capsys)
+    assert rc1 == 2 and p1["reason"] == "CI_JOBS_NOT_SETTLED" and p1["attempts_used"] == 1
+    assert c1.sleeps == [] and p1["jobs"] is not None
+
+    # (b) Rerun reverts status from completed -> in_progress: resets last_jobs_dict to None and reports CI_PENDING_TIMEOUT
+    vp.CI_TOTAL_BUDGET = 1800.0
+    c2 = _td140_clock(monkeypatch, vp, responses=[
+        _td140_ok(run_done), _td140_ok(jobs_lag),
+        _td140_ok(run_rerun),
+    ])
+    rc2, p2 = _td140_run(vp, _td140_args(head_sha=sha, branch=branch, max_attempts=2, interval_seconds=5), capsys)
+    assert rc2 == 2 and p2["reason"] == "CI_PENDING_TIMEOUT" and p2["attempts_used"] == 2
+    assert p2["run_attempt"] == 2
+    assert p2["run_status"] == "in_progress" and p2["jobs"] is None and c2.sleeps == [5.0]
+
+    # (c) Matching runs disappear on attempt 2: also resets last_jobs_dict to None -> CI_PENDING_TIMEOUT
+    c3 = _td140_clock(monkeypatch, vp, responses=[
+        _td140_ok(run_done), _td140_ok(jobs_lag),
+        _td140_ok({"workflow_runs": []}),
+    ])
+    rc3, p3 = _td140_run(vp, _td140_args(head_sha=sha, branch=branch, max_attempts=2, interval_seconds=5), capsys)
+    assert rc3 == 2 and p3["reason"] == "CI_PENDING_TIMEOUT" and p3["attempts_used"] == 2
+    assert p3["run_id"] is None and p3["jobs"] is None and c3.sleeps == [5.0]
+
+
+def test_s1c029_jobs_retry_http_503_returns_exit2_http_error(tmp_path, monkeypatch, capsys):
+    """SO Suggestion 1: consecutive HTTP 503 on /jobs during unsettled retry returns exit 2 reason=HTTP_ERROR."""
+    vp = _td140_vp("vp_s1c029_jobs_503")
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    diag_rel = ".git/S1C029-503-candidate-ci-diagnostic.json"
+    sha, branch = "c" * 40, "batch/s1c029-503"
+    run_ok = {
+        "workflow_runs": [{
+            "id": 9108, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+        }]
+    }
+    jobs_lag = {"jobs": [
+        {"name": "verify", "status": "in_progress", "conclusion": None},
+        {"name": "gateway-windows", "status": "completed", "conclusion": "success"},
+    ]}
+    err_503 = {"kind": "HTTP", "code": 503, "retry_after": None, "remaining": "19", "reset": None}
+    clock = _td140_clock(monkeypatch, vp, responses=[
+        _td140_ok(run_ok), _td140_ok(jobs_lag),
+        _td140_ok(run_ok), err_503, err_503, err_503,
+    ])
+    rc, payload = _td140_run(
+        vp,
+        _td140_args(head_sha=sha, branch=branch, max_attempts=3, interval_seconds=5, diagnostic_file=diag_rel),
+        capsys,
+    )
+    assert rc == 2
+    assert payload["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
+    assert payload["reason"] == "HTTP_ERROR"
+    assert payload["attempts_used"] == 2
+    assert payload["jobs"] is None
+    assert clock.sleeps == [5.0, 0.1, 0.2]
+    diag = json.loads((tmp_path / diag_rel).read_text(encoding="utf-8"))
+    assert diag["reason"] == "HTTP_ERROR"
+    assert diag["transport"]["failures"] == 3 and diag["transport"]["last_http_code"] == 503
+
+
+def test_s1c029_malformed_run_id_and_jobs_payloads_fail_closed(monkeypatch, capsys):
+    """Kill moved-line guard mutants: missing run_id, missing/non-list jobs, non-dict job item, ambiguous jobs."""
+    vp = _td140_vp("vp_s1c029_malformed")
+    sha, branch = "c" * 40, "batch/s1c029-bad"
+
+    # 1. Completed run missing id -> INVALID_RESPONSE exit 2
+    run_no_id = {
+        "workflow_runs": [{
+            "id": None, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+        }]
+    }
+    _td140_clock(monkeypatch, vp, responses=[_td140_ok(run_no_id)])
+    rc1, p1 = _td140_run(vp, _td140_args(head_sha=sha, branch=branch), capsys)
+    assert rc1 == 2 and p1["reason"] == "INVALID_RESPONSE"
+
+    ok_run = {
+        "workflow_runs": [{
+            "id": 9109, "name": "Verify", "head_sha": sha, "head_branch": branch,
+            "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+        }]
+    }
+
+    # 2. jobs_data missing 'jobs' key or 'jobs' not a list -> INVALID_RESPONSE exit 2
+    for bad_jobs_doc in ({}, {"jobs": "not-a-list"}):
+        _td140_clock(monkeypatch, vp, responses=[_td140_ok(ok_run), _td140_ok(bad_jobs_doc)])
+        rc_b, p_b = _td140_run(vp, _td140_args(head_sha=sha, branch=branch), capsys)
+        assert rc_b == 2 and p_b["reason"] == "INVALID_RESPONSE"
+
+    # 3. Non-dict element in jobs array is safely ignored (does not crash)
+    _td140_clock(monkeypatch, vp, responses=[
+        _td140_ok(ok_run),
+        _td140_ok({"jobs": [
+            "non-dict-noise",
+            {"name": "verify", "status": "completed", "conclusion": "success"},
+            {"name": "gateway-windows", "status": "completed", "conclusion": "success"},
+        ]}),
+    ])
+    rc_n, p_n = _td140_run(vp, _td140_args(head_sha=sha, branch=branch), capsys)
+    assert rc_n == 0 and p_n["status"] == "PASS"
+
+    # 4. Ambiguous jobs (2 items for same required job) -> AMBIGUOUS_JOBS exit 2
+    _td140_clock(monkeypatch, vp, responses=[
+        _td140_ok(ok_run),
+        _td140_ok({"jobs": [
+            {"name": "verify", "status": "completed", "conclusion": "success"},
+            {"name": "verify", "status": "completed", "conclusion": "failure"},
+            {"name": "gateway-windows", "status": "completed", "conclusion": "success"},
+        ]}),
+    ])
+    rc_a, p_a = _td140_run(vp, _td140_args(head_sha=sha, branch=branch), capsys)
+    assert rc_a == 2 and p_a["reason"] == "AMBIGUOUS_JOBS"
+
 def test_td140_http_worker_rate_limit_url_allowlist_and_200_headers(monkeypatch, capsys):
     vp = _td140_vp('vp_td140_worker')
     seen_headers = []
@@ -1115,8 +1473,20 @@ class MockGitHubHandler(http.server.BaseHTTPRequestHandler):
             except (ValueError, IndexError):
                 pass
 
-            jobs_map = server_state.get("jobs_map", {})
-            body = jobs_map.get(run_id, {"total_count": 0, "jobs": []})
+            jobs_queues = server_state.get("jobs_queue_map", {})
+            q_list = jobs_queues.get(run_id)
+            if q_list:
+                nxt = q_list.pop(0)
+                if isinstance(nxt, dict) and "_http_status" in nxt:
+                    self.send_response(int(nxt["_http_status"]))
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(b'{"message": "jobs transient error"}')
+                    return
+                body = nxt
+            else:
+                jobs_map = server_state.get("jobs_map", {})
+                body = jobs_map.get(run_id, {"total_count": 0, "jobs": []})
             self.send_response(200)
             self.send_header("Content-Type", "application/vnd.github+json")
             self.end_headers()
@@ -1134,6 +1504,7 @@ class MockGitHubServer:
             "recorded_requests": [],
             "runs_queue": [],
             "jobs_map": {},
+            "jobs_queue_map": {},
             "status_code_override": None,
             "status_sequence": [],
             "status_headers": {},
@@ -2229,3 +2600,130 @@ def test_g3_rate_limit_retry_wait_cannot_cross_total_deadline(monkeypatch, capsy
     assert rc == 2 and payload['status'] == 'VERIFICATION_TOOL_UNABLE_TO_COMPLETE'
     assert len(clock.gets) == 1
     assert clock.sleeps == [] and clock.now < vp.CI_TOTAL_BUDGET
+
+
+def test_s1c029_batch_runner_integration_pending_without_s1_and_verify_rejects(tmp_path, monkeypatch, capsys):
+    """End-to-end integration against real scripts/batch_runner.py + MockGitHubServer subprocess."""
+    from scripts import batch_runner as br
+
+    base_oid = "a" * 40
+    cand_oid = "b" * 40
+    branch = "batch/s1c029-e2e"
+    (tmp_path / ".git").mkdir(exist_ok=True)
+
+    def make_batch(task_id: str, main_remote: str = base_oid) -> br.Batch:
+        batch = br.Batch.__new__(br.Batch)
+        batch.root = str(tmp_path)
+        batch.task_id = task_id
+        batch.ci_jobs = None
+        batch.spec = {
+            "kind": "production",
+            "base_oid": base_oid,
+            "branch": branch,
+            "candidate_oid": cand_oid,
+            "candidate_branch": branch,
+        }
+        monkeypatch.setattr(batch, "remote_sha", lambda ref, _mr=main_remote: _mr if ref == "refs/heads/main" else cand_oid)
+        return batch
+
+    monkeypatch.setattr(br, "CI_POLL_ATTEMPTS", 2)
+    monkeypatch.setattr(br, "CI_POLL_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(br, "CI_INITIAL_DELAY_SECONDS", 0)
+    monkeypatch.setattr(br, "CI_RATE_LIMIT_WAIT_BUDGET", 0)
+    monkeypatch.setattr(br, "expect_head_clean", lambda *_a, **_k: None)
+    monkeypatch.setattr(br, "status_lines", lambda *_a, **_k: [])
+    monkeypatch.setattr(br, "run", lambda *_a, **_k: None)
+    monkeypatch.setattr(br, "returncode", lambda *_a, **_k: 0)
+    monkeypatch.setattr(
+        br,
+        "git",
+        lambda _root, *gargs, **_k: (
+            "false" if gargs[:1] == ("rev-parse",) and "--is-shallow-repository" in gargs
+            else base_oid if any(x in gargs for x in ("HEAD~1", cand_oid + "~1", "origin/main"))
+            else cand_oid if gargs == ("rev-parse", "HEAD")
+            else branch if gargs == ("branch", "--show-current")
+            else ""
+        ),
+    )
+
+    real_subproc_run = subprocess.run
+
+    with mock_github_server() as srv:
+        def wrapped_run(cmd, *args, **kwargs):
+            mod = list(cmd)
+            if len(mod) >= 2 and mod[1] == "scripts/verification_primitives.py":
+                mod[0] = sys.executable
+                mod[1] = str(TOOL_PATH)
+                # Force zero interval so promotion verify(3, 10) executes fast deterministically
+                for idx in range(len(mod) - 1):
+                    if mod[idx] == "--interval-seconds":
+                        mod[idx + 1] = "0"
+                mod.extend(["--api-base", srv.url])
+            return real_subproc_run(mod, *args, **kwargs)
+
+        monkeypatch.setattr(br.subprocess, "run", wrapped_run)
+
+        def set_run(run_id: int, run_branch: str) -> None:
+            srv.state["default_runs"] = {
+                "total_count": 1,
+                "workflow_runs": [{
+                    "id": run_id, "name": "Verify", "head_sha": cand_oid, "head_branch": run_branch,
+                    "event": "push", "status": "completed", "conclusion": "success", "run_attempt": 1,
+                }],
+            }
+
+        jobs_lag = {"jobs": [
+            {"id": 1, "name": "verify", "status": "in_progress", "conclusion": None},
+            {"id": 2, "name": "gateway-windows", "status": "completed", "conclusion": "success"},
+        ]}
+        jobs_ok = {"jobs": [
+            {"id": 1, "name": "verify", "status": "completed", "conclusion": "success"},
+            {"id": 2, "name": "gateway-windows", "status": "completed", "conclusion": "success"},
+        ]}
+
+        # 1. step_push with persistent unsettled jobs -> COMMIT ... | CI PENDING | S1 NONE (no Halt)
+        set_run(9201, branch)
+        srv.state["jobs_map"][9201] = jobs_lag
+        make_batch("B117-S1C029-PUSH-PEND-261214").step_push()
+        out_push = capsys.readouterr().out
+        assert f"COMMIT {cand_oid} | CI PENDING | S1 NONE" in out_push
+        diag_push = json.loads((tmp_path / ".git/B117-S1C029-PUSH-PEND-261214-candidate-ci-diagnostic.json").read_text("utf-8"))
+        assert diag_push["reason"] == "CI_JOBS_NOT_SETTLED"
+
+        # 2. step_postmain with persistent unsettled jobs -> MAIN ... | POST-MAIN CI PENDING | S1 NONE (no Halt)
+        set_run(9202, "main")
+        srv.state["jobs_map"][9202] = jobs_lag
+        make_batch("PROMOTE-B117-S1C029-PM-PEND-261214", main_remote=cand_oid).step_postmain()
+        out_pm = capsys.readouterr().out
+        assert f"MAIN {cand_oid} | POST-MAIN CI PENDING | S1 NONE" in out_pm
+        diag_pm = json.loads((tmp_path / ".git/PROMOTE-B117-S1C029-PM-PEND-261214-postmain-ci-diagnostic.json").read_text("utf-8"))
+        assert diag_pm["reason"] == "CI_JOBS_NOT_SETTLED"
+
+        # 3. step_verify with persistent unsettled jobs MUST still fail closed (CANDIDATE_CI_NOT_PROVEN)
+        set_run(9203, branch)
+        srv.state["jobs_map"][9203] = jobs_lag
+        with pytest.raises(br.Halt, match="CANDIDATE_CI_NOT_PROVEN"):
+            make_batch("PROMOTE-B117-S1C029-VER-REJ-261214").step_verify()
+        capsys.readouterr()
+
+        # 4. SO Suggestion 1: /jobs returns 3x 503 during retry -> step_push prints CI PENDING | S1 NONE (HTTP_ERROR)
+        set_run(9204, branch)
+        srv.state["jobs_queue_map"][9204] = [
+            jobs_lag,
+            {"_http_status": 503},
+            {"_http_status": 503},
+            {"_http_status": 503},
+        ]
+        make_batch("B117-S1C029-503-PEND-261214").step_push()
+        out_503 = capsys.readouterr().out
+        assert f"COMMIT {cand_oid} | CI PENDING | S1 NONE" in out_503
+        diag_503 = json.loads((tmp_path / ".git/B117-S1C029-503-PEND-261214-candidate-ci-diagnostic.json").read_text("utf-8"))
+        assert diag_503["reason"] == "HTTP_ERROR"
+
+        # 5. Lagging jobs converge on attempt 2 -> step_push prints CI PASS | S1 NONE
+        set_run(9205, branch)
+        srv.state["jobs_queue_map"][9205] = [jobs_lag, jobs_ok]
+        make_batch("B117-S1C029-PUSH-PASS-261214").step_push()
+        out_pass = capsys.readouterr().out
+        assert f"COMMIT {cand_oid} | CI PASS | S1 NONE" in out_pass
+        assert all("authorization" not in req["headers"] for req in srv.state["recorded_requests"])

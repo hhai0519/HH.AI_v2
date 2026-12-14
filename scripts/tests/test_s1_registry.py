@@ -103,13 +103,13 @@ def test_real_repo_registry_passes_check_and_summary():
         pytest.skip('docs/governance/s1-registry.json not present in Base prior to apply')
     fails, infos = reg.check(str(REPO_ROOT))
     assert fails == [], fails
-    assert any('causes=28' in info for info in infos)
-    data = reg.summary(str(REPO_ROOT), as_of='2026-12-12', compare_checkpoint=False)
+    assert any('causes=29' in info for info in infos)
+    data = reg.summary(str(REPO_ROOT), as_of='2026-12-14', compare_checkpoint=False)
     assert data['schema'] == 2
-    assert data['total'] == 28
-    assert data['confirmed_true'] == 28
+    assert data['total'] == 29
+    assert data['confirmed_true'] == 29
     assert data['confirmed_false'] == 0
-    assert data['by_status'] == {'fixed': 19, 'planned': 5, 'unplanned': 0, 'accepted': 4}
+    assert data['by_status'] == {'fixed': 20, 'planned': 5, 'unplanned': 0, 'accepted': 4}
     reg_doc = json.loads(cand_reg.read_bytes().decode('utf-8'))
     assert '既有 21 筆 confirmed=false' not in reg_doc['about']
     assert all('待審查官確認' not in (c.get('distinctBy') or '') for c in reg_doc['causes'])
@@ -146,12 +146,23 @@ def test_real_repo_registry_passes_check_and_summary():
     assert s27.get('watch') == ['precommit:PRECOMMIT_NONZERO']
     assert s27.get('distinctFrom') == ['S1C-001', 'S1C-002', 'S1C-006', 'S1C-007', 'S1C-008', 'S1C-019', 'S1C-021']
     s28 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-028')
-    assert s28['status'] == 'planned' and s28['class'] == 'F' and s28['confirmed'] is True
+    assert s28['status'] == 'fixed' and s28['class'] == 'F' and s28['confirmed'] is True
+    assert s28['fixedIn'] == 'B117-TD188-S1C028-SYNC-GUARD-R1-261213'
+    assert s28['fixedCommit'] == 'eb1a2a9fbd082c7c26fd6d4d769ffa4c69c75aa1'
+    assert 'plannedIn' not in s28
+    assert s28['reverseVerification']['injectable'] is True
+    assert s28['reverseVerification']['fixTask'] == 'B117-TD188-S1C028-SYNC-GUARD-R1-261213'
     assert s28.get('todoIds') == ['TD-188']
     assert 'B117-TD161-BARE-RETURNCODE-R1-261212' in s28.get('tasks', [])
+    s29 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-029')
+    assert s29['status'] == 'planned' and s29['class'] == 'E' and s29['confirmed'] is True
+    assert s29['plannedIn'] == 'B117-S1C029-CI-JOBS-SETTLE-R1-261214'
+    assert s29.get('todoIds') == ['TD-194']
+    assert 'B117-TD161-BARE-RETURNCODE-R2-261213' in s29.get('tasks', [])
     assert {k: v['causes'] for k, v in data['by_class'].items()} == {
-        'A': 7, 'B': 2, 'C': 9, 'D': 1, 'E': 5, 'F': 4,
+        'A': 7, 'B': 2, 'C': 9, 'D': 1, 'E': 6, 'F': 4,
     }
+    assert data['stale_unfixed_7d'] == []
     assert data['unclassified'] == {'count': 0, 'ids': []}
 
 

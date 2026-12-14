@@ -1,5 +1,5 @@
 {
-  "base_head": "eb1a2a9",
+  "base_head": "9f40d98",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 472,
-      "sha256": "ee4d918cacdc9f630279c1c475cbb369199d0575d7fc88cc9d0646975bcfa9ac"
+      "lines": 473,
+      "sha256": "9fb23c042d2aaeb593841124600cb6b749623fecd96d1b8e1f81e618d41e856c"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 442,
-      "sha256": "761a2be1750118110b2c221f4d1b181c0a8994cae33f8869a29270e1ecd77492"
+      "lines": 443,
+      "sha256": "cfe125411d26c44de96748865cb4b08db40fa73413f060a43dacbea49908dd40"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "5934158d2a906c3711b7af21d0f55c47132496bae97f1d8bdd134f7d0f3795ad"
+      "sha256": "8991082558e30a411ab46fdb7de87a95b35cd5a5e1881d6262fe7bf0d4f01cb1"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 253,
-      "sha256": "408eb96e73d9d64c12d609fcef9378976175b08410b04c1f118d4b50e95d74b1"
+      "lines": 254,
+      "sha256": "106dafdba35502c7932c1be9336f3d3314b8c17d42a3c511451947e5654751b4"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6535,
-      "sha256": "9daf83ab350bd8dd23371d238d001e5b6a749341c34797f8a33df2e3ede4c085"
+      "lines": 6536,
+      "sha256": "f15374abae0b04c8dc9e13d1f894f79d42ccd5fe5fb1ee6a74dc8159219c1791"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -2578,8 +2578,8 @@
         "# -*- coding: utf-8 -*-",
         "# --- Beta 2 (D4): reverseVerification schema, AST nodeid check, monotonic guard & CLI ---"
       ],
-      "lines": 1107,
-      "sha256": "066c9bd67c65957a094f135a813a96114c4ce4a28ab0b1a7becb6cd14ae41ba9"
+      "lines": 1118,
+      "sha256": "f2c8ecfe86539e5b281a7a21aa2ab80d3414cc728ba61b2ced7b1a208f9db9dc"
     },
     "scripts/tests/test_s1_registry_transitions.py": {
       "fences": 0,
@@ -2798,8 +2798,8 @@
       "headings": [
         "# --- SO E27 reference tests: wall clock, fail-closed branches and diagnostic hygiene. ---"
       ],
-      "lines": 2231,
-      "sha256": "dc0e001b2d0d8648c4b04aa445c86a4972a952f9dbb051671bdeeeff456df503"
+      "lines": 2729,
+      "sha256": "8ea018f030fefcf82d61a557d3ac8afc07d8989e2b69f0e8489e0de7a92b77fa"
     },
     "scripts/tests/test_verifier_fail_closed.py": {
       "fences": 0,
@@ -2891,8 +2891,8 @@
         "# G3: The parent, not urllib's per-socket timeout, enforces each GET wall clock.",
         "# A bounded child prevents indefinitely delayed DNS resolution or trickle bodies."
       ],
-      "lines": 960,
-      "sha256": "aaa00e46357fa07208f493134f7dbd54561f678a51652e0aeb174e67f14a889b"
+      "lines": 974,
+      "sha256": "4074f4d606c4954ad0f0ec7c995cafc63461c09a84104f73758049e3fe3c327e"
     },
     "scripts/verify_all.py": {
       "fences": 0,
@@ -2905,7 +2905,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-13T13:13:40Z",
+  "generated_at": "2026-12-14T03:41:43Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

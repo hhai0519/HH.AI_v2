@@ -43,3 +43,7 @@ Executor 立即停止，保留本批 .git 證據和 %TEMP% 目錄，將 runner �
 
 - **關閉 Google 雲端硬碟桌面版前置**：每次 Executor 執行或審查官預查／`delivery_pack` 前須完全結束 `GoogleDriveFS*` 行程，不得僅按暫停；`prestart_ready_block` 會在 `$ap` 檢查後、`$ws` Git 檢查前偵測 `GoogleDriveFS*`（失敗碼 `SYNC_CLIENT_RUNNING`）及掃描 `$ws` 是否含 `desktop.ini`。
 - **失敗關閉掃描錯誤**：`desktop.ini` 掃描採用 `-ErrorAction Continue -ErrorVariable iniErr`（嚴禁 `SilentlyContinue`），任一目錄存取錯誤立即擲回 `W2_DESKTOP_INI_SCAN_FAILED`，發現檔案則擲回 `W2_DESKTOP_INI_FOUND`。
+
+## 預演快速第 4 關與交付前完整第 4 關分工（`B117-S1C029-CI-JOBS-SETTLE-R1-261214` 補記）
+
+- **快速預演 vs 完整第 4 關**：`scripts/batch_sim.py production --quick-gate4`（含 Executor `native_preview` 所用之快速模式）於模擬 `PRECOMMIT` 第 4 關僅執行 `verify_all.py --gate4-collect-only`（只收集、不執行單元測試案例）以壓縮預演耗時；完整第 4 關單元測試則由審查官於交付前執行 `scripts/draft_precheck.py --gate4-mode grouped` 覆蓋，並於 Executor 正式 `precommit` 階段完整執行一次，驗收標準不放寬。

@@ -1675,6 +1675,22 @@
      "unit_bytes": 1793
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0050.md",
+   "batch": "B117-S1C029-CI-JOBS-SETTLE-R1-261214",
+   "checkpoint_oid": "9f40d9836b57d70063d301807634eb709ec0a300",
+   "file_sha256": "4d94b940c27676d1171b86cdd25ec229e74f27aa15d431fbf0593c893a469cc2",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD177B-DOCKER-GUARD-MATRIX-R1-261211",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "8dcb133853906bb9d662d622853637f6b009344f7c5c8bb26f1e1fb3ea9cd7c9",
+     "unit_bytes": 1691
+    }
+   ]
   }
  ]
 }

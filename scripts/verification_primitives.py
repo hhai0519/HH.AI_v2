@@ -687,6 +687,7 @@ def cmd_ci_status(args: argparse.Namespace) -> None:
 
     attempts = 0
     selected_run = None
+    last_jobs_dict: dict[str, dict | None] | None = None
 
     effective_initial_delay = float(initial_delay_seconds)
     if rate_limit_budget_rem > 0:
@@ -723,6 +724,7 @@ def cmd_ci_status(args: argparse.Namespace) -> None:
 
     while attempts < max_attempts and time.monotonic() < total_deadline:
         attempts += 1
+        last_jobs_dict = None
         query = urllib.parse.urlencode({
             "head_sha": head_sha,
             "branch": branch,
@@ -770,7 +772,109 @@ def cmd_ci_status(args: argparse.Namespace) -> None:
         elif len(matching_runs) == 1:
             selected_run = matching_runs[0]
             if selected_run.get("status") == "completed":
-                break
+                run_id = selected_run.get("id")
+                run_attempt = selected_run.get("run_attempt")
+                run_status = selected_run.get("status")
+                run_conclusion = selected_run.get("conclusion")
+
+                if run_id is None:
+                    emit_result(
+                        status="VERIFICATION_TOOL_UNABLE_TO_COMPLETE",
+                        exit_code=2,
+                        attempts_used=attempts,
+                        run_id=None,
+                        run_attempt=run_attempt,
+                        run_status=run_status,
+                        run_conclusion=run_conclusion,
+                        jobs=None,
+                        reason="INVALID_RESPONSE",
+                    )
+
+                jobs_url = f"{api_base}/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"
+                jobs_data = do_get_json(jobs_url, current_attempts=attempts, current_run_id=run_id)
+
+                if "jobs" not in jobs_data or not isinstance(jobs_data["jobs"], list):
+                    emit_result(
+                        status="VERIFICATION_TOOL_UNABLE_TO_COMPLETE",
+                        exit_code=2,
+                        attempts_used=attempts,
+                        run_id=run_id,
+                        run_attempt=run_attempt,
+                        run_status=run_status,
+                        run_conclusion=run_conclusion,
+                        jobs=None,
+                        reason="INVALID_RESPONSE",
+                    )
+
+                jobs_list = jobs_data["jobs"]
+                jobs_dict: dict[str, dict | None] = {}
+                for r_job in required_jobs:
+                    matched = [j for j in jobs_list if isinstance(j, dict) and j.get("name") == r_job]
+                    if len(matched) > 1:
+                        emit_result(
+                            status="VERIFICATION_TOOL_UNABLE_TO_COMPLETE",
+                            exit_code=2,
+                            attempts_used=attempts,
+                            run_id=run_id,
+                            run_attempt=run_attempt,
+                            run_status=run_status,
+                            run_conclusion=run_conclusion,
+                            jobs=None,
+                            reason="AMBIGUOUS_JOBS",
+                        )
+                    elif len(matched) == 1:
+                        j = matched[0]
+                        jobs_dict[r_job] = {
+                            "conclusion": j.get("conclusion"),
+                            "status": j.get("status"),
+                        }
+                    else:
+                        jobs_dict[r_job] = None
+
+                last_jobs_dict = jobs_dict
+
+                has_failed_completed_job = any(
+                    j_info is not None
+                    and j_info.get("status") == "completed"
+                    and j_info.get("conclusion") != "success"
+                    for j_info in jobs_dict.values()
+                )
+                if has_failed_completed_job:
+                    emit_result(
+                        status="CANDIDATE_INVALID",
+                        exit_code=1,
+                        attempts_used=attempts,
+                        run_id=run_id,
+                        run_attempt=run_attempt,
+                        run_status=run_status,
+                        run_conclusion=run_conclusion,
+                        jobs=jobs_dict,
+                    )
+
+                has_unsettled_job = any(
+                    j_info is not None and j_info.get("status") != "completed"
+                    for j_info in jobs_dict.values()
+                )
+                run_conclusion_unsettled = run_conclusion in (None, "")
+                if not has_unsettled_job and not run_conclusion_unsettled:
+                    all_present = all(jobs_dict.get(r_job) is not None for r_job in required_jobs)
+                    run_ok = (run_conclusion == "success")
+                    if run_ok and all_present:
+                        status = "PASS"
+                        exit_code = 0
+                    else:
+                        status = "CANDIDATE_INVALID"
+                        exit_code = 1
+                    emit_result(
+                        status=status,
+                        exit_code=exit_code,
+                        attempts_used=attempts,
+                        run_id=run_id,
+                        run_attempt=run_attempt,
+                        run_status=run_status,
+                        run_conclusion=run_conclusion,
+                        jobs=jobs_dict,
+                    )
         else:
             selected_run = None
 
@@ -780,111 +884,21 @@ def cmd_ci_status(args: argparse.Namespace) -> None:
             if interval_seconds > 0:
                 time.sleep(interval_seconds)
 
-    if selected_run is None or selected_run.get("status") != "completed":
-        run_id = selected_run.get("id") if selected_run else None
-        run_attempt = selected_run.get("run_attempt") if selected_run else None
-        run_status = selected_run.get("status") if selected_run else None
-        run_conclusion = selected_run.get("conclusion") if selected_run else None
-        emit_result(
-            status="VERIFICATION_TOOL_UNABLE_TO_COMPLETE",
-            exit_code=2,
-            attempts_used=attempts,
-            run_id=run_id,
-            run_attempt=run_attempt,
-            run_status=run_status,
-            run_conclusion=run_conclusion,
-            jobs=None,
-            reason="CI_PENDING_TIMEOUT",
-        )
-
-    run_id = selected_run.get("id")
-    run_attempt = selected_run.get("run_attempt")
-    run_status = selected_run.get("status")
-    run_conclusion = selected_run.get("conclusion")
-
-    if run_id is None:
-        emit_result(
-            status="VERIFICATION_TOOL_UNABLE_TO_COMPLETE",
-            exit_code=2,
-            attempts_used=attempts,
-            run_id=None,
-            run_attempt=run_attempt,
-            run_status=run_status,
-            run_conclusion=run_conclusion,
-            jobs=None,
-            reason="INVALID_RESPONSE",
-        )
-
-    jobs_url = f"{api_base}/repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"
-    jobs_data = do_get_json(jobs_url, current_attempts=attempts, current_run_id=run_id)
-
-    if "jobs" not in jobs_data or not isinstance(jobs_data["jobs"], list):
-        emit_result(
-            status="VERIFICATION_TOOL_UNABLE_TO_COMPLETE",
-            exit_code=2,
-            attempts_used=attempts,
-            run_id=run_id,
-            run_attempt=run_attempt,
-            run_status=run_status,
-            run_conclusion=run_conclusion,
-            jobs=None,
-            reason="INVALID_RESPONSE",
-        )
-
-    jobs_list = jobs_data["jobs"]
-    jobs_dict: dict[str, dict | None] = {}
-    for r_job in required_jobs:
-        matched = [j for j in jobs_list if isinstance(j, dict) and j.get("name") == r_job]
-        if len(matched) > 1:
-            emit_result(
-                status="VERIFICATION_TOOL_UNABLE_TO_COMPLETE",
-                exit_code=2,
-                attempts_used=attempts,
-                run_id=run_id,
-                run_attempt=run_attempt,
-                run_status=run_status,
-                run_conclusion=run_conclusion,
-                jobs=None,
-                reason="AMBIGUOUS_JOBS",
-            )
-        elif len(matched) == 1:
-            j = matched[0]
-            jobs_dict[r_job] = {
-                "conclusion": j.get("conclusion"),
-                "status": j.get("status"),
-            }
-        else:
-            jobs_dict[r_job] = None
-
-    all_jobs_ok = True
-    for r_job in required_jobs:
-        j_info = jobs_dict.get(r_job)
-        if (
-            j_info is None
-            or j_info.get("status") != "completed"
-            or j_info.get("conclusion") != "success"
-        ):
-            all_jobs_ok = False
-            break
-
-    run_ok = (run_conclusion == "success")
-
-    if run_ok and all_jobs_ok:
-        status = "PASS"
-        exit_code = 0
-    else:
-        status = "CANDIDATE_INVALID"
-        exit_code = 1
-
+    run_id = selected_run.get("id") if selected_run else None
+    run_attempt = selected_run.get("run_attempt") if selected_run else None
+    run_status = selected_run.get("status") if selected_run else None
+    run_conclusion = selected_run.get("conclusion") if selected_run else None
+    timeout_reason = "CI_JOBS_NOT_SETTLED" if run_status == "completed" else "CI_PENDING_TIMEOUT"
     emit_result(
-        status=status,
-        exit_code=exit_code,
+        status="VERIFICATION_TOOL_UNABLE_TO_COMPLETE",
+        exit_code=2,
         attempts_used=attempts,
         run_id=run_id,
         run_attempt=run_attempt,
         run_status=run_status,
         run_conclusion=run_conclusion,
-        jobs=jobs_dict,
+        jobs=last_jobs_dict,
+        reason=timeout_reason,
     )
 
 
