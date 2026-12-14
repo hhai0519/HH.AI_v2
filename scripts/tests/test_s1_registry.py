@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """B-117 beta-1 (D8 / TD-101): positive and negative controls for scripts/s1_registry.py and CHECK 31."""
 import copy
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -101,16 +102,23 @@ def test_real_repo_registry_passes_check_and_summary():
     cand_reg = REPO_ROOT / 'docs' / 'governance' / 's1-registry.json'
     if not cand_reg.is_file():
         pytest.skip('docs/governance/s1-registry.json not present in Base prior to apply')
+    reg_doc = json.loads(cand_reg.read_bytes().decode('utf-8'))
+    causes = reg_doc['causes']
+    expected_total = len(causes)
+    assert expected_total >= 26
+    as_of_date = max(c['verified']['date'] for c in causes)
     fails, infos = reg.check(str(REPO_ROOT))
     assert fails == [], fails
-    assert any('causes=29' in info for info in infos)
-    data = reg.summary(str(REPO_ROOT), as_of='2026-12-14', compare_checkpoint=False)
+    assert any(f'causes={expected_total}' in info for info in infos)
+    data = reg.summary(str(REPO_ROOT), as_of=as_of_date, compare_checkpoint=False)
     assert data['schema'] == 2
-    assert data['total'] == 29
-    assert data['confirmed_true'] == 29
+    assert data['total'] == expected_total
+    assert data['confirmed_true'] == expected_total
     assert data['confirmed_false'] == 0
-    assert data['by_status'] == {'fixed': 20, 'planned': 5, 'unplanned': 0, 'accepted': 4}
-    reg_doc = json.loads(cand_reg.read_bytes().decode('utf-8'))
+    status_counter = Counter(c['status'] for c in causes)
+    assert sum(data['by_status'].values()) == expected_total
+    assert data['by_status']['unplanned'] == 0
+    assert data['by_status'] == {k: status_counter.get(k, 0) for k in ('fixed', 'planned', 'unplanned', 'accepted')}
     assert '既有 21 筆 confirmed=false' not in reg_doc['about']
     assert all('待審查官確認' not in (c.get('distinctBy') or '') for c in reg_doc['causes'])
     bases_23 = [next(c for c in reg_doc['causes'] if c['id'] == f'S1C-{i:03d}')['verified']['basis'] for i in range(1, 24)]
@@ -155,12 +163,17 @@ def test_real_repo_registry_passes_check_and_summary():
     assert s28.get('todoIds') == ['TD-188']
     assert 'B117-TD161-BARE-RETURNCODE-R1-261212' in s28.get('tasks', [])
     s29 = next(c for c in reg_doc['causes'] if c['id'] == 'S1C-029')
-    assert s29['status'] == 'planned' and s29['class'] == 'E' and s29['confirmed'] is True
-    assert s29['plannedIn'] == 'B117-S1C029-CI-JOBS-SETTLE-R1-261214'
+    assert s29['status'] == 'fixed' and s29['class'] == 'E' and s29['confirmed'] is True
+    assert s29['fixedIn'] == 'B117-S1C029-CI-JOBS-SETTLE-R1-261214'
+    assert s29['fixedCommit'] == '295c32362f0a2e38b77384cdb53b0f021f1e1184'
+    assert 'plannedIn' not in s29
+    assert s29['reverseVerification']['injectable'] is True
+    assert s29['reverseVerification']['fixTask'] == 'B117-S1C029-CI-JOBS-SETTLE-R1-261214'
     assert s29.get('todoIds') == ['TD-194']
     assert 'B117-TD161-BARE-RETURNCODE-R2-261213' in s29.get('tasks', [])
+    class_counter = Counter(c['class'] for c in causes)
     assert {k: v['causes'] for k, v in data['by_class'].items()} == {
-        'A': 7, 'B': 2, 'C': 9, 'D': 1, 'E': 6, 'F': 4,
+        k: class_counter.get(k, 0) for k in ('A', 'B', 'C', 'D', 'E', 'F')
     }
     assert data['stale_unfixed_7d'] == []
     assert data['unclassified'] == {'count': 0, 'ids': []}

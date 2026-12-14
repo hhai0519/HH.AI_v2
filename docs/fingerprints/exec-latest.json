@@ -1,5 +1,5 @@
 {
-  "base_head": "9f40d98",
+  "base_head": "295c323",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 473,
-      "sha256": "9fb23c042d2aaeb593841124600cb6b749623fecd96d1b8e1f81e618d41e856c"
+      "lines": 474,
+      "sha256": "42b773ced9d4883e2138f54ad6670584845f3c53c0acc3cedec047be5515bae3"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 443,
-      "sha256": "cfe125411d26c44de96748865cb4b08db40fa73413f060a43dacbea49908dd40"
+      "lines": 444,
+      "sha256": "dd9b40c4314e53292b9f05392e0725ec82b58c635a5ae3a047bedf7e6c476dc2"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "8991082558e30a411ab46fdb7de87a95b35cd5a5e1881d6262fe7bf0d4f01cb1"
+      "sha256": "f2ddbddb227344f2481f23e1861353edc4234673d976c8c3aa13b78519035e5e"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -641,7 +641,7 @@
         "## 五、清冊"
       ],
       "lines": 254,
-      "sha256": "106dafdba35502c7932c1be9336f3d3314b8c17d42a3c511451947e5654751b4"
+      "sha256": "56a9085de87c66d4108d49a2abe245d1bfa0b9b1a8589663bdf6e1ff4c8101bd"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,16 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6536,
-      "sha256": "f15374abae0b04c8dc9e13d1f894f79d42ccd5fe5fb1ee6a74dc8159219c1791"
+      "lines": 6537,
+      "sha256": "bf36f0c3c55d20024c7188cf18d359558eba4cd3cf2c4472f5cc0866f16c83e9"
+    },
+    "scripts/affected_tests.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-"
+      ],
+      "lines": 291,
+      "sha256": "12f36971fe8ec7230fcfcf568ce6eb21f49497bcb8ee742fdd5783cd4294dbbe"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1167,8 +1175,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 3570,
-      "sha256": "e169daceb6dd2d3c29481fcaf796bca56f67b0af51ad963a14744e9e18df065b"
+      "lines": 3600,
+      "sha256": "c8b7ca1f85f213e743aa9c7566e9601f31e2731e637f43660ce259a121cf6800"
     },
     "scripts/audit_packet.py": {
       "fences": 0,
@@ -1378,8 +1386,8 @@
         "# Allowlist (fail closed): only state documents under docs/ may go without a focused test set; any other path,",
         "# e.g. shared/*.js, .githooks/*, .gitattributes, pyproject.toml, uv.lock, .nvmrc or skills/**, may run as code."
       ],
-      "lines": 1618,
-      "sha256": "0489709ed56f4cc6897aca130ea3127e1bc60abd21c116b5a437cb90294db33b"
+      "lines": 1637,
+      "sha256": "c354d56b752fd68ceea4b6b042cbbc803976e3bbad2039e9170d746c2e3212fc"
     },
     "scripts/dso_verify.py": {
       "fences": 0,
@@ -2578,8 +2586,8 @@
         "# -*- coding: utf-8 -*-",
         "# --- Beta 2 (D4): reverseVerification schema, AST nodeid check, monotonic guard & CLI ---"
       ],
-      "lines": 1118,
-      "sha256": "f2c8ecfe86539e5b281a7a21aa2ab80d3414cc728ba61b2ced7b1a208f9db9dc"
+      "lines": 1131,
+      "sha256": "3dca1a4b5ec69db877e7c3ae9c9f3f484eedbc87d2e1d7bcedf9fa274d2d69e8"
     },
     "scripts/tests/test_s1_registry_transitions.py": {
       "fences": 0,
@@ -2737,6 +2745,14 @@
       ],
       "lines": 771,
       "sha256": "717b6351e67cf45c1b84f471cb02ac2bf711933eebccb9431a83dec0bd21a668"
+    },
+    "scripts/tests/test_td190_td191_affected_fast.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-"
+      ],
+      "lines": 451,
+      "sha256": "65100465c784696af23443e8a2fc36f4e70906e42a9bdcc36437f4f140fdfdbf"
     },
     "scripts/tests/test_todo_ledger_check.py": {
       "fences": 0,
@@ -2905,7 +2921,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-14T03:41:43Z",
+  "generated_at": "2026-12-14T12:54:59Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

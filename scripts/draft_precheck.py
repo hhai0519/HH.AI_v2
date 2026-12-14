@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bounded_process
 import batch_sim
 import batch_runner
+import affected_tests
 import gate4_groups
 import production_template
 
@@ -1236,7 +1237,24 @@ def _run_or_load_base_verify(work, base, base_tree_oid, base_env, *, gate4_mode,
     return base_rc, base_gate, cache_info
 
 
-def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_timeout, cache_dir, lock_wait_sec=None):
+def _stage_entry(state, stage_name):
+    for entry in state['completed']:
+        if entry.get('stage') == stage_name:
+            return entry
+    raise DraftError('STAGE_MISSING')
+
+
+def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_timeout, cache_dir, lock_wait_sec=None, changed_paths=None, affected_timeout=None):
+    cand = work / 'candclone'
+    if (cand / 'scripts' / 'tests').is_dir():
+        plan_p = work / 'plan.json'
+        cp = changed_paths if changed_paths is not None else (json.loads(plan_p.read_text(encoding='utf-8')).get('allowed_paths', []) if plan_p.is_file() else [])
+        t0_af = time.monotonic()
+        af = affected_tests.run_affected_tests(cand, cp, timeout=affected_timeout or affected_tests.DEFAULT_AFFECTED_TIMEOUT_SEC, py_exe=sys.executable, temp_parent=work, log_path=work / 'base_diff_verify_all-affected-fast.log')
+        print(f"DRAFT_PRECHECK AFFECTED_FAST selected={len(af['selected_files'])} elapsed={time.monotonic() - t0_af:.2f}s status={af['status']}", flush=True)
+        require(af['status'] != 'FAIL', af['reason_code'])
+    else:
+        af = {'status': 'NOT_APPLICABLE_NO_AFFECTED', 'reason_code': 'NOT_APPLICABLE_NO_AFFECTED', 'selected_files': []}
     base_tree_oid = assert_baseclone(work / 'baseclone', base, state.get('BASECLONE_TREE_OID'))
     base_env = _build_verify_all_env(os.environ, work=work, clone_name='baseclone', gate4_mode=gate4_mode)
     cand_env = _build_verify_all_env(os.environ, work=work, clone_name='candclone', gate4_mode=gate4_mode)
@@ -1261,6 +1279,7 @@ def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_ti
         'BASE_LOG_SHA256': base_gate['LOG_SHA256'],
         'CANDIDATE_LOG_SHA256': cand_gate['LOG_SHA256'],
         'BASE_CACHE': cache_info,
+        'AFFECTED_FAST': af,
     }
     return details, cache_info
 
@@ -1537,7 +1556,7 @@ def execute(ns):
         state['STAGE6'] = 'NOT_APPLICABLE'
     else:
         state['STAGE6'] = 'REAL'
-    state['overall'] = ('SIX_STEPS_PASS' if state['completed'][2]['details']['STATUS'] == 'VERIFY_ALL_PASS'
+    state['overall'] = ('SIX_STEPS_PASS' if _stage_entry(state, 'base_diff_verify_all')['details']['STATUS'] == 'VERIFY_ALL_PASS'
                         else 'BASE_EQUIVALENT_NONZERO')
     atomic_json(journal, state)
     require(git(source, 'rev-parse', 'HEAD') == base and

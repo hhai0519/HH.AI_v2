@@ -46,6 +46,7 @@ from typing import Any
 SCRIPTS_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS_DIR))
 try:
+    import affected_tests  # noqa: E402
     import audit_packet  # noqa: E402
     import batch_runner  # noqa: E402
     import bounded_process  # noqa: E402
@@ -2102,6 +2103,33 @@ _G1_NONE_KEYS = (
 )
 
 
+def _run_gate1_affected_fast(
+    repo_p: Path,
+    base_oid: str,
+    patch_path: Path,
+    plan_path: Path,
+    temp_dir: Path,
+    *, timeout: float,
+) -> dict[str, Any]:
+    t0 = time.monotonic()
+    changed_paths = json.loads(plan_path.read_text(encoding="utf-8")).get("allowed_paths", [])
+    with tempfile.TemporaryDirectory(prefix="hhai-g1af-", dir=str(temp_dir)) as td:
+        wc = Path(td) / "c"
+        _clone_isolated(repo_p, wc, td, "GIT_CLONE_FAILED", "gate1 affected_fast clone failed", extra_args=("--no-hardlinks",))
+        _run_git_bounded(wc, ["checkout", "-q", "--detach", base_oid])
+        if patch_path.read_bytes().strip():
+            _run_git_bounded(wc, ["apply", str(patch_path)])
+        af = affected_tests.run_affected_tests(wc, changed_paths, timeout=timeout, py_exe=sys.executable, temp_parent=Path(td))
+    ok = af["status"] != "FAIL"
+    status = "PASS" if ok else af["reason_code"]
+    return {
+        "exit_code": EXIT_PASS if ok else EXIT_CHECK_FAIL,
+        "overall_status": status,
+        "elapsed_sec": round(time.monotonic() - t0, 3),
+        "checks": [af],
+    }
+
+
 def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
     """TD-157 R2b: Integrated Gate 1 entrypoint (--mode full or linux-fast-screen)."""
     t0 = time.monotonic()
@@ -2145,6 +2173,8 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
 
     try:
         _step("preflight_lint", _preflight_lint_exec(_sub_ns(max_rel_len=146)))
+        if base_ns["patch"] and base_ns["plan"]:
+            _step("affected_fast", _run_gate1_affected_fast(repo_p, base_oid, Path(base_ns["patch"]), Path(base_ns["plan"]), td_path, timeout=base_ns["fast_timeout"]))
         if base_ns["ablate_spec"]:
             _step("ablate", run_declarative_ablations(repo=repo_p, base_oid=base_oid, spec_path=base_ns["ablate_spec"], patch_path=base_ns["patch"], temp_dir=td_path))
 

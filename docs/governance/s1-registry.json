@@ -1046,23 +1046,18 @@
       "tasks": [
         "B117-TD161-BARE-RETURNCODE-R2-261213"
       ],
-      "status": "planned",
+      "status": "fixed",
       "class": "E",
-      "plannedIn": "B117-S1C029-CI-JOBS-SETTLE-R1-261214",
       "watch": [
         "push:CANDIDATE_CI_NOT_PASS",
         "postmain:POST_MAIN_CI_NOT_PASS"
       ],
-      "followUp": {
-        "plannedIn": "B117-S1C029-CI-JOBS-SETTLE-R1-261214（落地修復）＋下一批 TD-190+TD-191（依 POST-MAIN VERIFIED 提交轉為 fixed＋fixedCommit＋D4 reverseVerification）",
-        "note": "本批落地統一 /runs+/jobs 外層輪詢、建議 1（/jobs 3×503 HTTP_ERROR exit 2）、建議 2（completed run conclusion 為 None/\"\" 重試）與 CI_JOBS_NOT_SETTLED（exit 2）；待本批晉級 main 且 POST-MAIN VERIFIED 後，於下一批補齊真實 fixedCommit 與 scripts/s1_registry.py reverse-verify 轉為 fixed。"
-      },
       "evidence": "B117-TD161-BARE-RETURNCODE-R2-261213 候選 Run 49116837039（head 9f40d9836b57d70063d301807634eb709ec0a300，verify 13:57:52Z completed/success 且原始日誌 ALL 5 GATES PASSED，gateway-windows 13:46:36Z completed/success）：step push 第 11 次查詢取得 run completed 時，/jobs?filter=latest 仍回 verify conclusion=in_progress，cmd_ci_status（Base 9f40d983 L818–877 在迴圈外僅查一次 /jobs）遂回 CANDIDATE_INVALID exit 1（candidate-ci-diagnostic.json SHA 1C6EC5A6…、s1-draft.json 4D0C745E…、s1-evidence.json 87630bca…）。審查官與第二意見（M-261213-2215-SO-1）各自於 Base 本機 HTTP 模擬獨立決定性重現；USER 於 2026-12-13 22:15 選 A（經 2026-12-14 09:01 直接確認）以同 SHA 晉級，Post-Main Run 49126811541（verify 151120375541 8CA450B1…／gateway-windows 151120375931 F0586F3A…）雙 Node 全綠 PASS。",
       "by": "審查官 AUD-GEMINI-261208（2026-12-14 獨立核對候選 Run 49116837039／Post-Main Run 49126811541 原始日誌、本機模擬重現並採認 M-261213-2215-SO-1 與 M-261214-0856-SO-1）",
       "verified": {
         "by": "審查官 AUD-GEMINI-261208",
         "date": "2026-12-14",
-        "basis": "核對 Run 49116837039 原始日誌（ALL 5 GATES PASSED 與 COMPLETED/SUCCESS）及 Base 9f40d983 cmd_ci_status L724–888 單次 /jobs 查詢實碼、本機 MockGitHubServer 重現，並依法依 D6(二) 將 D6 歸零為 0/20"
+        "basis": "前批 B117-S1C029-CI-JOBS-SETTLE-R1-261214 已於 295c32362f0a2e38b77384cdb53b0f021f1e1184（Run 49212639845 雙 Node 全過）POST-MAIN VERIFIED 並實機完成 D4 reverse-verify（old 9f40d983 FAIL / new 295c3236 PASS / mutant FAIL）；S1C-029 正式轉正 fixed"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -1079,6 +1074,26 @@
       ],
       "outcomes": {
         "B117-TD161-BARE-RETURNCODE-R2-261213": "候選 step push 發生 S1 CANDIDATE_CI_NOT_PASS（verify conclusion=in_progress）；經雙軌 exact-SHA 核對 Run 49116837039 全綠後依 USER 選 A（2026-12-14 09:01 直接確認）同 SHA 晉級至 9f40d983，Post-Main Run 49126811541 PASS，D6 歸零 0/20，並立即於 B117-S1C029-CI-JOBS-SETTLE-R1-261214 修復 cmd_ci_status。"
+      },
+      "fixedIn": "B117-S1C029-CI-JOBS-SETTLE-R1-261214",
+      "fixedCommit": "295c32362f0a2e38b77384cdb53b0f021f1e1184",
+      "fixedBy": {
+        "B117-TD161-BARE-RETURNCODE-R2-261213": "B117-S1C029-CI-JOBS-SETTLE-R1-261214（295c32362f0a2e38b77384cdb53b0f021f1e1184，Run 49212639845 雙 Node 全過，cmd_ci_status Option B 統一 /runs+/jobs 外層輪詢、建議 1/2 與 CI_JOBS_NOT_SETTLED）"
+      },
+      "reverseVerification": {
+        "fixTask": "B117-S1C029-CI-JOBS-SETTLE-R1-261214",
+        "injectable": true,
+        "injectionMethod": "隔離工作樹比對：old (9f40d983) 與 mut (295c3236 停用 has_unsettled_job) 對 S1C-029 雙端點最終一致性等待回歸測試決定性 FAIL；new (295c3236) 全數 PASS。",
+        "mutantOutputSha256": "bd3e61c775f92527098d82344201ef9a57f517a12f4a5cb976fd115780cc1344",
+        "mutantResult": "FAIL",
+        "newOutputSha256": "0cd3c807521251f03fc12059102b1e1b04be2dbdece624503f9b9f9c1c405d16",
+        "newResult": "PASS",
+        "oldOutputSha256": "c3ece5d7aa706f4ee9af114444b410bd41c86eec32f6974c5099a2d70a30602a",
+        "oldResult": "FAIL",
+        "regressionTests": [
+          "scripts/tests/test_verification_primitives.py::test_s1c029_completed_run_with_lagging_jobs_retries_until_pass",
+          "scripts/tests/test_verification_primitives.py::test_s1c029_persistent_unsettled_jobs_returns_exit2_and_writes_diagnostic"
+        ]
       }
     }
   ]
