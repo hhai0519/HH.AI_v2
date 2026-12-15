@@ -1,5 +1,5 @@
 {
-  "base_head": "a6bb1d7",
+  "base_head": "38e328f",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -214,10 +214,12 @@
         "### 13.5 中斷型 S1 續跑",
         "### 13.6 S1 之後不得讀取背景任務輸出",
         "### 13.7 審查官與第二意見的交接",
-        "### 13.8 回覆第一行為產出時間"
+        "### 13.8 回覆第一行為產出時間",
+        "### 13.9 快速模式常數變更前之 `--quick-gate4` 模擬（`TD-067`）",
+        "### 13.10 不穩定測試類別待辦之 2 批內排入（`TD-155`）"
       ],
-      "lines": 603,
-      "sha256": "86c342dac3c81070c7db9b8614f46ed3db62dc3486ea8dd8c3dcbd11ce15d927"
+      "lines": 615,
+      "sha256": "a15bc82806d934429d07bfd89e17bac58f21f35092b8626af20e9c547f634feb"
     },
     ".claude/rules/auditor-selftest.md": {
       "fences": 0,
@@ -576,16 +578,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 476,
-      "sha256": "3bb75763be625aec91350047e1dde6ccc306ddfe2a9ab3655f8cd55b1c5f37d8"
+      "lines": 477,
+      "sha256": "8710989e845794b5f7de6e6dbde2e093d0aed9e4a11591a3bfe8faf2c8b87a5d"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 446,
-      "sha256": "10f827c18a4c0c6cfb9482cc2bf8def505092b24fa4189ac65df0a51d2dc1181"
+      "lines": 447,
+      "sha256": "e9cb740beb69df95c0d15ad8f492a71b2f0843d82b3596b4653c0d128b822d33"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +630,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "39b136acf361be944cfcbf8172733cb72520b69d5d0ae4ca22ddd7420f52293f"
+      "sha256": "63c20971dba3d80255dee92c0d15e223f50eeb9bb85660613aff5b69961eba23"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -641,7 +643,7 @@
         "## 五、清冊"
       ],
       "lines": 255,
-      "sha256": "99a37040aa87478a6db341262fa66dfaa440e4adec1b6566ed0469b94eac2e9a"
+      "sha256": "5486ba5b8fa3843dc3b7173c58bbe947f82bd511d64e831ea4b1c062f1ed58b0"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1152,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6539,
-      "sha256": "c8dbd15df11995ac9ba278406be8c0b57cad3b147305d96d4c4eb08850ac63d2"
+      "lines": 6540,
+      "sha256": "b0b2954a870acaf7eeae09126d41c07c5cf9654f0a918a672a4fe27202d86076"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -2929,7 +2931,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-15T10:30:15Z",
+  "generated_at": "2026-12-15T16:22:32Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

@@ -112,6 +112,8 @@
 優先使用 **`git diff <上次核對通過的 HEAD> HEAD`**（基準點取自交接區 §5.1 第一行 checkpoint）或 GitHub Compare API 進行精確 diff。
 完整 clone 必須包含歷史（不得使用 `--depth 1` 淺層 clone）；若採 A1 EQUIVALENT 模式，審計官必須自 GitHub 獨立查證 diff 與 changed files，並由執行者端 full clone 交叉驗證。只核對「檔案現在長怎樣」無法確認不該改動的部分是否保持原樣。
 
+補充（`TD-054`）：`CHECK 29` 驗證封存依據時需要 `docs/refactor-backlog.md` §5.1 checkpoint 之完整 git 歷史，淺層 clone 會使其 fail-closed 失敗；凡新增或變更任何淺層 checkout（例如 `--depth 1`）之 workflow 或腳本，須確認執行 `CHECK 29` 之環境仍保留完整歷史。
+
 ### 5.5 淘汰或取代的理由，必須逐項驗證
 
 宣告「X 已被 Y 取代」或「某項已收斂」前，必須將 X 的每一條內容逐一對照 Y，確認確實全數涵蓋，並以結構錨點重新盤點全庫。禁止憑記憶或推測宣告取代。
@@ -601,3 +603,13 @@ revert 後必須同批完成三件事：
 1. 審查官每則回覆的第一行為產出時間，由 USER 提供的 files_ready.py --stamp 取得（該工具不在 repo，用法以 USER 角色文件為準），不得手寫；時間以台灣時間（UTC+8）標示。
 2. 本檔 §8.1 的建議推理級別標示順延為第二行，內容與理由不變。兩者並存時以第一行為產出時間為準。
 3. 本項為回覆格式，不是提示詞要素，也沒有機械檢查；是否遵守由 USER 與第二意見在審查時核對。
+
+### 13.9 快速模式常數變更前之 `--quick-gate4` 模擬（`TD-067`）
+
+1. 凡改動 `QUICK_GATE4_ARG`、`PREVIEW_QUICK_MARKER` 或 `scripts/gate_runner.py` 閘門標頭等快速模式常數之批次，審查官於交付正式提示詞前，須先以未改動之 Base `scripts/batch_sim.py` 執行一次 `--quick-gate4` 模擬並保留輸出。
+2. 本項為明確標示的非機械化項目；機械化需求併入 `TD-165`。
+
+### 13.10 不穩定測試類別待辦之 2 批內排入（`TD-155`）
+
+1. 同類非確定性測試失敗第二次出現並升為 `docs/TODO-LEDGER.md` 類別待辦後，審查官須於接下來 2 批內將其排入 `NEXT_SLICE` 清償；確因依賴順序延後者，須於該批狀態紀錄寫明原因與目標順位。
+2. 本項為明確標示的非機械化項目；交付前主動提醒未清餘項之機械化需求併入 `TD-165`。

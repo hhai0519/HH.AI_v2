@@ -1,40 +1,34 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-TD185-REPLY-SHA-GUARD-R1-261215",
-  "base_oid": "a6bb1d70a4ee4c2625ed0e645f7e64d806f699ad",
+  "task_id": "B117-STATE-TODO-INVENTORY-R1-261215",
+  "base_oid": "38e328fda3fb5e9a8e80a90ccc586294bc0ab39d",
   "plan": {
     "allowed_paths": [
+      ".claude/rules/auditor-protocol.md",
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0053.md",
+      "docs/archive/TASKBOARD-RECORDS-0054.md",
       "docs/fingerprints/exec-latest.json",
+      "docs/generated/rule-traceability.md",
       "docs/governance/execution-record.json",
-      "docs/ops/aud-pipeline.md",
-      "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
-      "scripts/reply_check.py",
-      "scripts/tests/test_td185_reply_sha_guard.py",
-      "scripts/tests/test_td190_td191_affected_fast.py"
+      "docs/refactor-backlog.md"
     ],
     "required_paths": [
+      ".claude/rules/auditor-protocol.md",
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0053.md",
+      "docs/archive/TASKBOARD-RECORDS-0054.md",
       "docs/fingerprints/exec-latest.json",
+      "docs/generated/rule-traceability.md",
       "docs/governance/execution-record.json",
-      "docs/ops/aud-pipeline.md",
-      "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
-      "scripts/reply_check.py",
-      "scripts/tests/test_td185_reply_sha_guard.py",
-      "scripts/tests/test_td190_td191_affected_fast.py"
+      "docs/refactor-backlog.md"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -42,20 +36,17 @@
   },
   "actual": {
     "changed_paths": [
+      ".claude/rules/auditor-protocol.md",
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0053.md",
+      "docs/archive/TASKBOARD-RECORDS-0054.md",
       "docs/fingerprints/exec-latest.json",
+      "docs/generated/rule-traceability.md",
       "docs/governance/execution-record.json",
-      "docs/ops/aud-pipeline.md",
-      "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
-      "scripts/reply_check.py",
-      "scripts/tests/test_td185_reply_sha_guard.py",
-      "scripts/tests/test_td190_td191_affected_fast.py"
+      "docs/refactor-backlog.md"
     ]
   },
   "evidence": [
