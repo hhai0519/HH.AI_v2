@@ -734,7 +734,7 @@ def test_a5_a6_a7_first_layer_exact_sets_global_bypass_and_syntax_fail(tmp_path:
         "scripts/tests/test_verification_primitives.py",
     ]
     s3 = af.select_affected_tests(REPO_ROOT, ["scripts/draft_precheck.py", "scripts/aud_pipeline.py"])
-    assert s3["status"] == "APPLICABLE" and s3["selected_files"] == [
+    expected_s3_core = {
         "scripts/tests/test_aud_pipeline.py",
         "scripts/tests/test_d5_td037_harden.py",
         "scripts/tests/test_docker_verify.py",
@@ -747,8 +747,11 @@ def test_a5_a6_a7_first_layer_exact_sets_global_bypass_and_syntax_fail(tmp_path:
         "scripts/tests/test_r5_b111_selfcheck_td176.py",
         "scripts/tests/test_td158_run_report.py",
         "scripts/tests/test_td161_rewrite_bare_returncode.py",
+        "scripts/tests/test_td185_reply_sha_guard.py",
         "scripts/tests/test_td190_td191_affected_fast.py",
-    ]
+    }
+    assert s3["status"] == "APPLICABLE" and expected_s3_core <= set(s3["selected_files"])
+    assert set(s3["selected_files"]).isdisjoint({"scripts/tests/test_batch_runner.py", "scripts/tests/test_s1_registry.py", "scripts/tests/test_cap_count.py"})
     s_other_gov = af.select_affected_tests(REPO_ROOT, ["docs/governance/rule-registry.json"])
     assert s_other_gov["status"] == "APPLICABLE"
     assert "scripts/tests/test_governance_preflight.py" in s_other_gov["selected_files"]

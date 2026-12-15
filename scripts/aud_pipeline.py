@@ -54,6 +54,7 @@ try:
     import draft_precheck  # noqa: E402
     import docker_verify  # noqa: E402
     import dso_verify  # noqa: E402
+    import reply_check  # noqa: E402
 finally:
     sys.path.pop(0)
 
@@ -2864,6 +2865,48 @@ def _extract_reply_postmain_ci(reply_text: str, *, promoted_sha: str) -> dict[st
     return {"run_id": int(m.group(1)), "run_attempt": int(m.group(2)), "branch": branch, "head_sha": head_sha}
 
 
+POSTMAIN_CHAT_HASH_DRIFT_CODES: frozenset[str] = frozenset({
+    "REPLY_SHA_TRANSCRIPTION_SUFFIX_DRIFT",
+    "REPLY_TRANSCRIPTION_DRIFT",
+    "REPLY_SHA_INVALID",
+    "REPLY_LINE_MALFORMED",
+})
+
+
+def _extract_reply_check_fail_code(lines: list[str]) -> str | None:
+    for ln in lines:
+        if ln.startswith("REPLY_CHECK FAIL "):
+            return ln[len("REPLY_CHECK FAIL "):].strip()
+    return None
+
+
+def _invoke_reply_check(
+    repo_p: Path,
+    promo_prompt: Path,
+    reply_path: Path,
+    *,
+    promote_task_id: str,
+    promoted_sha: str,
+    env: dict[str, str],
+    cwd: Path,
+    timeout: float,
+) -> tuple[int, list[str], bool]:
+    cmd = [sys.executable, str(repo_p / "scripts/reply_check.py"), "--prompt", str(promo_prompt), "--reply", str(reply_path)]
+    res = _run_postmain_tool(cmd, cwd, env, timeout, "POSTMAIN_REPLY_TIMEOUT")
+    lines = [ln.strip() for ln in res.stdout.decode("utf-8", errors="replace").splitlines()]
+    if res.returncode == 2:
+        code = "POSTMAIN_REPLY_PENDING" if "REPLY_CHECK RESULT=CI_PENDING" in lines else "POSTMAIN_REPLY_FAILED"
+        raise PipelineError(EXIT_CHECK_FAIL, code, code)
+    want = f"REPLY_CHECK TASK={promote_task_id} KIND=promotion OUTCOME=MAIN={promoted_sha}"
+    passed = (
+        res.returncode == 0
+        and want in lines
+        and "REPLY_CHECK FIELDS=PASS" in lines
+        and "REPLY_CHECK RESULT=PASS" in lines
+    )
+    return res.returncode, lines, passed
+
+
 def _run_postmain_reply_check(
     repo_p: Path,
     promo_prompt: Path,
@@ -2874,18 +2917,68 @@ def _run_postmain_reply_check(
     env: dict[str, str],
     cwd: Path,
     timeout: float,
+    executor_reply_file: Path | None = None,
 ) -> dict[str, Any]:
-    """Run reply_check.py fail-closed: disambiguate rc==2 CI_PENDING vs NOT_VERIFIED and bind exact OUTCOME."""
-    cmd = [sys.executable, str(repo_p / "scripts/reply_check.py"), "--prompt", str(promo_prompt), "--reply", str(promote_reply)]
-    res = _run_postmain_tool(cmd, cwd, env, timeout, "POSTMAIN_REPLY_TIMEOUT")
-    lines = [ln.strip() for ln in res.stdout.decode("utf-8", errors="replace").splitlines()]
-    if res.returncode == 2:
-        code = "POSTMAIN_REPLY_PENDING" if "REPLY_CHECK RESULT=CI_PENDING" in lines else "POSTMAIN_REPLY_FAILED"
-        raise PipelineError(EXIT_CHECK_FAIL, code, code)
-    want = f"REPLY_CHECK TASK={promote_task_id} KIND=promotion OUTCOME=MAIN={promoted_sha}"
-    if res.returncode != 0 or want not in lines or "REPLY_CHECK FIELDS=PASS" not in lines or "REPLY_CHECK RESULT=PASS" not in lines:
-        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_FAILED", f"reply_check rc={res.returncode}")
-    return {"rc": 0, "lines": lines[-4:]}
+    """Run reply_check.py fail-closed, with optional TD-185 C1 canonical executor-reply-file cross-check."""
+    if executor_reply_file is None:
+        rc, lines, passed = _invoke_reply_check(
+            repo_p, promo_prompt, promote_reply,
+            promote_task_id=promote_task_id, promoted_sha=promoted_sha,
+            env=env, cwd=cwd, timeout=timeout,
+        )
+        if not passed:
+            fail_code = _extract_reply_check_fail_code(lines)
+            if fail_code == "REPLY_SHA_TRANSCRIPTION_SUFFIX_DRIFT":
+                raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_SHA_SUFFIX_DRIFT", fail_code)
+            raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_FAILED", f"reply_check rc={rc}")
+        return {"rc": 0, "lines": lines[-4:]}
+
+    expected_name = f"{promote_task_id}-executor-reply.txt"
+    if executor_reply_file.name != expected_name:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_EXECUTOR_REPLY_FILE_NAME_MISMATCH", executor_reply_file.name)
+    exec_rc, exec_lines, exec_passed = _invoke_reply_check(
+        repo_p, promo_prompt, executor_reply_file,
+        promote_task_id=promote_task_id, promoted_sha=promoted_sha,
+        env=env, cwd=cwd, timeout=timeout,
+    )
+    if not exec_passed:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_FAILED", f"canonical reply_check rc={exec_rc}")
+    exec_text = executor_reply_file.read_bytes().decode("utf-8", errors="replace")
+    try:
+        exec_pair = reply_check.extract_canonical_reply_body_sha256(exec_text)
+    except reply_check.CheckError as exc:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_FAILED", str(exc)) from None
+    if exec_pair is None:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_FAILED", "canonical executor reply file missing body hash")
+    exec_actual, exec_claimed = exec_pair
+    if exec_actual != exec_claimed:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_FAILED", "canonical executor reply file mismatched body hash")
+
+    chat_rc, chat_lines, chat_passed = _invoke_reply_check(
+        repo_p, promo_prompt, promote_reply,
+        promote_task_id=promote_task_id, promoted_sha=promoted_sha,
+        env=env, cwd=cwd, timeout=timeout,
+    )
+    if not chat_passed:
+        fail_code = _extract_reply_check_fail_code(chat_lines)
+        if fail_code not in POSTMAIN_CHAT_HASH_DRIFT_CODES:
+            raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_FAILED", f"chat reply_check rc={chat_rc} code={fail_code}")
+    else:
+        fail_code = None
+    chat_text = promote_reply.read_bytes().decode("utf-8", errors="replace")
+    try:
+        chat_pair = reply_check.extract_canonical_reply_body_sha256(chat_text)
+    except reply_check.CheckError as exc:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_CROSS_CHECK_MISMATCH", str(exc)) from None
+    if chat_pair is None or chat_pair[0] != exec_actual:
+        raise PipelineError(EXIT_CHECK_FAIL, "POSTMAIN_REPLY_CROSS_CHECK_MISMATCH", "chat reply body differs from canonical file")
+    return {
+        "rc": 0,
+        "lines": exec_lines[-4:],
+        "reply_source": "dual_exact_match" if chat_passed else "executor_reply_file_canonical",
+        "chat_drift": fail_code,
+        "canonical_body_sha256": exec_actual,
+    }
 
 
 def _log_has_exact_checkout_sha(raw_bytes: bytes, promoted_sha: str) -> dict[str, bool]:
@@ -3057,6 +3150,8 @@ def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
         raise PipelineError(EXIT_INVALID_ARGS, "CLEANUP_REQUIRES_EXPLICIT_TEMP_DIR", "--temp-dir required")
 
     in_paths = {lbl: _require_safe_source_file(getattr(ns, lbl), f"--{lbl}") for lbl in ("prod_prompt", "promote_prompt", "promote_reply", "remote_refs", "run_json", "jobs_json", "verify_log", "gateway_log")}
+    if getattr(ns, "executor_reply_file", None):
+        in_paths["executor_reply_file"] = _require_safe_source_file(ns.executor_reply_file, "--executor-reply-file")
     in_norms = {_norm_key(p) for p in in_paths.values()}
 
     if getattr(ns, "json_out", None):
@@ -3090,7 +3185,8 @@ def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
         except PipelineError as exc:
             checks.append({"name": name, "status": "ERROR" if exc.exit_code == EXIT_INTERNAL else "FAIL", "reason_code": exc.reason_code, "elapsed_sec": round(time.monotonic() - st, 3), "details": {"detail": exc.detail}})
             raise
-        checks.append({"name": name, "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - st, 3), "details": det})
+        rc_ok = "OK_CANONICAL_REPLY_FILE_VERIFIED" if det.get("reply_source") == "executor_reply_file_canonical" else "OK"
+        checks.append({"name": name, "status": "PASS", "reason_code": rc_ok, "elapsed_sec": round(time.monotonic() - st, 3), "details": det})
         return det
 
     try:
@@ -3101,7 +3197,7 @@ def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
             sub_env = _build_clean_subtool_env(run_td_p)
 
             def _step2() -> dict[str, Any]:
-                rd = _run_postmain_reply_check(repo_p, in_paths["promote_prompt"], in_paths["promote_reply"], promote_task_id=bind["promote_task_id"], promoted_sha=promoted_sha, env=sub_env, cwd=run_td_p, timeout=tool_to)
+                rd = _run_postmain_reply_check(repo_p, in_paths["promote_prompt"], in_paths["promote_reply"], promote_task_id=bind["promote_task_id"], promoted_sha=promoted_sha, env=sub_env, cwd=run_td_p, timeout=tool_to, executor_reply_file=in_paths.get("executor_reply_file"))
                 rd["reply_ci"] = _extract_reply_postmain_ci(in_paths["promote_reply"].read_bytes().decode("utf-8", errors="replace"), promoted_sha=promoted_sha)
                 return rd
 
@@ -3156,6 +3252,8 @@ def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
                 "ci_extract": ci_det["ci_extract"], "cap_count": cap_doc, "audit_packet_k_focused": ap_det["k_focused"], "cleanup": cleanup_res,
                 "next_warm_cmd": next_warm_cmd,
             }
+            if "reply_source" in reply_det:
+                summary_doc["reply_verification"] = {k: reply_det[k] for k in ("reply_source", "chat_drift", "canonical_body_sha256")}
             art_bytes = {
                 "ci_postmain.json": _dump_json_bytes(ci_det["ci_input"]), "ci_extract.json": _dump_json_bytes(ci_det["ci_extract"]),
                 "audit_packet_postmain.json": _dump_json_bytes(ap_det["packet"]), "cap_count_postmain.json": _dump_json_bytes(cap_doc),
@@ -3333,6 +3431,7 @@ _POSTMAIN_ARG_SPECS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (("--promote-reply",), {"required": True}), (("--remote-refs",), {"required": True}),
     (("--run-json",), {"required": True}), (("--jobs-json",), {"required": True}),
     (("--verify-log",), {"required": True}), (("--gateway-log",), {"required": True}),
+    (("--executor-reply-file",), {}),
     (("--temp-dir",), {}), (("--out-dir",), {}), (("--out-zip",), {}),
     (("--zip-entry-time",), {"choices": ["fixed", "taiwan"], "default": "fixed"}),
     (("--require-repo-head",), {"action": "store_true"}),

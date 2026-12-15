@@ -1,5 +1,5 @@
 {
-  "base_head": "389bc4a",
+  "base_head": "a6bb1d7",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 475,
-      "sha256": "9e79d4279885d2ebd258b23d74116a0c80ab0952d689bb621d6974548ac215e6"
+      "lines": 476,
+      "sha256": "3bb75763be625aec91350047e1dde6ccc306ddfe2a9ab3655f8cd55b1c5f37d8"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 445,
-      "sha256": "b4c69b4e1b75e62ade59614685c9af1fb7a03aa7bf394bd75e65a5fd787b899c"
+      "lines": 446,
+      "sha256": "10f827c18a4c0c6cfb9482cc2bf8def505092b24fa4189ac65df0a51d2dc1181"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "f6b522e467cfd5ca99838c3fd5453be2aa0d7965a6c848eeab61f35e72a31009"
+      "sha256": "39b136acf361be944cfcbf8172733cb72520b69d5d0ae4ca22ddd7420f52293f"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -641,7 +641,7 @@
         "## 五、清冊"
       ],
       "lines": 255,
-      "sha256": "9c3b7ce6a0fcf2727cca1bab65abedc195411453f08092475cd6fa747759f787"
+      "sha256": "99a37040aa87478a6db341262fa66dfaa440e4adec1b6566ed0469b94eac2e9a"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,8 +1150,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6538,
-      "sha256": "692d55d8e5cb32ba207f72dfcf59de651ff250c787cd6266cc5f5408d922bab2"
+      "lines": 6539,
+      "sha256": "c8dbd15df11995ac9ba278406be8c0b57cad3b147305d96d4c4eb08850ac63d2"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -1175,8 +1175,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 3602,
-      "sha256": "2788a1ca7e248e4c8b9ea55be00029db95039cd5ca0ddfa2ee5937bfd048546d"
+      "lines": 3701,
+      "sha256": "c5fb3ab74b69a85281ab246728e767d8ea84fab116859d108ee405dd45efeae4"
     },
     "scripts/audit_packet.py": {
       "fences": 0,
@@ -1598,8 +1598,8 @@
         "# name -> (prefix, exact format, positions of commit SHAs, positions of file SHA-256)",
         "# Alpha 1 lines a bounded gate step can leave in an S1 reply: the grouped gate 4 result and the timeout progress."
       ],
-      "lines": 781,
-      "sha256": "6b924128b16a0311785fcfddd20108a019a4390381df79d1ba0a3fd96a1aa70e"
+      "lines": 818,
+      "sha256": "b65f5ff29784366afd557a0915810229d1a5dd915d62e9efb898619239fa3ed3"
     },
     "scripts/rewrite_bare_returncode.py": {
       "fences": 0,
@@ -2738,6 +2738,14 @@
       "lines": 217,
       "sha256": "e36269dbb795aa6ca647e34dc75d96b25c5a2a574b0e587897b38da289e6dfaa"
     },
+    "scripts/tests/test_td185_reply_sha_guard.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-"
+      ],
+      "lines": 838,
+      "sha256": "a8f4c3e53c8a40fb1c84d4af24787c9b35c4b05809d4e88944e60f7424f1e2e0"
+    },
     "scripts/tests/test_td188_sync_guard.py": {
       "fences": 0,
       "headings": [
@@ -2751,8 +2759,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 844,
-      "sha256": "79c699ea2154be51bf6601289064ca9490a4ff5047709ea6ebdb68fa7e3979e8"
+      "lines": 847,
+      "sha256": "052af3a29c85733a07b8fd1ca9fbfb0332ae9158ed86c7336cf3225b250b4650"
     },
     "scripts/tests/test_todo_ledger_check.py": {
       "fences": 0,
@@ -2921,7 +2929,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-15T07:04:54Z",
+  "generated_at": "2026-12-15T10:30:15Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

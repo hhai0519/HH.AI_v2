@@ -78,6 +78,8 @@ finally:
 
 OID = re.compile(r'^[0-9a-f]{40}$')
 SHA256 = re.compile(r'^[0-9a-f]{64}$')
+SHA256_SUFFIX_CANDIDATE = re.compile(r'^[0-9a-f]{63,65}$')
+LENIENT_BLOCK_SHA256 = re.compile(r'^REPLY_BLOCK_SHA256=(.*)$')
 CODE = r'(?:[A-Z][A-Z0-9_]*|UNEXPECTED_[A-Za-z_][A-Za-z0-9_]*)'
 NEXT_STEP = 'USER_FORWARD_BUNDLE_AND_HANDOFF_CARD_TO_ACTIVE_AUDITOR_FOR_INDEPENDENT_REVIEW'
 MAX_CI_RATE_LIMIT_WAITS = 10
@@ -200,7 +202,7 @@ def _json(text, code):
     return value
 
 
-def _scan_lines(text):
+def _scan_lines(text, *, lenient_block_sha=False):
     """Scan runner lines (CI_RUN split by phase), allowing CRLF while rejecting bare CR."""
     text = text.replace('\r\n', '\n')
     _require('\r' not in text, 'REPLY_CR')
@@ -212,12 +214,16 @@ def _scan_lines(text):
         line = raw.strip()
         for name, prefix, fmt, oids, shas in COMPILED:
             if line.startswith(prefix) or line == prefix.strip():
-                m = fmt.match(line)
-                _require(m is not None, 'REPLY_LINE_MALFORMED')
-                for i in oids:
-                    _require(OID.match(m.group(i)) is not None, 'REPLY_SHA_INVALID')
-                for i in shas:
-                    _require(SHA256.match(m.group(i)) is not None, 'REPLY_SHA_INVALID')
+                if name == 'BLOCK_SHA256' and lenient_block_sha:
+                    m = LENIENT_BLOCK_SHA256.match(line)
+                else:
+                    m = fmt.match(line)
+                    _require(m is not None, 'REPLY_LINE_MALFORMED')
+                    for i in oids:
+                        _require(OID.match(m.group(i)) is not None, 'REPLY_SHA_INVALID')
+                    sha_rx = SHA256_SUFFIX_CANDIDATE if name == 'BLOCK_SHA256' else SHA256
+                    for i in shas:
+                        _require(sha_rx.match(m.group(i)) is not None, 'REPLY_SHA_INVALID')
                 found[name].append(m)
                 events.append((idx, name, raw))
                 if name == 'CI_RUN':
@@ -232,21 +238,46 @@ def parse_lines(text):
     return _scan_lines(text)[0]
 
 
-def verify_block_sha256(events, raw_lines, found):
+def verify_block_sha256(events, raw_lines, found, *, defer_suffix_drift=False):
     """Verify REPLY_BLOCK_SHA256 is final runner line right after STATE and matches canonical hash."""
     if not found['BLOCK_SHA256']:
-        return
-    _require(len(events) >= 2 and events[-2][1] == 'STATE', 'REPLY_TRANSCRIPTION_DRIFT')
+        return None
+    claimed = found['BLOCK_SHA256'][0].group(1)
+    bad_struct = 'REPLY_SHA_INVALID' if len(claimed) != 64 else 'REPLY_TRANSCRIPTION_DRIFT'
+    _require(len(events) >= 2 and events[-2][1] == 'STATE', bad_struct)
+    sha_idx, _, sha_raw = events[-1]
+    state_idx = events[-2][0]
+    _require(sha_idx == state_idx + 1 and sha_raw.rstrip(' \t') == found['BLOCK_SHA256'][0].group(0), bad_struct)
+    first_idx = events[0][0]
+    actual = batch_runner.canonical_reply_block_sha256(raw_lines[first_idx:sha_idx])
+    if len(claimed) == 64:
+        _require(actual == claimed, 'REPLY_TRANSCRIPTION_DRIFT')
+        return None
+    is_prefix = ((len(claimed) == 63 and actual.startswith(claimed))
+                 or (len(claimed) == 65 and claimed.startswith(actual)))
+    _require(is_prefix, 'REPLY_SHA_INVALID')
+    if defer_suffix_drift:
+        return 'REPLY_SHA_TRANSCRIPTION_SUFFIX_DRIFT'
+    raise CheckError('REPLY_SHA_TRANSCRIPTION_SUFFIX_DRIFT')
+
+
+def extract_canonical_reply_body_sha256(reply_text):
+    """Locate REPLY_BLOCK_SHA256 right after STATE (regardless of value format) and return (actual, claimed) or None."""
+    found, events, raw_lines = _scan_lines(reply_text, lenient_block_sha=True)
+    if not found['BLOCK_SHA256']:
+        return None
+    _require(len(found['BLOCK_SHA256']) == 1, 'REPLY_BLOCK_SHA256_REPEATED')
+    _require(len(events) >= 2 and events[-2][1] == 'STATE',
+             'REPLY_TRANSCRIPTION_DRIFT')
     sha_idx, _, sha_raw = events[-1]
     state_idx = events[-2][0]
     _require(sha_idx == state_idx + 1 and sha_raw.rstrip(' \t') == found['BLOCK_SHA256'][0].group(0),
              'REPLY_TRANSCRIPTION_DRIFT')
-    first_idx = events[0][0]
-    actual = batch_runner.canonical_reply_block_sha256(raw_lines[first_idx:sha_idx])
-    _require(actual == found['BLOCK_SHA256'][0].group(1), 'REPLY_TRANSCRIPTION_DRIFT')
+    actual = batch_runner.canonical_reply_block_sha256(raw_lines[events[0][0]:sha_idx])
+    return actual, found['BLOCK_SHA256'][0].group(1)
 
 
-def cardinality(found, ranges, block_ctx=None):
+def cardinality(found, ranges, block_ctx=None, *, defer_suffix_drift=False):
     """Every runner line kind within its (min, max); kinds not listed must be absent."""
     for name, items in found.items():
         lo, hi = ranges.get(name, (0, 0))
@@ -255,7 +286,8 @@ def cardinality(found, ranges, block_ctx=None):
         if len(items) > hi:
             raise CheckError(('REPLY_' + name + '_REPEATED') if hi else 'REPLY_LINE_NOT_EXPECTED')
     if block_ctx is not None:
-        verify_block_sha256(*block_ctx, found)
+        return verify_block_sha256(*block_ctx, found, defer_suffix_drift=defer_suffix_drift)
+    return None
 
 
 def _block_sha_range(spec):
@@ -480,7 +512,7 @@ def check_success(found, task, spec, steps, block_ctx=None):
                        'CI_RATE_LIMIT_WAIT': (0, MAX_CI_RATE_LIMIT_WAITS * 2), 'CI_RATE_LIMIT_SUMMARY': (0, 2),
                        'CI_RUN_POSTMAIN': (0 if pending else 1, 0 if pending else 1)})
     ranges['BLOCK_SHA256'] = _block_sha_range(spec)
-    cardinality(found, ranges, block_ctx)
+    deferred_sha = cardinality(found, ranges, block_ctx, defer_suffix_drift=True)
     if is_production:
         head = m.group(1)
         if not pending:
@@ -507,6 +539,7 @@ def check_success(found, task, spec, steps, block_ctx=None):
     _require(done == steps and halted == 'None', 'REPLY_STATE_MISMATCH')
     _require(state_bundle == bundle, 'REPLY_STATE_BUNDLE_MISMATCH')
     check_step_pass(found, done)
+    _require(deferred_sha is None, deferred_sha)
     return outcome + ' ' + head, pending
 
 
@@ -557,7 +590,8 @@ def check_s1(found, task, spec, steps, capture_path, prompt_sha, block_ctx=None)
                                  'S1_DETAIL': (0, 1 if code == 'ARTIFACT_PATH_GUARD_FAILED' else 0),
                                  'STEP_PASS': (0, len(steps)), 'BOUNDED_EXIT': (0, len(STAGES)),
                                  'BOUNDED_TIMEOUT': (0, 1), 'GATE_BUDGET_WARN': (0, 10), **GATE_LINE_RANGES},
-                                **ci_rl_ranges, **promo, BLOCK_SHA256=(0, 1)), block_ctx)
+                                **ci_rl_ranges, **promo, BLOCK_SHA256=(0, 1)))
+        deferred_sha = verify_block_sha256(*block_ctx, found, defer_suffix_drift=True) if block_ctx is not None else None
         check_bounded_lines(found, steps, step)
         check_budget_warnings(found, steps, step)
         check_gate_lines(found, step, original.group(1))
@@ -570,6 +604,7 @@ def check_s1(found, task, spec, steps, capture_path, prompt_sha, block_ctx=None)
         check_timing(found)
         check_step_pass(found, done)
         _require(capture_path is None, 'CAPTURE_NOT_EXPECTED')
+        _require(deferred_sha is None, deferred_sha)
         return 'S1 ' + step + ':' + original.group(1), 'NOT_VERIFIED', 'SECONDARY_CONTROL_SAVE_FAILURE'
     done, halted, _ = state(found)
     _require(done == steps[:len(done)], 'REPLY_STATE_MISMATCH')
@@ -598,7 +633,7 @@ def check_s1(found, task, spec, steps, capture_path, prompt_sha, block_ctx=None)
             ci_phases = done_phases
         else:
             ranges['BLOCK_SHA256'] = _block_sha_range(spec)
-        cardinality(found, ranges, block_ctx)
+        deferred_sha = cardinality(found, ranges, block_ctx, defer_suffix_drift=True)
         check_bounded_lines(found, steps, step)
         check_budget_warnings(found, steps, step)
         if ci_phases:
@@ -614,7 +649,7 @@ def check_s1(found, task, spec, steps, capture_path, prompt_sha, block_ctx=None)
                  (code == 'CONTROL_MISSING' and step != 'preflight' and not done) or \
                  code in BEFORE_STEP or code.startswith('SPEC_')
         _require(before and (step in steps or code == 'UNKNOWN_STEP'), 'REPLY_STATE_MISMATCH')
-        cardinality(found, base_ranges, block_ctx)
+        deferred_sha = cardinality(found, base_ranges, block_ctx, defer_suffix_drift=True)
         if done_phases:
             check_ci_rate_limit(found, done_phases)
         persisted = False
@@ -626,9 +661,11 @@ def check_s1(found, task, spec, steps, capture_path, prompt_sha, block_ctx=None)
     check_step_pass(found, done)
     if not persisted or already:
         _require(capture_path is None, 'CAPTURE_NOT_EXPECTED')
+        _require(deferred_sha is None, deferred_sha)
         return 'S1 ' + step + ':' + code, 'N/A' if not persisted else 'NOT_VERIFIED', \
             'HALT_BEFORE_STEP' if not persisted else 'EVIDENCE_NOT_IN_REPLY'
     status, reason = s1_evidence(found, task, spec, step, code, capture_path, prompt_sha)
+    _require(deferred_sha is None, deferred_sha)
     return 'S1 ' + step + ':' + code, status, reason
 
 
