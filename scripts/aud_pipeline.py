@@ -2121,7 +2121,7 @@ def _run_gate1_affected_fast(
             _run_git_bounded(wc, ["apply", str(patch_path)])
         af = affected_tests.run_affected_tests(wc, changed_paths, timeout=timeout, py_exe=sys.executable, temp_parent=Path(td))
     ok = af["status"] != "FAIL"
-    status = "PASS" if ok else af["reason_code"]
+    status = af["status"] if ok else af["reason_code"]
     return {
         "exit_code": EXIT_PASS if ok else EXIT_CHECK_FAIL,
         "overall_status": status,
@@ -2141,7 +2141,7 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
     base_ns: dict[str, Any] = {k: None for k in _G1_NONE_KEYS}
     base_ns.update({
         "evidence_files": [], "qualnames": (), "max_mutants": 400, "zip_entry_time": "fixed",
-        "ast_guard_timeout": DEFAULT_AST_GUARD_TIMEOUT, "fast_timeout": DEFAULT_PYTEST_TIMEOUT,
+        "ast_guard_timeout": DEFAULT_AST_GUARD_TIMEOUT, "affected_timeout": affected_tests.DEFAULT_AFFECTED_TIMEOUT_SEC,
         "pytest_timeout": DEFAULT_PYTEST_TIMEOUT, "docker_timeout": DEFAULT_DOCKER_TIMEOUT,
         "baseline_max_sec": DEFAULT_BASELINE_MAX_SEC, "baseline_probe_timeout": DEFAULT_BASELINE_PROBE_TIMEOUT,
         "dso_verify_timeout": DEFAULT_DSO_VERIFY_TIMEOUT,
@@ -2172,9 +2172,10 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
         return argparse.Namespace(**{**base_ns, "repo": str(repo_p), "base": base_oid, "temp_dir": str(td_path), **over})
 
     try:
-        _step("preflight_lint", _preflight_lint_exec(_sub_ns(max_rel_len=146)))
+        _step("preflight_lint", _preflight_lint_exec(_sub_ns(max_rel_len=146, fast_timeout=DEFAULT_PYTEST_TIMEOUT)))
         if base_ns["patch"] and base_ns["plan"]:
-            _step("affected_fast", _run_gate1_affected_fast(repo_p, base_oid, Path(base_ns["patch"]), Path(base_ns["plan"]), td_path, timeout=base_ns["fast_timeout"]))
+            af_to = _check_positive_timeout(base_ns["affected_timeout"], "--affected-timeout")
+            _step("affected_fast", _run_gate1_affected_fast(repo_p, base_oid, Path(base_ns["patch"]), Path(base_ns["plan"]), td_path, timeout=af_to))
         if base_ns["ablate_spec"]:
             _step("ablate", run_declarative_ablations(repo=repo_p, base_oid=base_oid, spec_path=base_ns["ablate_spec"], patch_path=base_ns["patch"], temp_dir=td_path))
 
@@ -3364,6 +3365,7 @@ _GATE1_ARG_SPECS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (("--dso-verify-timeout",), {"type": float, "default": DEFAULT_DSO_VERIFY_TIMEOUT}),
     (("--require-delivery-ready",), {"action": "store_true"}),
     (("--allow-linux-skips-reason",), {}), (("--forbid-linux-skips",), {"action": "store_true"}),
+    (("--affected-timeout",), {"type": float, "default": affected_tests.DEFAULT_AFFECTED_TIMEOUT_SEC}),
     (("--json-out",), {}),
 )
 

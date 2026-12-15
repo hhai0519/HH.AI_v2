@@ -1484,6 +1484,9 @@ def execute(ns):
         return execute_fast(ns)
     source, patch, plan, work, definition, prompt, synthetic, base, pj, allowed, hashes = _validate_inputs(ns)
     gate4_mode, groups_n = resolve_gate4_mode(getattr(ns, 'gate4_mode', None))
+    raw_af_to = getattr(ns, 'affected_timeout', None)
+    if raw_af_to is not None:
+        require(not isinstance(raw_af_to, bool) and 0 < raw_af_to < float('inf'), 'INVALID_AFFECTED_TIMEOUT')
     eff_timeout, timeout_source = resolve_effective_timeout(
         getattr(ns, 'timeout', None), source=source, gate4_mode=gate4_mode, groups_n=groups_n
     )
@@ -1531,6 +1534,7 @@ def execute(ns):
             details, cache_info = _run_base_diff_verify_all(
                 work, base, state, gate4_mode=gate4_mode, groups_n=groups_n,
                 eff_timeout=eff_timeout, cache_dir=cache_dir, lock_wait_sec=lock_wait,
+                affected_timeout=raw_af_to,
             )
             state['BASE_CACHE'] = cache_info
         elif stage == 'winemu_base_diff':
@@ -1620,6 +1624,7 @@ def main(argv=None):
         (('--gate4-mode',), {'choices': ('grouped', 'sequential')}),
         (('--timeout',), {'type': int}),
         (('--lock-wait',), {'type': int}),
+        (('--affected-timeout',), {'type': float}),
     ):
         p.add_argument(*opts, **kw)
     args = p.parse_args(argv)

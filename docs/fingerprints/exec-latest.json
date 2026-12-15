@@ -1,5 +1,5 @@
 {
-  "base_head": "295c323",
+  "base_head": "389bc4a",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -576,16 +576,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 474,
-      "sha256": "42b773ced9d4883e2138f54ad6670584845f3c53c0acc3cedec047be5515bae3"
+      "lines": 475,
+      "sha256": "9e79d4279885d2ebd258b23d74116a0c80ab0952d689bb621d6974548ac215e6"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 444,
-      "sha256": "dd9b40c4314e53292b9f05392e0725ec82b58c635a5ae3a047bedf7e6c476dc2"
+      "lines": 445,
+      "sha256": "b4c69b4e1b75e62ade59614685c9af1fb7a03aa7bf394bd75e65a5fd787b899c"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -628,7 +628,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "f2ddbddb227344f2481f23e1861353edc4234673d976c8c3aa13b78519035e5e"
+      "sha256": "f6b522e467cfd5ca99838c3fd5453be2aa0d7965a6c848eeab61f35e72a31009"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -640,8 +640,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 254,
-      "sha256": "56a9085de87c66d4108d49a2abe245d1bfa0b9b1a8589663bdf6e1ff4c8101bd"
+      "lines": 255,
+      "sha256": "9c3b7ce6a0fcf2727cca1bab65abedc195411453f08092475cd6fa747759f787"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1150,16 +1150,16 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6537,
-      "sha256": "bf36f0c3c55d20024c7188cf18d359558eba4cd3cf2c4472f5cc0866f16c83e9"
+      "lines": 6538,
+      "sha256": "692d55d8e5cb32ba207f72dfcf59de651ff250c787cd6266cc5f5408d922bab2"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 291,
-      "sha256": "12f36971fe8ec7230fcfcf568ce6eb21f49497bcb8ee742fdd5783cd4294dbbe"
+      "lines": 415,
+      "sha256": "e6b10d61ec8cc687a83141011e9866a817477358b267f9deeb475bd68144a33a"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1175,8 +1175,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 3600,
-      "sha256": "c8b7ca1f85f213e743aa9c7566e9601f31e2731e637f43660ce259a121cf6800"
+      "lines": 3602,
+      "sha256": "2788a1ca7e248e4c8b9ea55be00029db95039cd5ca0ddfa2ee5937bfd048546d"
     },
     "scripts/audit_packet.py": {
       "fences": 0,
@@ -1386,8 +1386,8 @@
         "# Allowlist (fail closed): only state documents under docs/ may go without a focused test set; any other path,",
         "# e.g. shared/*.js, .githooks/*, .gitattributes, pyproject.toml, uv.lock, .nvmrc or skills/**, may run as code."
       ],
-      "lines": 1637,
-      "sha256": "c354d56b752fd68ceea4b6b042cbbc803976e3bbad2039e9170d746c2e3212fc"
+      "lines": 1642,
+      "sha256": "afbcb7f588a2e5658b4801d733e440b09d62ca5098ee684edae3a28d923e05d1"
     },
     "scripts/dso_verify.py": {
       "fences": 0,
@@ -2751,8 +2751,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 451,
-      "sha256": "65100465c784696af23443e8a2fc36f4e70906e42a9bdcc36437f4f140fdfdbf"
+      "lines": 844,
+      "sha256": "79c699ea2154be51bf6601289064ca9490a4ff5047709ea6ebdb68fa7e3979e8"
     },
     "scripts/tests/test_todo_ledger_check.py": {
       "fences": 0,
@@ -2921,7 +2921,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-14T12:54:59Z",
+  "generated_at": "2026-12-15T07:04:54Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

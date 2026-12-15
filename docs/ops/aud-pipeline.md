@@ -1,6 +1,6 @@
 # 審查官管線統一 CLI 規格與操作手冊（`scripts/aud_pipeline.py`）
 
-- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a/R2b`＋`TD-031`＋`D5/TD-037`＋`TD-172 T2c`＋`TD-177a`＋`TD-177b`＋`TD-180a`）
+- 版本：`TOOL_VERSION="1.0.0"`、`SCHEMA_VERSION=1`（`TD-144b`＋`TD-138`＋`TD-092`＋`TD-147`＋`TD-150`＋`TD-153`＋`TD-127`＋`TD-157 R1a/R1b/R2a/R2b`＋`TD-031`＋`D5/TD-037`＋`TD-172 T2c`＋`TD-177a`＋`TD-177b`＋`TD-180a`＋`TD-195`）
 - 權威約束：對 `--repo` 嚴格唯讀；全部子行程一律透過 `scripts/bounded_process.py::run_bounded` 執行（禁止裸用 `subprocess.run`/`Popen`、`os.chdir`，亦絕不讀取或引用 `KILL_TREE_SIGNALLED`）。
 
 ---
@@ -64,7 +64,7 @@
 ### 7. `gate1`（`TD-157 R2b`：第①關整合入口，禁寫快取）
 - **雙模式轉移契約（`_resolve_gate1_plan`／`_gate1_exec`）**：
   - `--mode linux-fast-screen`（快速預檢）：必帶 `--out-dir` 且禁止同時傳 `--out-zip`（否則 exit `2` `SCREEN_CANNOT_WRITE_DELIVERY_ZIP`、`M1`）或 `--require-delivery-ready`（exit `2` `SCREEN_CANNOT_BE_DELIVERY_READY`）；暫存包固定寫為 `<out_dir>/screen-<task_id>.zip`；僅跑 Docker Linux 矩陣與 Docker Step D（絕不呼叫 Host `_run_host_dso_verify`），通過時固定回 `exit 0` `SCREEN_PASS_NOT_DELIVERY_READY` 且 `delivery_ready=False`、`screen_zip=<path>`；失敗時保留 `<out_dir>/dso_linux_screen.json` 並附 `json_path`/`survived_ids` 回 exit `1` `CHECK_FAIL`。
-  - `--mode full`（正式交付前閘門）：必帶 `--out-zip`，依序執行 `preflight-lint` → 選用 `ablate` → Windows 上 `output-form`＋`min-env`（驗 `windows_analogue.status == "PASS"`）＋`docker-linux`（POSIX 上 `output-form`＋原生 `min-env --require-linux`）→ Linux 零跳過守衛 → `_dso_pack_exec` → **先 Docker DSO（fail-fast，失敗不跑 Host）** → 後 Host DSO → `_check_dual_dso_parity`，全過始回 `exit 0` `PASS`（`delivery_ready=True`）。
+  - `--mode full`（正式交付前閘門）：必帶 `--out-zip`，依序執行 `preflight-lint`（`fast_timeout=DEFAULT_PYTEST_TIMEOUT`） → 選用 `affected_fast`（`TD-195`：`--affected-timeout` 與 `draft_precheck` 統一採用 `affected_tests.DEFAULT_AFFECTED_TIMEOUT_SEC = 300.0`，較原 `600s` 統一收斂；`gate4_timings.json` 估時超過 `60%`［`180.0s`］時不啟動 pytest 並直接以 `reason_code=NOT_APPLICABLE_OVER_BUDGET` 續行而不顯示成 `PASS`；`AffectedSelectError`［`TIMINGS_FILE_INVALID`／`AFFECTED_SELECT_SYNTAX_ERROR`］轉 `FAIL` 止步；`_default_cleanup` 以 `onexc=_remove_readonly` 清唯讀檔且 `cleanup_error` 不掩蓋主結果） → 選用 `ablate` → Windows 上 `output-form`＋`min-env`（驗 `windows_analogue.status == "PASS"`）＋`docker-linux`（POSIX 上 `output-form`＋原生 `min-env --require-linux`）→ Linux 零跳過守衛 → `_dso_pack_exec` → **先 Docker DSO（fail-fast，失敗不跑 Host）** → 後 Host DSO → `_check_dual_dso_parity`，全過始回 `exit 0` `PASS`（`delivery_ready=True`）。
 - **Linux 跳過守衛（`N2`＋`S3`＋`S6`）**：兩種模式皆預設禁止 Linux 輸出出現 `skipped > 0`（`LINUX_SKIPS_FORBIDDEN` exit `1`）；僅當顯式提供非空 `--allow-linux-skips-reason` 且未同時傳 `--forbid-linux-skips`（互斥回 exit `2` `CONFLICTING_LINUX_SKIP_FLAGS`；空白回 `INVALID_SKIP_ALLOW_REASON`）始放行，並於檢查信封 `details` 記錄 `allow_linux_skips_reason` 與 `skipped_count`。
 - **快取禁忌**：`store_stage_cache` 禁存 `"gate1"`，且 `NO_CACHE_STATUSES` 禁存 `"SCREEN_PASS_NOT_DELIVERY_READY"`。
 

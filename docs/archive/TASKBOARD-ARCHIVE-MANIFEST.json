@@ -1707,6 +1707,22 @@
      "unit_bytes": 1783
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0052.md",
+   "batch": "B117-TD195-AFFECTED-WIN-BUDGET-R1-261215",
+   "checkpoint_oid": "389bc4a4452e1337802b6f4bfae44fb4e78e2fee",
+   "file_sha256": "d5ff629257d91ab1f249e5c42ad548b1751f058e36f40413c38326b74b5f3465",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD156-TD158-RUNREPORT-GATE-R1-261211",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "5193c55b12568f64752e06050e77cf582a08b979fbb047328ed0d5b2bdbf5a26",
+     "unit_bytes": 1280
+    }
+   ]
   }
  ]
 }
