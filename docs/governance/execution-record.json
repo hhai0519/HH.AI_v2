@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-TD167-DOCKER-HISTORY-NO-MUTANTS-R1-261216",
-  "base_oid": "d11ef7bf2824221f6085e9389c69e8adf2c85e1a",
+  "task_id": "B117-VERIFIER-L10-L8-TD145-L5-R2-261216",
+  "base_oid": "4f14e65b8bdc5f5d31c5f12f183027b16fef9a3b",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
@@ -10,14 +10,20 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0055.md",
+      "docs/archive/TASKBOARD-RECORDS-0056.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
       "docs/ops/aud-pipeline.md",
       "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
+      "scripts/batch_runner.py",
+      "scripts/docker_verify.py",
+      "scripts/tests/test_aud_pipeline.py",
+      "scripts/tests/test_batch_runner.py",
       "scripts/tests/test_docker_verify.py",
-      "scripts/tests/test_td167_docker_history_no_mutants.py"
+      "scripts/tests/test_td190_td191_affected_fast.py",
+      "scripts/tests/test_verification_primitives.py",
+      "scripts/tests/test_verifier_l10_l8_td145_l5.py",
+      "scripts/verification_primitives.py"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
@@ -25,14 +31,20 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0055.md",
+      "docs/archive/TASKBOARD-RECORDS-0056.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
       "docs/ops/aud-pipeline.md",
       "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
+      "scripts/batch_runner.py",
+      "scripts/docker_verify.py",
+      "scripts/tests/test_aud_pipeline.py",
+      "scripts/tests/test_batch_runner.py",
       "scripts/tests/test_docker_verify.py",
-      "scripts/tests/test_td167_docker_history_no_mutants.py"
+      "scripts/tests/test_td190_td191_affected_fast.py",
+      "scripts/tests/test_verification_primitives.py",
+      "scripts/tests/test_verifier_l10_l8_td145_l5.py",
+      "scripts/verification_primitives.py"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -45,14 +57,20 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0055.md",
+      "docs/archive/TASKBOARD-RECORDS-0056.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
       "docs/ops/aud-pipeline.md",
       "docs/refactor-backlog.md",
-      "scripts/aud_pipeline.py",
+      "scripts/batch_runner.py",
+      "scripts/docker_verify.py",
+      "scripts/tests/test_aud_pipeline.py",
+      "scripts/tests/test_batch_runner.py",
       "scripts/tests/test_docker_verify.py",
-      "scripts/tests/test_td167_docker_history_no_mutants.py"
+      "scripts/tests/test_td190_td191_affected_fast.py",
+      "scripts/tests/test_verification_primitives.py",
+      "scripts/tests/test_verifier_l10_l8_td145_l5.py",
+      "scripts/verification_primitives.py"
     ]
   },
   "evidence": [

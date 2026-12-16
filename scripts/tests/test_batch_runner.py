@@ -418,6 +418,9 @@ def test_classify_failure_never_echoes_output(sample):
 
 @pytest.mark.parametrize("text,cls", [
     ("[SECRET_SCAN BLOCK] x:1 detector=GENERIC", "SECRET_SCAN_BLOCK"),
+    ("SECRET_SCAN BLOCK detector=GENERIC path=a.py line=1\n", "SECRET_SCAN_BLOCK"),
+    ("hook banner\nSECRET_SCAN BLOCK detector=AWS_KEY path=x.py line=2\n", "SECRET_SCAN_BLOCK"),
+    ("SECRET_SCAN BLOCK detector=GENERIC path=a.py line=1\nindex.lock", "SECRET_SCAN_BLOCK"),
     ("fatal: Unable to create '/r/.git/index.lock': File exists.", "GIT_INDEX_LOCKED"),
     (" ! [rejected]        main -> main (non-fast-forward)", "GIT_REMOTE_REJECTED"),
     ("fatal: Authentication failed for 'https://example.invalid/'", "GIT_AUTH_FAILED"),

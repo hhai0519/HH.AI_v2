@@ -24,7 +24,7 @@ ORIG_LIST_HOST_PROCS = dv.list_host_processes
 @pytest.fixture(autouse=True)
 def _isolate_heavy_verify_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HHAI_HEAVY_VERIFY_LOCK", str(tmp_path / "dv_heavy_verify.lock"))
-    monkeypatch.setattr(dv, "list_host_processes", lambda **kw: [])
+    monkeypatch.setattr(dv, "list_host_processes", lambda **kw: [(os.getpid(), "python pytest")])
 
 
 def _make_fake_runner(
@@ -1164,16 +1164,16 @@ def test_fast_unit_c4a_host_executor_busy(tmp_path: Path, monkeypatch: pytest.Mo
 
     for bad_cmd in ("python scripts/batch_runner.py run", "C:\\x\\py.exe prompt_intake.py --file a"):
         with pytest.raises(dv.DockerVerifyError) as e_bus:
-            dv.check_host_executor_busy(proc_list_fn=lambda bc=bad_cmd: [(999999, bc)], current_pid=1)
+            dv.check_host_executor_busy(proc_list_fn=lambda bc=bad_cmd: [(1, "python self"), (999999, bc)], current_pid=1)
         assert e_bus.value.reason_code == "HOST_EXECUTOR_BUSY" and e_bus.value.exit_code == 1
         with pytest.raises(dv.DockerVerifyError) as e_ctr:
             dv.run_isolated_container(
                 docker_ref="sha256:" + "a" * 64, sh_cmd="true", work_dir=tmp_path / "wc4", timeout=90.0,
-                host_lock_path=tmp_path / "lc4.lock", proc_list_fn=lambda bc=bad_cmd: [(999999, bc)],
+                host_lock_path=tmp_path / "lc4.lock", proc_list_fn=lambda bc=bad_cmd: [(os.getpid(), "python self"), (999999, bc)],
             )
         assert e_ctr.value.reason_code == "HOST_EXECUTOR_BUSY"
         with pytest.raises(ap.PipelineError) as e_hdso:
-            ap._run_host_dso_verify(repo_p=tmp_path, out_zip=tmp_path / "x.zip", dso_timeout=60.0, proc_list_fn=lambda bc=bad_cmd: [(999999, bc)])
+            ap._run_host_dso_verify(repo_p=tmp_path, out_zip=tmp_path / "x.zip", dso_timeout=60.0, proc_list_fn=lambda bc=bad_cmd: [(os.getpid(), "python self"), (999999, bc)])
         assert e_hdso.value.reason_code == "HOST_EXECUTOR_BUSY"
 
 

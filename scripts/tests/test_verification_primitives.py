@@ -248,7 +248,7 @@ def test_s1c029_completed_run_failure_or_missing_job_remains_candidate_invalid(m
         assert payload["run_conclusion"] == bad_run_conc
         assert clock.sleeps == []
 
-    # Missing required job (gateway-windows omitted -> None) fails closed immediately
+    # Missing required job on completed/success run retries within grace cap -> exit 2 CI_REQUIRED_JOB_MISSING (L8+N1)
     run_good = {
         "workflow_runs": [{
             "id": 9105, "name": "Verify", "head_sha": sha, "head_branch": branch,
@@ -256,15 +256,16 @@ def test_s1c029_completed_run_failure_or_missing_job_remains_candidate_invalid(m
         }]
     }
     jobs_missing = {"jobs": [{"name": "verify", "status": "completed", "conclusion": "success"}]}
-    clock2 = _td140_clock(monkeypatch, vp, responses=[_td140_ok(run_good), _td140_ok(jobs_missing)])
+    clock2 = _td140_clock(monkeypatch, vp, responses=[_td140_ok(run_good), _td140_ok(jobs_missing)] * 3)
     rc2, payload2 = _td140_run(
         vp, _td140_args(head_sha=sha, branch=branch, max_attempts=3, interval_seconds=5), capsys
     )
-    assert rc2 == 1
-    assert payload2["status"] == "CANDIDATE_INVALID"
-    assert payload2["attempts_used"] == 1
+    assert rc2 == 2
+    assert payload2["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
+    assert payload2["reason"] == "CI_REQUIRED_JOB_MISSING"
+    assert payload2["attempts_used"] == 3
     assert payload2["jobs"]["gateway-windows"] is None
-    assert clock2.sleeps == []
+    assert clock2.sleeps == [5.0, 5.0]
 
 
 @pytest.mark.parametrize("unsettled_conclusion", [None, ""])
@@ -1760,7 +1761,7 @@ def test_t15_ci_status_candidate_invalid() -> None:
         assert data2["status"] == "CANDIDATE_INVALID"
         assert data2["jobs"]["verify"]["conclusion"] == "failure"
 
-        # 3. required job missing -> exit 1
+        # 3. required job missing on completed/success -> retry within attempts, then exit 2 CI_REQUIRED_JOB_MISSING (L8+N1)
         srv.state["default_runs"] = {
             "total_count": 1,
             "workflow_runs": [
@@ -1793,9 +1794,11 @@ def test_t15_ci_status_candidate_invalid() -> None:
             "--max-attempts", "2",
             "--interval-seconds", "0",
         )
-        assert_child_returncode(res3, 1)
+        assert_child_returncode(res3, 2)
         data3 = json.loads(res3.stdout.decode("ascii"))
-        assert data3["status"] == "CANDIDATE_INVALID"
+        assert data3["status"] == "VERIFICATION_TOOL_UNABLE_TO_COMPLETE"
+        assert data3["reason"] == "CI_REQUIRED_JOB_MISSING"
+        assert data3["attempts_used"] == 2
         assert data3["jobs"]["gateway-windows"] is None
 
 
@@ -2250,9 +2253,12 @@ def test_t16_ci_status_retry_network_and_limits_direct(monkeypatch, capsys) -> N
     http = lambda code, headers: urllib.error.HTTPError('https://api.github.com', code, 'error', headers, None)
     scenario([http(429, {}), runs], expected_rc=2, expected_gets=1,
              expected_status='VERIFICATION_TOOL_UNABLE_TO_COMPLETE', expected_sleeps=[])
-    scenario([http(403, {'Retry-After': '1', 'X-RateLimit-Remaining': '9'}), runs],
+    scenario([http(403, {'X-RateLimit-Remaining': '9'}), runs],
              expected_rc=2, expected_gets=1,
              expected_status='VERIFICATION_TOOL_UNABLE_TO_COMPLETE', expected_sleeps=[])
+    scenario([http(403, {'Retry-After': '1', 'X-RateLimit-Remaining': '9'}), runs, jobs],
+             expected_rc=0, expected_gets=3,
+             expected_status='PASS', expected_sleeps=[1.0])
     scenario([http(503, {}), runs, jobs], expected_rc=0, expected_gets=3,
              expected_status='PASS', expected_sleeps=[0.1])
     scenario([http(503, {})] * 3, expected_rc=2, expected_gets=3,

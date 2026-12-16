@@ -165,6 +165,8 @@ def list_host_processes(
             p_s, sep, cmd = ln.partition("\t")
             if sep and p_s.strip().isdigit():
                 rows.append((int(p_s.strip()), cmd))
+        if not rows:
+            raise DockerVerifyError("DOCKER_PROBE_FAILED", "Win32_Process returned empty host process list")
         return rows
     if proc_root.is_dir():
         rows = []
@@ -175,11 +177,16 @@ def list_host_processes(
                     rows.append((int(ent.name), raw.replace(b"\x00", b" ").decode("utf-8", errors="replace").strip()))
                 except OSError:
                     pass
+        if not rows:
+            raise DockerVerifyError("DOCKER_PROBE_FAILED", "/proc returned empty host process list")
         return rows
     rc, to, err, out = runner_fn(["ps", "-eo", "pid=,args="], cwd, 15.0)
     if rc != 0 or to or err:
         raise DockerVerifyError("DOCKER_PROBE_FAILED", f"ps failed: {out}")
-    return [(int(ps[0]), ps[1]) for ln in out.splitlines() if len(ps := ln.strip().split(None, 1)) == 2 and ps[0].isdigit()]
+    rows = [(int(ps[0]), ps[1]) for ln in out.splitlines() if len(ps := ln.strip().split(None, 1)) == 2 and ps[0].isdigit()]
+    if not rows:
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", "ps returned empty host process list")
+    return rows
 
 
 def check_host_executor_busy(
@@ -193,6 +200,8 @@ def check_host_executor_busy(
     """C4(a): Fail-closed HOST_EXECUTOR_BUSY if batch_runner.py or prompt_intake.py is running."""
     self_pid = os.getpid() if current_pid is None else int(current_pid)
     procs = proc_list_fn() if proc_list_fn is not None else list_host_processes(is_windows=is_windows, runner_fn=runner_fn, cwd=cwd)
+    if not any(pid == self_pid for pid, _ in procs):
+        raise DockerVerifyError("DOCKER_PROBE_FAILED", f"host process probe missing self pid={self_pid}")
     for pid, cmdline in procs:
         if pid != self_pid and EXECUTOR_CMDLINE_RE.search(cmdline.replace("\\", "/")):
             raise DockerVerifyError("HOST_EXECUTOR_BUSY", f"active executor pid={pid}", exit_code=1)

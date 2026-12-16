@@ -340,6 +340,7 @@ CI_MAX_INTERVAL = 120
 CI_MAX_RATE_LIMIT_WAIT_BUDGET = 3660
 CI_RATE_LIMIT_PREFLIGHT_MIN = 12
 CI_RATE_LIMIT_PREFLIGHT_PAD = 5.0
+CI_MISSING_JOB_GRACE_POLLS = 3
 TAIPEI_TZ = timezone(timedelta(hours=8))
 
 
@@ -612,7 +613,10 @@ def cmd_ci_status(args: argparse.Namespace) -> None:
                 code = result.get('code')
                 transport_stats['last_http_code'] = code
                 _record_rate_limit_remaining(transport_stats, result.get('remaining'))
-                limited = (code == 429 or (code == 403 and result.get('remaining') == '0'))
+                limited = (
+                    code == 429
+                    or (code == 403 and (result.get('remaining') == '0' or result.get('retry_after') is not None))
+                )
                 transient = code in (500, 502, 503, 504)
                 if not (transient or limited):
                     break
@@ -688,6 +692,7 @@ def cmd_ci_status(args: argparse.Namespace) -> None:
     attempts = 0
     selected_run = None
     last_jobs_dict: dict[str, dict | None] | None = None
+    missing_job_streak: tuple[tuple[int | None, int | None], int] | None = None
 
     effective_initial_delay = float(initial_delay_seconds)
     if rate_limit_budget_rem > 0:
@@ -855,28 +860,56 @@ def cmd_ci_status(args: argparse.Namespace) -> None:
                     j_info is not None and j_info.get("status") != "completed"
                     for j_info in jobs_dict.values()
                 )
+                has_missing_job = any(jobs_dict.get(r_job) is None for r_job in required_jobs)
                 run_conclusion_unsettled = run_conclusion in (None, "")
                 if not has_unsettled_job and not run_conclusion_unsettled:
-                    all_present = all(jobs_dict.get(r_job) is not None for r_job in required_jobs)
-                    run_ok = (run_conclusion == "success")
-                    if run_ok and all_present:
-                        status = "PASS"
-                        exit_code = 0
+                    if run_conclusion != "success":
+                        emit_result(
+                            status="CANDIDATE_INVALID",
+                            exit_code=1,
+                            attempts_used=attempts,
+                            run_id=run_id,
+                            run_attempt=run_attempt,
+                            run_status=run_status,
+                            run_conclusion=run_conclusion,
+                            jobs=jobs_dict,
+                        )
+                    if not has_missing_job:
+                        emit_result(
+                            status="PASS",
+                            exit_code=0,
+                            attempts_used=attempts,
+                            run_id=run_id,
+                            run_attempt=run_attempt,
+                            run_status=run_status,
+                            run_conclusion=run_conclusion,
+                            jobs=jobs_dict,
+                        )
+                    run_key = (run_id, run_attempt)
+                    if missing_job_streak is not None and missing_job_streak[0] == run_key:
+                        missing_polls = missing_job_streak[1] + 1
                     else:
-                        status = "CANDIDATE_INVALID"
-                        exit_code = 1
-                    emit_result(
-                        status=status,
-                        exit_code=exit_code,
-                        attempts_used=attempts,
-                        run_id=run_id,
-                        run_attempt=run_attempt,
-                        run_status=run_status,
-                        run_conclusion=run_conclusion,
-                        jobs=jobs_dict,
-                    )
+                        missing_polls = 1
+                    missing_job_streak = (run_key, missing_polls)
+                    if missing_polls >= CI_MISSING_JOB_GRACE_POLLS:
+                        emit_result(
+                            status="VERIFICATION_TOOL_UNABLE_TO_COMPLETE",
+                            exit_code=2,
+                            attempts_used=attempts,
+                            run_id=run_id,
+                            run_attempt=run_attempt,
+                            run_status=run_status,
+                            run_conclusion=run_conclusion,
+                            jobs=jobs_dict,
+                            reason="CI_REQUIRED_JOB_MISSING",
+                        )
+                else:
+                    missing_job_streak = None
+            else:
+                missing_job_streak = None
         else:
             selected_run = None
+            missing_job_streak = None
 
         if attempts < max_attempts:
             if time.monotonic() + interval_seconds >= total_deadline:
@@ -888,7 +921,17 @@ def cmd_ci_status(args: argparse.Namespace) -> None:
     run_attempt = selected_run.get("run_attempt") if selected_run else None
     run_status = selected_run.get("status") if selected_run else None
     run_conclusion = selected_run.get("conclusion") if selected_run else None
-    timeout_reason = "CI_JOBS_NOT_SETTLED" if run_status == "completed" else "CI_PENDING_TIMEOUT"
+    if run_status == "completed":
+        last_unsettled = any(
+            j is not None and j.get("status") != "completed"
+            for j in (last_jobs_dict or {}).values()
+        )
+        if not last_unsettled and run_conclusion == "success":
+            timeout_reason = "CI_REQUIRED_JOB_MISSING"
+        else:
+            timeout_reason = "CI_JOBS_NOT_SETTLED"
+    else:
+        timeout_reason = "CI_PENDING_TIMEOUT"
     emit_result(
         status="VERIFICATION_TOOL_UNABLE_TO_COMPLETE",
         exit_code=2,

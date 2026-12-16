@@ -728,11 +728,14 @@ def test_a5_a6_a7_first_layer_exact_sets_global_bypass_and_syntax_fail(tmp_path:
     ]
     vp_path = "scripts/" + "verification" + "_primitives.py"
     s2 = af.select_affected_tests(REPO_ROOT, [vp_path])
-    assert s2["status"] == "APPLICABLE" and s2["selected_files"] == [
+    expected_s2_core = {
         "scripts/tests/test_batch_runner.py",
         "scripts/tests/test_batch_sim.py",
         "scripts/tests/test_verification_primitives.py",
-    ]
+        "scripts/tests/test_verifier_l10_l8_td145_l5.py",
+    }
+    assert s2["status"] == "APPLICABLE" and expected_s2_core <= set(s2["selected_files"])
+    assert set(s2["selected_files"]).isdisjoint({"scripts/tests/test_s1_registry.py", "scripts/tests/test_cap_count.py", "scripts/tests/test_aud_pipeline.py"})
     s3 = af.select_affected_tests(REPO_ROOT, ["scripts/draft_precheck.py", "scripts/aud_pipeline.py"])
     expected_s3_core = {
         "scripts/tests/test_aud_pipeline.py",

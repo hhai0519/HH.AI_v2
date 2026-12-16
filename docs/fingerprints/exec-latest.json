@@ -1,5 +1,5 @@
 {
-  "base_head": "d11ef7b",
+  "base_head": "4f14e65",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -578,16 +578,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 478,
-      "sha256": "f93ec2e470920d030c7c178107bfb2ac90d29eec2de1aafeac3f6e21fa169587"
+      "lines": 479,
+      "sha256": "de836466ac19cd05793b5c487db9637da1171b87827fef77c17c9ea222802366"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 448,
-      "sha256": "2d98b44774001175d8ea9e9f756430aa7ebeb0d0260e17e551024d12d745d3c1"
+      "lines": 449,
+      "sha256": "d5685e89c3e36af9c822a9042382f86a9df2ed22f3847ac4404c61dd0f6d39cc"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -630,7 +630,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "1f7b16fc08f7932865ee3d64268a419ac6802e7edb7aadf3d494f8d76cbf9fe8"
+      "sha256": "4fb1dd0a88b91cfaf5166e8ee5491a5c04576fdff7eba0c88b21ed37f7e622a7"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -642,8 +642,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 257,
-      "sha256": "6efe0ee93027f82a1c36a5415a862a38fd1e01d873d524f4dddf446a674e7415"
+      "lines": 258,
+      "sha256": "9b899a76abcfd3aa706ee2d4888af52fc128093b77dbfd220c30167acc3abac7"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1152,8 +1152,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6542,
-      "sha256": "d5eae0842fe9b5649f8b66e2138c4d1952b59adeed04c7c572789d3f316ca91e"
+      "lines": 6543,
+      "sha256": "648df97b07c64cb446e1d4af43fbcfa14c9f5aa187769db8744811a4ba502113"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -1232,7 +1232,7 @@
         "# hand-run PRESTART block C): an IDE or another tool that still writes into the tree makes the run unsafe."
       ],
       "lines": 2642,
-      "sha256": "3009cc75a5d318079c6c284e01734a6783c7905b7c2df67b7304c50680a738c9"
+      "sha256": "4ca4d7a8bc0441d0dcab17111449a441716d3fa1e2a8c9ace89d74b7a4e9f3d5"
     },
     "scripts/batch_sim.py": {
       "fences": 0,
@@ -1377,8 +1377,8 @@
     "scripts/docker_verify.py": {
       "fences": 0,
       "headings": [],
-      "lines": 752,
-      "sha256": "2a043c18f391c76acf2a7ec063015b61219199e5c3a0b85b5c3fcd2f349ac82b"
+      "lines": 761,
+      "sha256": "771fd036c6953f36f51b551f607d02911a5e687030dbb8b57ce042df65b1cdfa"
     },
     "scripts/draft_precheck.py": {
       "fences": 0,
@@ -1769,7 +1769,7 @@
         "# --- Slower Git / CLI / Subprocess Integration Tests ---"
       ],
       "lines": 3623,
-      "sha256": "59a804afcecd5d32438a17dac02cc859d4f38b152a06ff9d0ceed862febb1017"
+      "sha256": "a0ebf58fd4fa57cb882b1e712f8182e0b623054d38e40f795eccf4a787c0417f"
     },
     "scripts/tests/test_audit_packet.py": {
       "fences": 0,
@@ -1863,8 +1863,8 @@
         "# G5-b2: a runner update stops the run once; the 210 s idle check of a native_preview batch is part of run",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 3248,
-      "sha256": "14e854a7a93bbc5a7df8be46c52492cc09b3e59c8e223a05a6aaa3de12d2a310"
+      "lines": 3251,
+      "sha256": "78261f5563e706fbc4424a838052e65b51db99c5f3f818d9605f65a52774f661"
     },
     "scripts/tests/test_batch_sim.py": {
       "fences": 0,
@@ -2154,7 +2154,7 @@
       "fences": 0,
       "headings": [],
       "lines": 1429,
-      "sha256": "d55bbd2b114ae45ccc24903e8fc5516d2f262a1c7df3910eefce6d4d027fcedc"
+      "sha256": "97acc65d44448adbfe99da317e62fcb0003e1436810b0a0128535241a7ddb041"
     },
     "scripts/tests/test_draft_precheck.py": {
       "fences": 0,
@@ -2767,8 +2767,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 847,
-      "sha256": "052af3a29c85733a07b8fd1ca9fbfb0332ae9158ed86c7336cf3225b250b4650"
+      "lines": 850,
+      "sha256": "97eda0f67b1ef92dc23de24110318559ad520c2485696823dbead70786b5518d"
     },
     "scripts/tests/test_todo_ledger_check.py": {
       "fences": 0,
@@ -2830,8 +2830,8 @@
       "headings": [
         "# --- SO E27 reference tests: wall clock, fail-closed branches and diagnostic hygiene. ---"
       ],
-      "lines": 2729,
-      "sha256": "8ea018f030fefcf82d61a557d3ac8afc07d8989e2b69f0e8489e0de7a92b77fa"
+      "lines": 2735,
+      "sha256": "b7e62d000e976d1287c3adf93ef6ef08a1a0a0873d1747ea1ee977c1b35f8e69"
     },
     "scripts/tests/test_verifier_fail_closed.py": {
       "fences": 0,
@@ -2866,6 +2866,12 @@
       ],
       "lines": 747,
       "sha256": "7e682a16563c6ae4be719e062a32dba047d455b9a05423647a7f53c0cf725ad1"
+    },
+    "scripts/tests/test_verifier_l10_l8_td145_l5.py": {
+      "fences": 0,
+      "headings": [],
+      "lines": 449,
+      "sha256": "458aa091721d9d8c3d17707c1baaa0fc50318d92e292842de40393c6ccc85078"
     },
     "scripts/tests/test_verify_all.py": {
       "fences": 0,
@@ -2923,8 +2929,8 @@
         "# G3: The parent, not urllib's per-socket timeout, enforces each GET wall clock.",
         "# A bounded child prevents indefinitely delayed DNS resolution or trickle bodies."
       ],
-      "lines": 974,
-      "sha256": "4074f4d606c4954ad0f0ec7c995cafc63461c09a84104f73758049e3fe3c327e"
+      "lines": 1017,
+      "sha256": "87ac1fbbc71aa6334db1d4fd677952780f9b69c62d29660820532ad6af4093aa"
     },
     "scripts/verify_all.py": {
       "fences": 0,
@@ -2937,7 +2943,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-16T06:16:15Z",
+  "generated_at": "2026-12-16T13:56:20Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

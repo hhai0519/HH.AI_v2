@@ -168,7 +168,7 @@ FAILURE_CLASSES = (
     ('ENGINES_INVALID', re.compile(r'(?m)^RUNTIME_MISMATCH ENGINES_INVALID\r?$')),
     ('NODE_VERSION_INVALID', re.compile(r'(?m)^RUNTIME_MISMATCH NODE_VERSION_INVALID\r?$')),
     ('PROCESS_OUTPUT_INVALID', re.compile(r'(?m)^RUNTIME_MISMATCH PROCESS_OUTPUT_INVALID\r?$')),
-    ('SECRET_SCAN_BLOCK', re.compile(r'\[SECRET_SCAN BLOCK\]')),
+    ('SECRET_SCAN_BLOCK', re.compile(r'(?m)^SECRET_SCAN BLOCK\b|\[SECRET_SCAN BLOCK\]')),
     ('GIT_INDEX_LOCKED', re.compile(r'index\.lock')),
     ('GIT_REMOTE_REJECTED', re.compile(r'\[rejected\]|\[remote rejected\]|non-fast-forward|pre-receive hook declined')),
     ('GIT_AUTH_FAILED', re.compile(r'Authentication failed|could not read Username|Permission denied \(publickey')),

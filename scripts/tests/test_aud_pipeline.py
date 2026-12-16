@@ -30,7 +30,7 @@ import aud_pipeline as ap  # noqa: E402
 @pytest.fixture(autouse=True)
 def _isolate_heavy_verify_lock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HHAI_HEAVY_VERIFY_LOCK", str(tmp_path / "ap_heavy_verify.lock"))
-    monkeypatch.setattr(ap.docker_verify, "list_host_processes", lambda **kw: [])
+    monkeypatch.setattr(ap.docker_verify, "list_host_processes", lambda **kw: [(os.getpid(), "python pytest")])
 
 
 def _init_mini_repo(repo: Path, files: dict[str, bytes]) -> str:
