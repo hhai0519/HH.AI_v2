@@ -1144,6 +1144,37 @@ def _docker_run_isolated(
         raise PipelineError(exc.exit_code, exc.reason_code, exc.detail) from None
 
 
+def _stage_docker_repo_bundle(
+    *,
+    repo_p: Path,
+    base_oid: str,
+    patch_path: Path | None,
+    work_dir: Path,
+    clone_fail_msg: str,
+    require_audited_tags: bool,
+) -> tuple[Path, Path, list[str], bool]:
+    """TD-167: Verify full-history repo, stage optional patch as snapshot commit, and create git bundle."""
+    is_shallow = _run_git_bounded(repo_p, ["rev-parse", "--is-shallow-repository"]).decode("utf-8", errors="replace").strip().lower()
+    if is_shallow == "true":
+        raise PipelineError(EXIT_CHECK_FAIL, "DOCKER_SHALLOW_REPO", f"shallow clone not supported for docker bundle: {repo_p}")
+    src_tree = work_dir / "tree"
+    _clone_isolated(repo_p, src_tree, str(work_dir), "GIT_CLONE_FAILED", clone_fail_msg)
+    _run_git_bounded(src_tree, ["checkout", "-q", "-B", "main", base_oid])
+    has_patch = patch_path is not None and bool(patch_path.read_bytes().strip())
+    if has_patch:
+        _run_git_bounded(src_tree, ["apply", "--index", str(patch_path.resolve())])
+        _run_git_bounded(src_tree, ["add", "-A"])
+        _run_git_bounded(src_tree, ["-c", "user.name=aud", "-c", "user.email=aud@local", "commit", "-q", "-m", "snapshot"])
+    audited_tags = sorted(
+        t.strip() for t in _run_git_bounded(src_tree, ["tag", "-l", "audited-*"]).decode("utf-8", errors="replace").splitlines() if t.strip()
+    )
+    if require_audited_tags and not audited_tags:
+        raise PipelineError(EXIT_CHECK_FAIL, "DOCKER_VERIFY_ALL_NO_AUDITED_TAGS", "no audited-* tags found in source repo")
+    bundle_p = work_dir / "repo.bundle"
+    _run_git_bounded(src_tree, ["bundle", "create", str(bundle_p), "HEAD", "refs/heads/main", *[f"refs/tags/{t}" for t in audited_tags]])
+    return src_tree, bundle_p, audited_tags, has_patch
+
+
 def _docker_archive_and_run(
     *,
     repo_p: Path,
@@ -1159,15 +1190,17 @@ def _docker_archive_and_run(
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     with tempfile.TemporaryDirectory(prefix="hhai-darchive-") as td:
-        src_tree = Path(td) / "tree"
-        _clone_isolated(repo_p, src_tree, td, "GIT_CLONE_FAILED", "docker archive clone failed")
-        _run_git_bounded(src_tree, ["checkout", "-q", base_oid])
-        if patch_path is not None and patch_path.read_bytes().strip():
-            _run_git_bounded(src_tree, ["apply", "--index", str(patch_path.resolve())])
-        _run_git_bounded(src_tree, ["add", "-A"])
-        tar_path = Path(td) / "work.tar"
-        _run_git_bounded(src_tree, ["-c", "user.name=aud", "-c", "user.email=aud@local", "commit", "-q", "-m", "snapshot", "--allow-empty"])
-        _run_git_bounded(src_tree, ["archive", "--format=tar", "-o", str(tar_path), "HEAD"])
+        src_tree, bundle_p, audited_tags, has_patch = _stage_docker_repo_bundle(
+            repo_p=repo_p, base_oid=base_oid, patch_path=patch_path,
+            work_dir=Path(td), clone_fail_msg="docker bundle clone failed", require_audited_tags=False,
+        )
+        host_head_oid = _run_git_bounded(src_tree, ["rev-parse", "HEAD"]).decode("utf-8", errors="replace").strip()
+        host_commit_count = _run_git_bounded(src_tree, ["rev-list", "--count", "HEAD"]).decode("utf-8", errors="replace").strip()
+        if not re.fullmatch(r"[0-9a-f]{40}", host_head_oid) or not host_commit_count.isdigit() or int(host_commit_count) < 1:
+            raise PipelineError(EXIT_INTERNAL, "DOCKER_BUNDLE_META_INVALID", f"invalid bundle metadata: {host_head_oid!r}/{host_commit_count!r}")
+        if not has_patch and host_head_oid != base_oid:
+            raise PipelineError(EXIT_CHECK_FAIL, "DOCKER_HEAD_MISMATCH", f"clean base head {host_head_oid} != {base_oid}")
+        expected_tag_count = len(audited_tags)
 
         tests_arg = " ".join(shlex.quote(t) for t in test_targets)
         base_env = "env -i PATH=/opt/node-nvmrc/bin:/usr/local/bin:/usr/bin:/bin HOME=/home/tester USER=tester LOGNAME=tester PYTHONPYCACHEPREFIX=/tmp/pyc LANG=C.UTF-8 CI=true GITHUB_ACTIONS=true"
@@ -1180,15 +1213,22 @@ def _docker_archive_and_run(
             f"exec {base_env} python3 -m pytest -p no:cacheprovider -q --basetemp=/tmp/bt {tests_arg}"
         )
         inner_sh = (
-            "set -e; mkdir -p /tmp/work /tmp/bt /tmp/pyc; tar -xf /work_in/in.tar -C /tmp/work; "
-            "cd /tmp/work; git init -q; git config core.autocrlf false; git config core.symlinks true; "
-            "git add -A; OID=$(git write-tree); echo CONTAINER_TREE_OID=$OID; "
+            "set -e; mkdir -p /tmp/bt /tmp/pyc; "
+            "git clone -q -c core.autocrlf=false -c core.symlinks=true /work_in/repo.bundle /tmp/work; "
+            "cd /tmp/work; git config core.autocrlf false; git config core.symlinks true; "
+            "OID=$(git rev-parse 'HEAD^{tree}'); echo CONTAINER_TREE_OID=$OID; "
             f"[ \"$OID\" = \"{host_tested_tree_oid}\" ] || {{ echo TREE_OID_MISMATCH; exit 9; }}; "
+            "HOID=$(git rev-parse HEAD); echo CONTAINER_HEAD_OID=$HOID; "
+            f"[ \"$HOID\" = \"{host_head_oid}\" ] || {{ echo HEAD_OID_MISMATCH; exit 10; }}; "
+            "CNT=$(git rev-list --count HEAD); echo CONTAINER_COMMIT_COUNT=$CNT; "
+            f"[ \"$CNT\" = \"{host_commit_count}\" ] || {{ echo COMMIT_COUNT_MISMATCH; exit 11; }}; "
+            "TCNT=$(git tag -l 'audited-*' | wc -l | tr -d ' '); echo CONTAINER_AUDITED_TAGS=$TCNT; "
+            f"[ \"$TCNT\" = \"{expected_tag_count}\" ] || {{ echo AUDITED_TAG_COUNT_MISMATCH; exit 12; }}; "
             + art_snippet
         )
         ctr_res = _docker_run_isolated(
             docker_ref=str(docker_info["ref"]), sh_cmd=inner_sh, work_dir=Path(td), timeout=docker_timeout,
-            in_files=[(tar_path, "in.tar")], required_outputs=req_out, out_dir_dest=art_out_dir,
+            in_files=[(bundle_p, "repo.bundle")], required_outputs=req_out, out_dir_dest=art_out_dir,
             deps_volume=deps_volume, name_prefix="hhai-envm",
         )
         if docker_artifact_json_out is not None:
@@ -1197,7 +1237,9 @@ def _docker_archive_and_run(
         resolved_image_id = ctr_res["image_id"]
         res_dict: dict[str, Any] = {
             "rc": ctr_res["rc"], "elapsed_sec": round(time.monotonic() - t0, 3),
-            "tested_tree_oid": host_tested_tree_oid, "docker_image_digest": docker_info.get("repo_digest") or resolved_image_id,
+            "tested_tree_oid": host_tested_tree_oid, "head_oid": host_head_oid,
+            "commit_count": int(host_commit_count), "expected_audited_tag_count": expected_tag_count,
+            "docker_image_digest": docker_info.get("repo_digest") or resolved_image_id,
             "image_id": resolved_image_id, "uv_lock_sha256": uv_lock_sha256,
             "skipped_count": _count_pytest_skipped(ctr_res["stdout"]), "probe_metrics": ctr_res.get("probe_metrics"),
             "output_tail": ctr_res["stdout"].splitlines()[-10:],
@@ -1230,20 +1272,10 @@ def _docker_verify_all_and_run(
     expected_id = str(mf["verify_runner"]["image_id"])
     docker_ref = docker_image or expected_id
     with tempfile.TemporaryDirectory(prefix="hhai-dva-") as td:
-        src_tree = Path(td) / "tree"
-        _clone_isolated(repo_p, src_tree, td, "GIT_CLONE_FAILED", "docker-verify-all clone failed")
-        _run_git_bounded(src_tree, ["checkout", "-q", "-B", "main", base_oid])
-        if patch_path is not None and patch_path.read_bytes().strip():
-            _run_git_bounded(src_tree, ["apply", "--index", str(patch_path.resolve())])
-            _run_git_bounded(src_tree, ["add", "-A"])
-            _run_git_bounded(src_tree, ["-c", "user.name=aud", "-c", "user.email=aud@local", "commit", "-q", "-m", "snapshot"])
-        audited_tags = sorted(
-            t.strip() for t in _run_git_bounded(src_tree, ["tag", "-l", "audited-*"]).decode("utf-8").splitlines() if t.strip()
+        src_tree, bundle_p, audited_tags, _ = _stage_docker_repo_bundle(
+            repo_p=repo_p, base_oid=base_oid, patch_path=patch_path,
+            work_dir=Path(td), clone_fail_msg="docker-verify-all clone failed", require_audited_tags=True,
         )
-        if not audited_tags:
-            raise PipelineError(EXIT_CHECK_FAIL, "DOCKER_VERIFY_ALL_NO_AUDITED_TAGS", "no audited-* tags found in source repo")
-        bundle_p = Path(td) / "repo.bundle"
-        _run_git_bounded(src_tree, ["bundle", "create", str(bundle_p), "HEAD", "refs/heads/main", *[f"refs/tags/{t}" for t in audited_tags]])
         nvmrc_ver = (src_tree / ".nvmrc").read_text(encoding="utf-8").strip()
         lts_ver = (src_tree / ".node-lts-version").read_text(encoding="utf-8").strip()
         all_tracks = [("nvmrc", nvmrc_ver, "/opt/node-nvmrc/bin"), ("lts", lts_ver, "/opt/node-lts/bin")]
@@ -1713,6 +1745,39 @@ def _extract_survived_ids(doc: dict[str, Any]) -> list[str]:
     return [str(m.get("id", m.get("mutant_id", ""))) for m in (items or ())]
 
 
+def _is_no_mutants_dso_doc(doc: dict[str, Any]) -> bool:
+    """Fail-closed validation that a D-SO report genuinely represents a verified NO_MUTANTS pack."""
+    if not isinstance(doc, dict):
+        return False
+    if doc.get("overall_status") != "VERIFIED" or doc.get("exit_code") != 0:
+        return False
+    if doc.get("skip_fast") is not False or doc.get("mutation") is not None:
+        return False
+    checks = doc.get("checks")
+    if not isinstance(checks, list):
+        return False
+    if any(not isinstance(c, dict) or c.get("status") != "PASS" for c in checks):
+        return False
+    dam = [c for c in checks if c.get("name") == "diff_ast_mutate"]
+    if len(dam) != 1 or dam[0].get("reason_code") != "NO_MUTANTS":
+        return False
+    det = dam[0].get("details")
+    if not isinstance(det, dict) or det.get("changed_non_test_py") != []:
+        return False
+    manifest = doc.get("author_manifest")
+    if not isinstance(manifest, list):
+        return False
+    for item in manifest:
+        if not isinstance(item, dict):
+            return False
+        rel = item.get("path")
+        if not isinstance(rel, str) or not rel:
+            return False
+        if rel.endswith(".py") and not dso_verify._is_test_rel(rel):
+            return False
+    return True
+
+
 def _format_dso_result(
     rc: int,
     doc: dict[str, Any],
@@ -1728,6 +1793,7 @@ def _format_dso_result(
         "canonical_sha256": doc.get("canonical_sha256"),
         "content_canonical_sha256": doc.get("content_canonical_sha256"),
         "inputs": doc.get("inputs") or {},
+        "no_mutants": _is_no_mutants_dso_doc(doc),
         "survived": ms.get("survived"),
         "caught_timeout": ms.get("caught_timeout"),
         "survived_ids": _extract_survived_ids(doc),
@@ -1788,6 +1854,8 @@ def _run_host_dso_verify_unlocked(
 def _check_dual_dso_parity(host_res: dict[str, Any], docker_res: dict[str, Any]) -> bool:
     """Enforce dual-env parity across status, mutation counts, canonical hashes, and inputs dict."""
     if not (_dso_verified_ok(host_res) and _dso_verified_ok(docker_res)):
+        return False
+    if bool(host_res.get("no_mutants", False)) != bool(docker_res.get("no_mutants", False)):
         return False
     keys = ("canonical_sha256", "content_canonical_sha256", "inputs")
     return isinstance(host_res.get("inputs"), dict) and all(host_res.get(k) and host_res.get(k) == docker_res.get(k) for k in keys)
@@ -2086,6 +2154,8 @@ def _check_linux_skips(linux_rep: dict[str, Any], *, forbid_skips: bool, allow_r
 
 
 def _dso_verified_ok(res: dict[str, Any]) -> bool:
+    if res.get("no_mutants") is True:
+        return (res.get("rc"), res.get("status"), res.get("survived"), res.get("caught_timeout")) == (0, "VERIFIED", None, None)
     return (res.get("rc"), res.get("status"), res.get("survived"), res.get("caught_timeout")) == (0, "VERIFIED", 0, 0)
 
 

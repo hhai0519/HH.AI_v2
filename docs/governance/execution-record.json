@@ -1,34 +1,38 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-STATE-TODO-INVENTORY-R1-261215",
-  "base_oid": "38e328fda3fb5e9a8e80a90ccc586294bc0ab39d",
+  "task_id": "B117-TD167-DOCKER-HISTORY-NO-MUTANTS-R1-261216",
+  "base_oid": "d11ef7bf2824221f6085e9389c69e8adf2c85e1a",
   "plan": {
     "allowed_paths": [
-      ".claude/rules/auditor-protocol.md",
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0054.md",
+      "docs/archive/TASKBOARD-RECORDS-0055.md",
       "docs/fingerprints/exec-latest.json",
-      "docs/generated/rule-traceability.md",
       "docs/governance/execution-record.json",
-      "docs/refactor-backlog.md"
+      "docs/ops/aud-pipeline.md",
+      "docs/refactor-backlog.md",
+      "scripts/aud_pipeline.py",
+      "scripts/tests/test_docker_verify.py",
+      "scripts/tests/test_td167_docker_history_no_mutants.py"
     ],
     "required_paths": [
-      ".claude/rules/auditor-protocol.md",
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0054.md",
+      "docs/archive/TASKBOARD-RECORDS-0055.md",
       "docs/fingerprints/exec-latest.json",
-      "docs/generated/rule-traceability.md",
       "docs/governance/execution-record.json",
-      "docs/refactor-backlog.md"
+      "docs/ops/aud-pipeline.md",
+      "docs/refactor-backlog.md",
+      "scripts/aud_pipeline.py",
+      "scripts/tests/test_docker_verify.py",
+      "scripts/tests/test_td167_docker_history_no_mutants.py"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -36,17 +40,19 @@
   },
   "actual": {
     "changed_paths": [
-      ".claude/rules/auditor-protocol.md",
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0054.md",
+      "docs/archive/TASKBOARD-RECORDS-0055.md",
       "docs/fingerprints/exec-latest.json",
-      "docs/generated/rule-traceability.md",
       "docs/governance/execution-record.json",
-      "docs/refactor-backlog.md"
+      "docs/ops/aud-pipeline.md",
+      "docs/refactor-backlog.md",
+      "scripts/aud_pipeline.py",
+      "scripts/tests/test_docker_verify.py",
+      "scripts/tests/test_td167_docker_history_no_mutants.py"
     ]
   },
   "evidence": [

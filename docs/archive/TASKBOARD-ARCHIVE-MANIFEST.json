@@ -1755,6 +1755,22 @@
      "unit_bytes": 2243
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0055.md",
+   "batch": "B117-TD167-DOCKER-HISTORY-NO-MUTANTS-R1-261216",
+   "checkpoint_oid": "d11ef7bf2824221f6085e9389c69e8adf2c85e1a",
+   "file_sha256": "5ee54344cdb4e40fae7121719e8b1afc41a9ee47986fcbccd5deaaa4fd3080ae",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD161-BARE-RETURNCODE-R2-261213",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "aa2646839262497e9c4831869cc64f944dabcc619d3e531edecdf924624407fe",
+     "unit_bytes": 1462
+    }
+   ]
   }
  ]
 }

@@ -922,7 +922,18 @@ def test_fast_unit_option_a_mounts_readonly_and_missing_output_fails(tmp_path: P
 
     git_cmds: list[list[str]] = []
     monkeypatch.setattr(ap, "_clone_isolated", lambda r, dst, td, c, m: Path(dst).mkdir(parents=True, exist_ok=True))
-    monkeypatch.setattr(ap, "_run_git_bounded", lambda repo, args, timeout=120.0: git_cmds.append(list(args)) or b"")
+    def _fake_dar_git(repo, args, timeout=120.0):
+        cmd_list = list(args)
+        git_cmds.append(cmd_list)
+        if cmd_list[:2] == ["rev-parse", "--is-shallow-repository"]:
+            return b"false\n"
+        if cmd_list[:2] == ["rev-parse", "HEAD"]:
+            return ("1" * 40 + "\n").encode("utf-8")
+        if cmd_list[:2] == ["rev-list", "--count"]:
+            return b"3\n"
+        return b""
+
+    monkeypatch.setattr(ap, "_run_git_bounded", _fake_dar_git)
     monkeypatch.setattr(ap, "_docker_run_isolated", lambda **kw: (kw["out_dir_dest"].mkdir(parents=True, exist_ok=True) or (kw["out_dir_dest"] / "env_matrix_result.json").write_bytes(b"{}")) if kw.get("out_dir_dest") else None or {"rc": 0, "stdout": "ok\n", "container_name": "c", "image_id": "sha256:" + "b" * 64})
     dar_calls: list[dict[str, Any]] = []
     def _fake_dar_ctr(**kw):
@@ -941,7 +952,12 @@ def test_fast_unit_option_a_mounts_readonly_and_missing_output_fails(tmp_path: P
     )
     assert d1["elapsed_sec"] == 0.123 and d1["docker_image_digest"] == "sha256:" + "b" * 64 and "env_matrix_result_json" not in d1
     assert dar_calls[0]["out_dir_dest"] is None and dar_calls[0]["required_outputs"] == [] and "exec env -i" in dar_calls[0]["sh_cmd"]
-    assert ["add", "-A"] in git_cmds and any("commit" in c for c in git_cmds)
+    assert ["rev-parse", "--is-shallow-repository"] in git_cmds
+    assert ["checkout", "-q", "-B", "main", "1" * 40] in git_cmds
+    assert any(c[:2] == ["bundle", "create"] and "HEAD" in c and "refs/heads/main" in c for c in git_cmds)
+    assert not any(c[:1] == ["apply"] or c[:1] == ["commit"] for c in git_cmds)
+    assert dar_calls[0]["in_files"][0][1] == "repo.bundle"
+    assert all(tok in dar_calls[0]["sh_cmd"] for tok in ("TREE_OID_MISMATCH", "HEAD_OID_MISMATCH", "COMMIT_COUNT_MISMATCH", "AUDITED_TAG_COUNT_MISMATCH"))
     art_nested = tmp_path / "p1" / "p2" / "res.json"
     d2 = ap._docker_archive_and_run(
         repo_p=tmp_path, base_oid="1" * 40, patch_path=None,
