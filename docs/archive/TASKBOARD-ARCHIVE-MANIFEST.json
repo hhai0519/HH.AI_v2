@@ -1803,6 +1803,22 @@
      "unit_bytes": 1394
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0058.md",
+   "batch": "B117-AUD261217-TAKEOVER-STATE-R1-261217",
+   "checkpoint_oid": "d39ade10c2b5f00753ce3ed9915869e9b0be6142",
+   "file_sha256": "ea9c6f7d0a0c2dcc802e18c32ce74a6da0ca67507f017aa16499c963cdcc8169",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD195-AFFECTED-WIN-BUDGET-R1-261215",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "513a3cdb34a38760ad62e6c69fb5a0429f75df9b38fff56bad10d3127d98dd6d",
+     "unit_bytes": 1571
+    }
+   ]
   }
  ]
 }

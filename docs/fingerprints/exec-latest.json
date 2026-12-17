@@ -1,5 +1,5 @@
 {
-  "base_head": "7ccf1f3",
+  "base_head": "d39ade1",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -578,16 +578,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 480,
-      "sha256": "3e64df78260702103056200c5f5b4c6048f9587717c0a5e5c842c0404599c1a4"
+      "lines": 481,
+      "sha256": "287c3be606d760181cfc517577ce0bb8c66a998565cf6014b3ac6042c3d32dbb"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 450,
-      "sha256": "37b300b932cd953375e93364d18df76ddc9e6f6e4a004b1d2367922fecd5a2d5"
+      "lines": 451,
+      "sha256": "a5fbb2d641081bb1908564bb44539b7f515b5a2c4e3297bdcdbd9ebf0c352ab4"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -630,7 +630,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "4145b4a10a7f05b5dbdb5ef9abf81d1df4fb085fed70263fef1444cbf9ed9468"
+      "sha256": "cc3d8c4b2b021affd28d9cac089b4819ee526a68effac34d103f24cb0d4b45fe"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -1152,8 +1152,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6544,
-      "sha256": "95402c8052a1eb828b238fc98335a48930aebb21839955264cf4a9349b5133ea"
+      "lines": 6546,
+      "sha256": "932ff0aca15964495e46e0a9df76f297889beb925fb1dedf25014d541cc25194"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -2943,7 +2943,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-17T05:32:20Z",
+  "generated_at": "2026-12-17T12:58:37Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

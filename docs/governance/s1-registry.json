@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updated": "2026-12-14",
+  "updated": "2026-12-17",
   "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 29 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
@@ -691,27 +691,26 @@
       "tasks": [
         "B117-G7B3B2-ONE-LINER-R2-261119"
       ],
-      "status": "planned",
+      "status": "fixed",
       "class": "A",
-      "plannedIn": "g6-clock-1（看板 G6 列具名待辦：backup-scheduler.js 同毫秒比較式，候選修正 Math.floor(mtimeMs) > nowMs，另批依 D-SO）",
       "watch": [
         "precommit:PRECOMMIT_NONZERO"
       ],
       "followUp": {
-        "plannedIn": "G6（Windows 第 4 關非確定性失敗類別待辦，第三次起須先處理類別再出新批；具名待辦 g6-clock-1）",
-        "note": "測試已不依賴牆鐘（c3eb1fe）；production 在 now 比備份 mtime 早不到 1 毫秒時仍會多建一份，待 g6-clock-1 完成並 POST-MAIN VERIFIED 後才改為 fixed，屆時填 fixedIn 與 fixedCommit；同類第一次為 S1C-001"
+        "plannedIn": "G6（Windows 第 4 關非確定性失敗類別待辦，TD-096；第三次起類別處置已於 B117-G6-FIXED-WAIT-261120 啟動，餘項由 G6 作者化時完成）",
+        "note": "TD-095（g6-clock-1）production backup-scheduler.js 同毫秒比較與 lastSuccessAt 不變量已於 B117-S1C021-TD095-BACKUP-CLOCK-R1-261217（d39ade10c2b5f00753ce3ed9915869e9b0be6142）修正並 POST-MAIN VERIFIED（Run 49991078113 雙 job 雙 Node 全過＋D4 反向驗證 old FAIL/new PASS/mutant FAIL），依 Q2 轉為 fixed；同列類別待辦 TD-096 維持承接於 G6"
       },
       "evidence": "USER 執行唯讀區塊讀取 W2 .git 之 B117-G7B3B2-ONE-LINER-R2-261119-local-gates.txt：PRECOMMIT 第 1～3 關 0、第 4 關 1 failed／3043 passed／50 skipped（1831.95 秒），唯一失敗 test_channel_gateway_core.py::test_channel_gateway_individual_test_file[backup-runtime-owner.test.js]；s1-evidence.json sha256 08d6e687f653bcb37f2a0c25c8c239d700882baf7616fa3281a5e99110359a58；第二意見與審查官均於 Linux 以注入時鐘決定性重現",
-      "fixedIn": null,
+      "fixedIn": "B117-S1C021-TD095-BACKUP-CLOCK-R1-261217",
       "by": "第二意見 2026-11-20 登記；審查官 AUD-CLAUDE-261119 於 2026-11-20 12:37 回覆確認數值（測試部分記 c3eb1fe、status 維持 planned）",
       "confirmed": true,
       "fixedBy": {
         "B117-G7B3B2-ONE-LINER-R2-261119": "B117-BACKUP-TEST-CLOCK-R2-261120（c3eb1fe；只修測試：第 15 項改注入時鐘，使本次 S1 不再偶發；production 同毫秒缺口未修，見 g6-clock-1）"
       },
       "verified": {
-        "by": "審查官 AUD-GEMINI-261208（2026-12-14 7 天複核）",
-        "date": "2026-12-14",
-        "basis": "USER W2 唯讀紀錄 B117-G7B3B2-ONE-LINER-R2-261119-local-gates.txt（s1-evidence 08d6e687）；c3eb1fe 測試注入時鐘；TODO-LEDGER TD-095（g6-clock-1）／TD-096；2026-12-05 複核（main 18bb5b82）：無同症再發；g6-clock-1（TD-095／TD-096）production backup-scheduler.js 同毫秒比較尚未修改，維持 planned；2026-12-14 複核（main 9f40d983）：測試已改用注入時鐘且無再發；g6-clock-1（TD-095／TD-096）backup-scheduler.js 同毫秒比較尚未修改，維持 planned"
+        "by": "審查官 AUD-GEMINI-261217（接任獨立驗收與 D4 反向驗證轉正）",
+        "date": "2026-12-17",
+        "basis": "USER W2 唯讀紀錄 B117-G7B3B2-ONE-LINER-R2-261119-local-gates.txt（s1-evidence 08d6e687）；c3eb1fe 測試注入時鐘；d39ade10c2b5f00753ce3ed9915869e9b0be6142（B117-S1C021-TD095-BACKUP-CLOCK-R1-261217）實庫修正 backup-scheduler.js L459/L472 並獲 Candidate Run 49987745243 與 Post-Main Run 49991078113 雙 job 雙 Node 全過（verify 4219/32+13、gateway-windows 61/61）、audit_packet 18/18 MATCH、backup 98/98 PASS；2026-12-17 由接任審查官 AUD-GEMINI-261217 補跑 D4 s1_registry.py reverse-verify（old=FAIL / new=PASS / mutant=FAIL）轉 fixed（結案 TD-095，TD-096 維持承接於 G6）"
       },
       "distinctFrom": [
         "S1C-001",
@@ -723,7 +722,23 @@
       "todoIds": [
         "TD-095",
         "TD-096"
-      ]
+      ],
+      "fixedCommit": "d39ade10c2b5f00753ce3ed9915869e9b0be6142",
+      "reverseVerification": {
+        "fixTask": "B117-S1C021-TD095-BACKUP-CLOCK-R1-261217",
+        "injectable": true,
+        "injectionMethod": "單點消融：於 d39ade10 之 runtime/channel-gateway/core/backup-scheduler.js 將 `if (Math.floor(mtimeMs) > nowMs) {` 還原為 `if (mtimeMs > nowMs) {`，並以 backup-scheduler.test.js + backup-runtime-owner.test.js（含 Tests 66-68、15d/15e）於 7ccf1f39（old）、d39ade10（new）及單點突變體（mut）執行驗證。",
+        "mutantOutputSha256": "6e1efc45f387bb94410bd7b81a37990c1c172aa9fdf469bce47f34176050751f",
+        "mutantResult": "FAIL",
+        "newOutputSha256": "ede509e7e57d1142ebf642c02bf7ff3c86473a66857b1a3e7ab0be1bd0db5994",
+        "newResult": "PASS",
+        "oldOutputSha256": "1fc65aaccc68cd042e332d52fb08cc4768a9a6a2dc040d3f4280aaf59b8cc73c",
+        "oldResult": "FAIL",
+        "regressionTests": [
+          "scripts/tests/test_channel_gateway_core.py::test_channel_gateway_individual_test_file",
+          "scripts/tests/test_channel_gateway_core.py::test_channel_gateway_combined_node_test_runner"
+        ]
+      }
     },
     {
       "id": "S1C-022",

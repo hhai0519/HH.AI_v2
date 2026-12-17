@@ -1,36 +1,30 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-S1C021-TD095-BACKUP-CLOCK-R1-261217",
-  "base_oid": "7ccf1f3950a40e37ba59dc9a3a1e38605b328eb6",
+  "task_id": "B117-AUD261217-TAKEOVER-STATE-R1-261217",
+  "base_oid": "d39ade10c2b5f00753ce3ed9915869e9b0be6142",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
-      "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0057.md",
+      "docs/archive/TASKBOARD-RECORDS-0058.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/refactor-backlog.md",
-      "runtime/channel-gateway/core/backup-scheduler.js",
-      "runtime/channel-gateway/tests/backup-runtime-owner.test.js",
-      "runtime/channel-gateway/tests/backup-scheduler.test.js"
+      "docs/governance/s1-registry.json",
+      "docs/refactor-backlog.md"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
-      "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0057.md",
+      "docs/archive/TASKBOARD-RECORDS-0058.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/refactor-backlog.md",
-      "runtime/channel-gateway/core/backup-scheduler.js",
-      "runtime/channel-gateway/tests/backup-runtime-owner.test.js",
-      "runtime/channel-gateway/tests/backup-scheduler.test.js"
+      "docs/governance/s1-registry.json",
+      "docs/refactor-backlog.md"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -41,15 +35,12 @@
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
-      "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0057.md",
+      "docs/archive/TASKBOARD-RECORDS-0058.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
-      "docs/refactor-backlog.md",
-      "runtime/channel-gateway/core/backup-scheduler.js",
-      "runtime/channel-gateway/tests/backup-runtime-owner.test.js",
-      "runtime/channel-gateway/tests/backup-scheduler.test.js"
+      "docs/governance/s1-registry.json",
+      "docs/refactor-backlog.md"
     ]
   },
   "evidence": [
