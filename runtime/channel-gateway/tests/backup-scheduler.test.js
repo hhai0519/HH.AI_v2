@@ -2374,3 +2374,126 @@ test('65. F2 Privacy: directory and inventory failure diagnostics do not leak se
     assert.ok(!msg.includes('Scandir failure'), 'Diagnostic must not leak raw err.message');
   }
 });
+
+test('66. TD-095 / S1C-021: same-millisecond mtime (exact integer, .625, .999) is not treated as future and keeps lastSuccessAt <= updatedAt', () => {
+  const baseNow = 1_700_000_000_000;
+  for (const mtimeMs of [baseNow, baseNow + 0.625, baseNow + 0.999]) {
+    const env = createFakeEnv(baseNow);
+    const repo = createMockRepository();
+    const mockFs = createMockFs({
+      'channel-gateway-state.backup-v3-e0186178-5e76-47b2-bdcf-884814e5bb0c.sqlite3': {
+        mtimeMs,
+        size: 50_000,
+      },
+    });
+
+    const scheduler = new BackupScheduler({
+      repository: repo,
+      stateRoot: SYNTHETIC_STATE_ROOT,
+      now: env.now,
+      setIntervalFn: env.setIntervalFn,
+      clearIntervalFn: env.clearIntervalFn,
+      fs: mockFs,
+    });
+
+    scheduler.start();
+    scheduler.stop();
+
+    assert.equal(repo.calls.length, 0, `Same-ms backup (mtimeMs=${mtimeMs}) must not trigger duplicate backup`);
+    assert.equal(scheduler.lastSuccessAt, baseNow, `lastSuccessAt must clamp sub-ms lead to nowMs for mtimeMs=${mtimeMs}`);
+
+    const healthFile = mockFs.files.get('backup-health.json');
+    assert.ok(healthFile, 'backup-health.json must be written');
+    const healthData = JSON.parse(healthFile._rawContent || '{}');
+    assert.equal(healthData.state, 'OK');
+    assert.equal(healthData.reasonCodes.includes('NO_SUCCESSFUL_BACKUP_48H'), false);
+    assert.equal(healthData.lastSuccessAt, baseNow);
+    assert.equal(healthData.updatedAt, baseNow);
+    assert.ok(healthData.lastSuccessAt <= healthData.updatedAt, 'lastSuccessAt must not exceed updatedAt');
+  }
+});
+
+test('67. TD-095 / S1C-021: true future backup (+1ms and +1.25ms whole millisecond ahead) is still rejected as future', () => {
+  const baseNow = 1_700_000_000_000;
+  for (const futureMtimeMs of [baseNow + 1, baseNow + 1.25]) {
+    const env = createFakeEnv(baseNow);
+    const repo = createMockRepository();
+    const mockFs = createMockFs({
+      'channel-gateway-state.backup-v3-e0186178-5e76-47b2-bdcf-884814e5bb0c.sqlite3': {
+        mtimeMs: futureMtimeMs,
+        size: 50_000,
+      },
+    });
+
+    const scheduler = new BackupScheduler({
+      repository: repo,
+      stateRoot: SYNTHETIC_STATE_ROOT,
+      now: env.now,
+      setIntervalFn: env.setIntervalFn,
+      clearIntervalFn: env.clearIntervalFn,
+      fs: mockFs,
+    });
+
+    scheduler.start();
+    scheduler.stop();
+
+    assert.equal(repo.calls.length, 1, `True future backup (mtimeMs=${futureMtimeMs}) must be ignored and new backup created`);
+    assert.equal(scheduler.lastSuccessAt, baseNow);
+  }
+});
+
+test('68. TD-095 / S1C-021: fractional mtime preserves raw precision at 24h freshness boundary', () => {
+  const baseT = 1_700_000_000_000;
+  const fractionalMtimeMs = baseT + 0.625;
+
+  // Sub-case A: at baseT + 86_400_000, age is 86_399_999.375 < 86_400_000 (not due)
+  {
+    const env = createFakeEnv(baseT + BACKUP_FRESHNESS_THRESHOLD_MS);
+    const repo = createMockRepository();
+    const mockFs = createMockFs({
+      'channel-gateway-state.backup-v3-e0186178-5e76-47b2-bdcf-884814e5bb0c.sqlite3': {
+        mtimeMs: fractionalMtimeMs,
+        size: 50_000,
+      },
+    });
+    const scheduler = new BackupScheduler({
+      repository: repo,
+      stateRoot: SYNTHETIC_STATE_ROOT,
+      now: env.now,
+      setIntervalFn: env.setIntervalFn,
+      clearIntervalFn: env.clearIntervalFn,
+      fs: mockFs,
+    });
+    scheduler.start();
+    scheduler.stop();
+    assert.equal(repo.calls.length, 0);
+    assert.equal(scheduler.lastSuccessAt, fractionalMtimeMs);
+    const healthData = JSON.parse(mockFs.files.get('backup-health.json')._rawContent || '{}');
+    assert.equal(healthData.lastSuccessAt, fractionalMtimeMs);
+    assert.ok(healthData.lastSuccessAt <= healthData.updatedAt);
+  }
+
+  // Sub-case B: 1ms later at baseT + 86_400_001, age is 86_400_000.375 >= 86_400_000 (due)
+  {
+    const env = createFakeEnv(baseT + BACKUP_FRESHNESS_THRESHOLD_MS + 1);
+    const repo = createMockRepository();
+    const mockFs = createMockFs({
+      'channel-gateway-state.backup-v3-e0186178-5e76-47b2-bdcf-884814e5bb0c.sqlite3': {
+        mtimeMs: fractionalMtimeMs,
+        size: 50_000,
+      },
+    });
+    const scheduler = new BackupScheduler({
+      repository: repo,
+      stateRoot: SYNTHETIC_STATE_ROOT,
+      now: env.now,
+      setIntervalFn: env.setIntervalFn,
+      clearIntervalFn: env.clearIntervalFn,
+      fs: mockFs,
+    });
+    scheduler.start();
+    scheduler.stop();
+    assert.equal(repo.calls.length, 1);
+    assert.equal(scheduler.lastSuccessAt, baseT + BACKUP_FRESHNESS_THRESHOLD_MS + 1);
+  }
+});

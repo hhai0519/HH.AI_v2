@@ -456,7 +456,7 @@ class BackupScheduler {
       if (mtimeMs === null || !Number.isFinite(mtimeMs) || mtimeMs <= 0) {
         continue;
       }
-      if (mtimeMs > nowMs) {
+      if (Math.floor(mtimeMs) > nowMs) {
         continue;
       }
 
@@ -469,7 +469,7 @@ class BackupScheduler {
     }
 
     if (latestBackupMtimeMs !== null) {
-      this.#lastSuccessAt = latestBackupMtimeMs;
+      this.#lastSuccessAt = Math.min(latestBackupMtimeMs, nowMs);
     }
 
     const isDue =

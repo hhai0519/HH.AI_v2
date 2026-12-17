@@ -356,8 +356,8 @@ test('14. real integration test: no prior backup -> exactly one verified backup 
 // guaranteed to agree to the millisecond on every platform. Comparing a just-written backup against a live
 // Date.now() made test 15 fail intermittently on Windows (B117-G7B3B2-ONE-LINER-R2-261119 S1: 2 !== 1), so the
 // second owner's now() is derived from the first backup's own mtime instead, rounded UP to a whole millisecond so
-// that now() is never earlier than the mtime. The opposite case (now() less than 1 ms before the mtime, i.e.
-// now = floor(mtime)) is a known production behavior that these tests do not cover; see test 15a.
+// that now() is never earlier than the mtime. Same-millisecond floor (now = floor(mtime)) was fixed by TD-095
+// (g6-clock-1) via Math.floor(mtimeMs) > nowMs and Math.min(latestBackupMtimeMs, nowMs); see tests 15d and 15e.
 function runFreshnessScenario(tempPrefix, nowOffsetMs) {
   const tempDir = path.join(
     __dirname,
@@ -409,9 +409,8 @@ test('15. real integration test: with existing fresh backup (<24h), owner startu
 
 test('15a. injected clock at the first backup mtime rounded up to a whole millisecond (now not earlier than mtime): owner startup does not create a second backup', () => {
   // Boundary: now() equals the new backup's mtime rounded up, so now() is never earlier than the mtime.
-  // NOT covered here: now() less than 1 ms BEFORE the mtime (now = floor(mtime)). That is the situation that made the
-  // wall-clock version intermittent; production treats such a backup as a future file and creates another one
-  // (reproduced on Linux, not fixed by this test change). Tracked as g6-clock-1 in docs/TASKBOARD.md (row G6).
+  // Note: the now = floor(mtime) sub-millisecond case (TD-095 / g6-clock-1) is fixed in production
+  // and explicitly verified by real integration tests 15d and 15e.
   assert.equal(runFreshnessScenario('temp-integration-fresh-same-ms-', 0), 1);
 });
 
@@ -421,6 +420,131 @@ test('15b. injected clock one millisecond before the 24h threshold: backup is st
 
 test('15c. injected clock one millisecond past the 24h threshold: backup is stale, exactly one new backup is created', () => {
   assert.equal(runFreshnessScenario('temp-integration-stale-edge-', BACKUP_FRESHNESS_THRESHOLD_MS + 1), 2);
+});
+
+test('15d. TD-095 / S1C-021 real integration test: injected clock at floor(firstMtimeMs) (raw disk and deterministic +0.625ms lstatSync) does not create a second backup and keeps lastSuccessAt <= updatedAt', () => {
+  const tempDir = fs.mkdtempSync(path.join(__dirname, 'temp-integration-same-ms-floor-'));
+  let owner1 = null;
+  let owner2 = null;
+  let owner3 = null;
+
+  try {
+    owner1 = new BackupRuntimeOwner({ stateRoot: tempDir });
+    owner1.start();
+    owner1.stop();
+
+    const backupDir = path.join(tempDir, 'backups');
+    const isBackup = (f) => f.startsWith('channel-gateway-state.backup-') && f.endsWith('.sqlite3');
+    const firstBackups = fs.readdirSync(backupDir).filter(isBackup);
+    assert.equal(firstBackups.length, 1);
+
+    const firstMtimeMs = fs.lstatSync(path.join(backupDir, firstBackups[0])).mtimeMs;
+    const floorNowMs = Math.floor(firstMtimeMs);
+
+    // Sub-case 1: raw disk stat with now = Math.floor(firstMtimeMs)
+    owner2 = new BackupRuntimeOwner({
+      stateRoot: tempDir,
+      schedulerOptions: { now: () => floorNowMs },
+    });
+    owner2.start();
+    owner2.stop();
+
+    assert.equal(fs.readdirSync(backupDir).filter(isBackup).length, 1);
+    const healthRaw = JSON.parse(fs.readFileSync(path.join(tempDir, 'backup-health.json'), 'utf8'));
+    assert.equal(healthRaw.state, 'OK');
+    assert.equal(healthRaw.reasonCodes.includes('NO_SUCCESSFUL_BACKUP_48H'), false);
+    assert.equal(healthRaw.lastSuccessAt, floorNowMs);
+    assert.equal(healthRaw.updatedAt, floorNowMs);
+    assert.ok(healthRaw.lastSuccessAt <= healthRaw.updatedAt);
+
+    // Sub-case 2: deterministic +0.625ms sub-millisecond lstatSync wrapper with now = floorNowMs
+    const wrappedFs = new Proxy(fs, {
+      get(target, prop) {
+        if (prop === 'lstatSync') {
+          return (...args) => {
+            const st = target.lstatSync(...args);
+            const p = args[0];
+            if (typeof p === 'string' && isBackup(path.basename(p))) {
+              return new Proxy(st, {
+                get(sTarget, sProp) {
+                  if (sProp === 'mtimeMs') return floorNowMs + 0.625;
+                  if (sProp === 'mtime') return new Date(floorNowMs);
+                  const sv = sTarget[sProp];
+                  return typeof sv === 'function' ? sv.bind(sTarget) : sv;
+                },
+              });
+            }
+            return st;
+          };
+        }
+        const v = target[prop];
+        return typeof v === 'function' ? v.bind(target) : v;
+      },
+    });
+
+    owner3 = new BackupRuntimeOwner({
+      stateRoot: tempDir,
+      schedulerOptions: { now: () => floorNowMs, fs: wrappedFs },
+    });
+    owner3.start();
+    owner3.stop();
+
+    assert.equal(fs.readdirSync(backupDir).filter(isBackup).length, 1);
+    const healthFrac = JSON.parse(fs.readFileSync(path.join(tempDir, 'backup-health.json'), 'utf8'));
+    assert.equal(healthFrac.state, 'OK');
+    assert.equal(healthFrac.reasonCodes.includes('NO_SUCCESSFUL_BACKUP_48H'), false);
+    assert.equal(healthFrac.lastSuccessAt, floorNowMs);
+    assert.equal(healthFrac.updatedAt, floorNowMs);
+    assert.ok(healthFrac.lastSuccessAt <= healthFrac.updatedAt);
+  } finally {
+    try {
+      if (owner1 !== null) owner1.stop();
+    } catch (_) {}
+    try {
+      if (owner2 !== null) owner2.stop();
+    } catch (_) {}
+    try {
+      if (owner3 !== null) owner3.stop();
+    } catch (_) {}
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('15e. TD-095 / S1C-021 real integration test: injected clock 1ms before floor(firstMtimeMs) treats backup as future and creates a second backup', () => {
+  const tempDir = fs.mkdtempSync(path.join(__dirname, 'temp-integration-future-1ms-'));
+  let owner1 = null;
+  let owner2 = null;
+
+  try {
+    owner1 = new BackupRuntimeOwner({ stateRoot: tempDir });
+    owner1.start();
+    owner1.stop();
+
+    const backupDir = path.join(tempDir, 'backups');
+    const isBackup = (f) => f.startsWith('channel-gateway-state.backup-') && f.endsWith('.sqlite3');
+    const firstBackups = fs.readdirSync(backupDir).filter(isBackup);
+    assert.equal(firstBackups.length, 1);
+
+    const firstMtimeMs = fs.lstatSync(path.join(backupDir, firstBackups[0])).mtimeMs;
+    const futureNowMs = Math.floor(firstMtimeMs) - 1;
+
+    owner2 = new BackupRuntimeOwner({
+      stateRoot: tempDir,
+      schedulerOptions: { now: () => futureNowMs },
+    });
+    owner2.start();
+    owner2.stop();
+
+    assert.equal(fs.readdirSync(backupDir).filter(isBackup).length, 2);
+  } finally {
+    try {
+      if (owner1 !== null) owner1.stop();
+    } catch (_) {}
+    try {
+      if (owner2 !== null) owner2.stop();
+    } catch (_) {}
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------------------
