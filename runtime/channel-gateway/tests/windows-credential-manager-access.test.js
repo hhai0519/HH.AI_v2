@@ -558,6 +558,52 @@ test('WindowsCredManAccess - createNew borrows caller buffer without mutating it
   );
 });
 
+test('WindowsCredManAccess - createNew normalizes throwing Buffer subclass copy to SECRET_ENCODING_INVALID and scrubs privateCopy', () => {
+  const access = new WindowsCredentialManagerAccess({
+    platform: 'win32',
+    powershellPath: process.execPath,
+    scriptPath: __filename,
+    spawnSync: () => {
+      throw new Error('SPAWN_MUST_NOT_BE_CALLED');
+    },
+  });
+
+  const backing = Buffer.from('secret-token-1234', 'utf16le');
+  class ThrowingCopyBuffer extends Buffer {}
+  Object.setPrototypeOf(backing, ThrowingCopyBuffer.prototype);
+  backing.copy = function copy(target) {
+    target.fill(0x55);
+    throw new Error('LEAK_FAKE_TOKEN_123456:AAAA_RAW_ERR');
+  };
+
+  let capturedPrivate = null;
+  const origAlloc = Buffer.alloc;
+  Buffer.alloc = function patchedAlloc(size, fill, encoding) {
+    const out = origAlloc.call(Buffer, size, fill, encoding);
+    if (size === backing.length) {
+      capturedPrivate = out;
+    }
+    return out;
+  };
+  try {
+    assert.throws(
+      () => access.createNew({ inventoryId: 'gateway-local-api-hmac' }, backing),
+      (err) =>
+        err instanceof CredentialManagerError &&
+        err.code === 'SECRET_ENCODING_INVALID' &&
+        !String(err.message).includes('LEAK_FAKE_TOKEN')
+    );
+  } finally {
+    Buffer.alloc = origAlloc;
+  }
+  assert.ok(capturedPrivate, 'privateCopy should have been allocated');
+  assert.strictEqual(
+    capturedPrivate.every((b) => b === 0),
+    true,
+    'privateCopy must be zeroized in finally even when copy throws'
+  );
+});
+
 test('WindowsCredManAccess - child execution options, arguments, and environment are sanitized', () => {
   let capturedCmd = null;
   let capturedArgs = null;

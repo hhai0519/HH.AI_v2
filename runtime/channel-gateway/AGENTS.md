@@ -244,3 +244,18 @@ T6 階段正式採用 `busy_timeout = 5000`（5000ms），其基礎為 T1 Window
   - Step 5 `dispatcherDeps`（`L508`）以延遲閉包注入 `getOutboxWorkerStats` 與 `getTelegramPollDiagnostics`（Step 6 自行因 `409` 終止時不清空 `#telegramAdapter`，故 `terminal_reason` 可觀測）；呼叫 `owner.stop()` 時依序清空 `#telegramAdapter = null`（`L637`）與 `#outboxWorker = null`（`L669`），停止期間／停止後查詢兩者皆安全降級為 `{ available: false, reason_code: 'UNAVAILABLE' }`。
 - **`D-B108-261216` E2E 權杖撤銷**：
   - `TG-MVP-15` live Test Bot E2E 驗收完成後，必須立即於 `@BotFather` 撤銷／輪替測試 Bot token（不得留存可用測試憑證）。
+
+## 19. SEC-03 一鍵安全配置核心與非互動 CLI 契約 (Setup Core & CLI Contract — INC-1)
+
+- **`windows-credential-manager-access.js::createNew` 複製例外正規化**：
+  - `utf16leBlob.copy(privateCopy)` 包入 `try/catch`，任何例外（含覆寫 `.copy` 之 `Buffer` 子類別）一律正規化為 `CredentialManagerError('Invalid credential blob encoding', 'SECRET_ENCODING_INVALID')`，不洩漏原始訊息；`finally` 仍獨立歸零 `verifiedUtf8` 與 `privateCopy`。
+- **純 Node 配置核心（`core/setup-engine.js`）與非互動 CLI（`bin/setup-cli.js`）**：
+  - 僅依受管 inventory 精確目標呼叫 `isPresent`（零列舉、零讀取、零長度／雜湊／前綴）；輪替（`rotateLocalApiHmac`、`rotateTelegramBotToken`）一律先完成新值產生／驗證／UTF-16LE 編碼後始得呼叫 `deleteExact`，若後續 `createNew` 失敗則拋出帶 `state: 'DELETED_NOT_RECREATED'` 之 `SetupEngineError`。
+  - 原子寫入（`writeFileAtomic`）以 `flag: 'wx'` 建立同目錄唯一暫存檔、`fsync` 後執行有界 Windows rename 重試（總計 `<= 1000ms`），任一失敗皆恰好清除暫存檔一次並維持原檔不變；`writeSetupConfigAtomic` 須通過全部驗證後才建立四個外部資料根（`local-config-loader.js` 維持 Zero Directory Auto-Create）。
+  - `resolveSetupLocations` 偵測同步／OneDrive 重導向（含路徑段與 `OneDrive*` 環境前綴）並要求顯式 `archiveRootChoice`；最終 `archiveRoot`（`desktop`／`local`／`custom`）一律共用 `topic-manager.js::validatePathBudget`（`custom` 額外禁止位於 repo 內或同步資料夾）。
+  - 手動 `.cmd` 啟動器採 CRLF 換行與純可列印 ASCII（`0x20–0x7E`＋CRLF），拒絕非 ASCII 與 shell 中繼字元，零登入自啟；剪貼簿清空僅於明確同意時執行，且必回 `historyCleared: false` 與 `CLIPBOARD_HISTORY_MANUAL_CHECK_REQUIRED`。
+  - `setup-cli.js` 嚴禁密鑰旗標出現於 `argv`（大小寫不敏感、涵蓋 `--flag` 與 `--flag=value`），stdin 讀取受限 `MAX_BLOB_SIZE / 2 * 4 + 2`（`5122`）位元組且至多移除結尾單一 `\r\n` 或 `\n`；所有錯誤碼以 `SAFE_ERROR_CODE_RE` 正規化、輸出路徑以 `%LOCALAPPDATA%`／`%USERPROFILE%` 遮蔽。
+- **HMAC 輪替重啟邊界**：
+  - 現行 core 尚未於啟動期快取讀取 `gateway-local-api-hmac`；日後 Gateway 開始取用 HMAC 時，輪替 HMAC 後**必須重啟 Gateway** 始能生效。
+- **INC-2 保留邊界**：
+  - 根目錄純 ASCII `setup-gateway.ps1`、UTF-8 繁中資源檔、明確 PS1 ASCII 靜態守衛、`docs/governance/secret-inventory.json` 狀態更新與 Windows live synthetic 整合測試歸屬 `SEC-03 INC-2`。

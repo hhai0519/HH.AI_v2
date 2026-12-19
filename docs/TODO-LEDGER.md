@@ -36,7 +36,7 @@
 | RECORDS-0002 內 G5-DELIVERY-PRESTART 紀錄無「新增」標記之待辦 | 2 | 結案 0、承接 1、開放 1 |
 | RECORDS-0001 之無標籤待辦（4 組，群組級） | 4 | 結案 0、承接 4、開放 0 |
 
-本檔累計（B117-TGMVP15-PREE2E-GATEWAY-OBS-R2-261219，Base 99ce4789f0296c4f36f9772c3d5cdfffce99901e）：206 項（結案 145、承接 21、開放 40）；上表為 B117-G7B3B3-TODO-LEDGER-261120 建立時之統計，後經歷批遞增至今（B117-TGMVP15-PREE2E-GATEWAY-OBS-R2-261219 依 `M-261218-2348-SO-1` §四與 `M-261219-0131-SO-1` §五共識新增 `TD-206`［開放］共 `1` 項，累計結案 `145`、承接 `21`、開放 `40`，`ledger-review` 實算 `open=40`、`overdue=0`）。
+本檔累計（B117-SEC03-INC1-SETUP-CORE-R1-261219，Base f45cfb0ef16507f863ef437889a2230c68f965a9）：207 項（結案 145、承接 21、開放 41）；上表為 B117-G7B3B3-TODO-LEDGER-261120 建立時之統計，後經歷批遞增至今（B117-SEC03-INC1-SETUP-CORE-R1-261219 依 `M-261219-1153-SO-1` §二.4 與 `M-261219-2001-SO-1` `Q2` 共識新增 `TD-207`［開放］共 `1` 項，累計結案 `145`、承接 `21`、開放 `41`，`ledger-review` 實算 `open=41`、`overdue=0`）。
 
 ## 四、盤點範圍與方法
 
@@ -262,5 +262,6 @@
 | TD-204 | B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218 | M-261218-1041-SO-1 `N1`（`M7`/`M8`/`M10` 單點突變存活建議，FINDING_DISPOSITION=NEW） | `runtime/channel-gateway/tests` 於 `TG-MVP-15` pre-E2E 設計中補記 3 項非阻擋測試斷言補強：`local-api-dispatcher.test.js` 驗證 `outbox_worker.running === false`、`telegram-inbound-adapter.test.js` 驗證 client timeout 回報 `last_error_code === 'CLIENT_TIMEOUT'` 及 `stop()` 後重啟 `start()` 將 `consecutive_errors` 歸零 | 開放 | owner：TG-MVP-15／Channel Gateway 維護者；觸發：下一個修改上述 2 支 adapter/dispatcher 測試檔之批次一併納入（不重改已定稿之 `TG-MVP-15` 作者檔位元組）；複查日 2027-01-31 |
 | TD-205 | B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218 | M-261218-1041-SO-1 `N2`（`TG-MVP-15` R1 `RUN-REPORT` 偏離 1，FINDING_DISPOSITION=NEW） | `runtime/channel-gateway/core/topic-manager.js` `validatePathBudget` 對解析後 `archiveRoot` 長度 `<= 70` 之既有路徑預算限制，使 `gateway-runtime-owner.test.js` 等測試於較長 `TEMP` 環境失敗；應改善測試改採固定短根或依 `TEMP` 長度自動選路徑 | 開放 | owner：TG-MVP-15／Channel Gateway 維護者；觸發：後續整備 Channel Gateway 測試或處理 `TEMP` 相容性之批次納入（或納入 G6 測試衛生）；複查日 2027-01-31 |
 | TD-206 | B117-TGMVP15-PREE2E-GATEWAY-OBS-R2-261219 | M-261218-2348-SO-1 §四／M-261219-0131-SO-1 §五共識（FINDING_DISPOSITION=NEW；證據：`scripts/diff_ast_mutate.py` 固定 300s 逾時致 2026-12-18 兩次觸及 2 小時報告上限） | `scripts/diff_ast_mutate.py` 單突變體等待上限現為固定常數（如 300s）；改為依「該檔對應測試基線時間 × 倍數（保留硬上限、不改 verdict 語意）」自動計算，避免少數迴圈類突變拖滿總時限 | 開放 | owner：審查工具批維護者；觸發：下一份驗證／審查工具批且符合 `D-GOV-ENTRY-261216` 時處理；複查日 2027-01-31 |
+| TD-207 | B117-SEC03-INC1-SETUP-CORE-R1-261219 | M-261219-1153-SO-1 §二.4／M-261219-2001-SO-1 `Q2`（FINDING_DISPOSITION=NEW；證據：`B117-TGMVP15-PREE2E-GATEWAY-OBS-R2-261219` 提示詞 `155934` B 其中 machine blocks 約佔 `87%`，且 Executor 以 `5` 次 `read_file` 讀取並將 `L1-800` 重複讀取 `3` 次） | 評估將 Executor 提示詞「七、machine blocks」改為 SHA-256 綁定外部附檔並檢視同一區段被重複讀取（`L1-800` `3` 次）之成因，以降低 Executor token 與額度消耗（須不弱化單一 artifact 完整性與 intake 雜湊綁定） | 開放 | owner：審查工具批／提示詞交付維護者；觸發：於 `SEC-03` 與工具批 `TD-206`/`G6` 之後、符合 `D-GOV-ENTRY-261216` 實測節省門檻時評估排程；複查日 2027-01-31 |
 
 註：多項待辦以「G5-c」為觸發，但 `docs/TASKBOARD.md` 現行文字沒有「G5-c」這個切片（FACT：全檔 0 次出現）；其觸發因此無從滿足。這些項目（TD-017、TD-018、TD-020、TD-044、TD-047 之 (2)）現在的 owner 是 G5 列（OPEN），是否另立 G5-c 或併入其他切片，由後續排程決定。

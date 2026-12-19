@@ -269,7 +269,14 @@ class WindowsCredentialManagerAccess {
     const privateCopy = Buffer.alloc(utf16leBlob.length);
     let verifiedUtf8 = null;
     try {
-      utf16leBlob.copy(privateCopy);
+      try {
+        utf16leBlob.copy(privateCopy);
+      } catch {
+        throw new CredentialManagerError(
+          'Invalid credential blob encoding',
+          'SECRET_ENCODING_INVALID'
+        );
+      }
       const firstCodeUnit = privateCopy.readUInt16LE(0);
       if (firstCodeUnit === 0xFEFF || firstCodeUnit === 0xFFFE) {
         throw new CredentialManagerError(
