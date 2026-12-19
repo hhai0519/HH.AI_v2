@@ -2348,3 +2348,193 @@ test('R2-F7-SYNC-HANG-CLOSED-GUARD: real owner, worker, writer, repo with hung F
     hangType: 'sync',
   });
 });
+
+// ============================================================================
+// TG-MVP-15 pre-E2E: Step 5->6 lazy closure via real dispatcherFactory, B2(3) UNCERTAIN, stop()
+// ============================================================================
+
+test('TG-MVP-15 #3/#7/#8/B2(3)/A7/A8/N3: Step 5->6 dispatcherFactory integration observes outbox_worker, telegram_poll 409, MAY_HAVE_BEEN_SENT UNCERTAIN without resend, and stop() unavailable', async () => {
+  const { LocalApiDispatcher } = require('../core/local-api-dispatcher');
+  const { OutboxWorker } = require('../core/outbox-worker');
+  const { OUTBOX_STATUS, TRANSPORT_PHASE, computeCanonicalPayloadHash } = require('../core/outbox-delivery-policy');
+  const { SqliteStateRepository } = require('../core/sqlite-state-repository');
+  const os = require('node:os');
+  const path = require('node:path');
+  const fs = require('node:fs');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hhai-gro-tgmvp15-'));
+  const repo = new SqliteStateRepository(tmpDir);
+  try {
+    repo.takeoverChannel('tg:e2e_obs', 'holder_obs');
+    const { DatabaseSync } = require('node:sqlite');
+    const rawDb = new DatabaseSync(repo.databasePath);
+    try {
+      rawDb
+        .prepare(
+          `INSERT INTO inbox (channel_id, account_id, platform_msg_id, status, content, claimed_by, claimed_at_token)
+           VALUES (?, ?, ?, 'claimed', 'hello body', ?, ?);`
+        )
+        .run('tg:e2e_obs', 'acc_obs', 'tg:777:1', 'holder_obs', 1);
+    } finally {
+      rawDb.close();
+    }
+    const topic = repo.createArchiveTopic({
+      accountId: 'acc_obs',
+      displayName: 'E2E Obs Topic',
+      normalizedName: 'e2e obs topic',
+      accountDirName: 'TG_acc_obs',
+      topicDirName: 'Q001_E2E_Obs_Topic',
+    });
+    const payloadHash = computeCanonicalPayloadHash({
+      platform: 'telegram',
+      account_id: 'acc_obs',
+      endpoint_operation: 'sendMessage',
+      recipient: '777',
+      logical_reply_target: 'tg:777:1',
+      message_type: 'text',
+      body: 'hello',
+    });
+    const enq = repo.enqueueAuthorizedReply({
+      clientRequestId: 'req_gro_obs_1',
+      channelId: 'tg:e2e_obs',
+      holderId: 'holder_obs',
+      fencingToken: 1,
+      messageId: 'tg:777:1',
+      replyingAccountId: 'acc_obs',
+      topicId: topic.topic_id,
+      text: 'hello',
+      platform: 'telegram',
+      endpointOperation: 'sendMessage',
+      recipient: '777',
+      logicalReplyTarget: 'tg:777:1',
+      messageType: 'text',
+      payloadHash,
+      nowSec: 50_000,
+    });
+    assert.strictEqual(enq.success, true);
+
+    const outboxWorker = new OutboxWorker({
+      repository: repo,
+      pollIntervalMs: 60_000,
+      nowSec: () => 50_010,
+      deliveryExecutor: async () => ({
+        success: false,
+        transport_phase: TRANSPORT_PHASE.MAY_HAVE_BEEN_SENT,
+        error_code: 'UPSTREAM_WRITE_TIMEOUT',
+      }),
+    });
+
+    let capturedDispatcher = null;
+    let statusBeforeStep6 = null;
+    let pollCycles = 0;
+    let resolve409;
+    const reached409 = new Promise((r) => {
+      resolve409 = r;
+    });
+
+    const owner = new GatewayRuntimeOwner({
+      accountRegistry: {
+        getActive: () => ({ id: 'acc_obs', channel: 'telegram', enabled: true }),
+      },
+      backupRuntimeOwner: {
+        repository: repo,
+        start: () => {},
+        stop: () => {},
+      },
+      telegramOutboundAdapter: new FakeTelegramOutboundAdapter(),
+      outboxWorker,
+      archiveWorker: new FakeArchiveWorker(),
+      // Do NOT pass injectedDispatcher: exercise Step 5 dispatcherDeps via real LocalApiDispatcher
+      dispatcherFactory: (deps) => {
+        capturedDispatcher = new LocalApiDispatcher(deps);
+        return capturedDispatcher;
+      },
+      localApiServer: {
+        start: async () => {},
+        stop: async () => {},
+      },
+      telegramAdapterFactory: () => {
+        // Observe pre-Step-6 state before #telegramAdapter is started/assigned
+        statusBeforeStep6 = capturedDispatcher.dispatch('/v1/status', { channel_id: 'tg:e2e_obs' });
+        const { TelegramInboundAdapter } = require('../adapters/telegram-inbound-adapter');
+        return new TelegramInboundAdapter({
+          accountRegistry: {
+            getActive: () => ({ id: 'acc_obs', channel: 'telegram', enabled: true }),
+          },
+          secretProvider: {
+            getSecret: () => Buffer.from('111222:AAFakeOwnerTestToken_123'),
+          },
+          stateRepository: repo,
+          now: () => 50_020_000,
+          setTimeoutFn: (fn, _ms) => {
+            const t = setTimeout(fn, 0);
+            t.unref?.();
+            return t;
+          },
+          fetchFn: async () => {
+            pollCycles += 1;
+            await new Promise((r) => setImmediate(r));
+            if (pollCycles < 3) {
+              return { ok: true, status: 200, json: async () => ({ ok: true, result: [] }) };
+            }
+            resolve409();
+            return { ok: false, status: 409 };
+          },
+        });
+      },
+      secretBuffer: Buffer.alloc(32),
+    });
+
+    await owner.start();
+    // Process outbox item -> MAY_HAVE_BEEN_SENT failure -> UNCERTAIN
+    await outboxWorker.processNext();
+    await reached409;
+    // Trigger 2 more ticks to prove UNCERTAIN command is NOT retried/resent
+    assert.strictEqual(await outboxWorker.processNext(), null);
+    assert.strictEqual(await outboxWorker.processNext(), null);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // Before Step 6 completes, telegram_poll is fail-closed unavailable
+    assert.strictEqual(statusBeforeStep6.status, 200);
+    assert.deepStrictEqual(statusBeforeStep6.body.telegram_poll, {
+      available: false,
+      reason_code: 'UNAVAILABLE',
+    });
+
+    // After Step 6 409 self-termination, owner retains #telegramAdapter so terminal_reason is observable,
+    // and outbox_worker + DB uncertain_commands are simultaneously visible with attempt_count=1
+    const statusLive = capturedDispatcher.dispatch('/v1/status', { channel_id: 'tg:e2e_obs' });
+    assert.strictEqual(statusLive.status, 200);
+    assert.strictEqual(statusLive.body.uncertain_count, 1);
+    assert.strictEqual(statusLive.body.uncertain_commands.length, 1);
+    assert.strictEqual(repo.getOutboxCommand(enq.commandId).status, OUTBOX_STATUS.UNCERTAIN);
+    assert.strictEqual(repo.getOutboxCommand(enq.commandId).attempt_count, 1);
+
+    assert.strictEqual(statusLive.body.outbox_worker.available, true);
+    assert.strictEqual(statusLive.body.outbox_worker.consecutive_failures, 1);
+    assert.strictEqual(statusLive.body.outbox_worker.last_failure_code, 'UPSTREAM_WRITE_TIMEOUT');
+
+    assert.strictEqual(statusLive.body.telegram_poll.available, true);
+    assert.strictEqual(statusLive.body.telegram_poll.running, false);
+    assert.strictEqual(statusLive.body.telegram_poll.terminal_reason, 'TELEGRAM_RECEIVER_CONFLICT');
+
+    // Verify stop() clears #telegramAdapter (L637) and #outboxWorker (L669) -> both become UNAVAILABLE
+    await owner.stop();
+    const statusAfterStop = capturedDispatcher.dispatch('/v1/status', { channel_id: 'tg:e2e_obs' });
+    assert.strictEqual(statusAfterStop.status, 200);
+    assert.deepStrictEqual(statusAfterStop.body.telegram_poll, {
+      available: false,
+      reason_code: 'UNAVAILABLE',
+    });
+    assert.deepStrictEqual(statusAfterStop.body.outbox_worker, {
+      available: false,
+      reason_code: 'UNAVAILABLE',
+    });
+    assert.strictEqual(outboxWorker.getWorkerStats().running, false);
+  } finally {
+    if (!repo.isClosed) {
+      repo.close();
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

@@ -24,6 +24,15 @@ const {
   evaluateDeliveryAttempt,
 } = require('./outbox-delivery-policy');
 
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+function normalizeDiagnosticErrorCode(raw) {
+  if (typeof raw === 'string' && SAFE_ERROR_CODE_RE.test(raw)) {
+    return raw;
+  }
+  return 'UNKNOWN_ERROR';
+}
+
 class OutboxWorker {
   #repository;
   #deliveryExecutor;
@@ -33,6 +42,10 @@ class OutboxWorker {
   #isRunning;
   #timer;
   #isProcessing;
+  #consecutiveFailures;
+  #lastFailureCode;
+  #lastFailureAtSec;
+  #lastAcceptedAtSec;
 
   /**
    * @param {object} options
@@ -64,6 +77,10 @@ class OutboxWorker {
     this.#isRunning = false;
     this.#timer = null;
     this.#isProcessing = false;
+    this.#consecutiveFailures = 0;
+    this.#lastFailureCode = null;
+    this.#lastFailureAtSec = null;
+    this.#lastAcceptedAtSec = null;
   }
 
   get isRunning() {
@@ -76,6 +93,27 @@ class OutboxWorker {
 
   get hasActiveTimer() {
     return this.#timer !== null;
+  }
+
+  /**
+   * Returns a read-only diagnostic snapshot without exposing message payloads or secrets.
+   */
+  getWorkerStats() {
+    return {
+      running: this.#isRunning,
+      has_delivery_executor: this.#deliveryExecutor !== null,
+      consecutive_failures: this.#consecutiveFailures,
+      last_failure_code:
+        this.#lastFailureCode !== null ? normalizeDiagnosticErrorCode(this.#lastFailureCode) : null,
+      last_failure_at: this.#lastFailureAtSec,
+      last_accepted_at: this.#lastAcceptedAtSec,
+    };
+  }
+
+  #recordFailure(rawCode, nowSec) {
+    this.#consecutiveFailures += 1;
+    this.#lastFailureCode = normalizeDiagnosticErrorCode(rawCode);
+    this.#lastFailureAtSec = nowSec;
   }
 
   /**
@@ -190,7 +228,7 @@ class OutboxWorker {
           success: Boolean(execRes && execRes.success),
           http_status: execRes ? execRes.http_status : undefined,
           retry_after: execRes ? execRes.retry_after : undefined,
-          error_code: execRes ? execRes.error_code : undefined,
+          error_code: execRes && execRes.error_code !== undefined && execRes.error_code !== null ? normalizeDiagnosticErrorCode(execRes.error_code) : undefined,
           nowSec: this.#nowSec(),
         };
       } catch (err) {
@@ -206,7 +244,7 @@ class OutboxWorker {
           success: false,
           http_status: err ? err.http_status : undefined,
           retry_after: err ? err.retry_after : undefined,
-          error_code: (err && (err.code || err.message)) || 'UNKNOWN_ERROR',
+          error_code: normalizeDiagnosticErrorCode(err && err.code),
           nowSec: this.#nowSec(),
         };
       }
@@ -221,6 +259,8 @@ class OutboxWorker {
             status: OUTBOX_STATUS.ACCEPTED_BY_PLATFORM,
             nowSec: currentNow,
           });
+          this.#consecutiveFailures = 0;
+          this.#lastAcceptedAtSec = currentNow;
           break;
 
         case POLICY_DECISION.RETRY: {
@@ -231,6 +271,7 @@ class OutboxWorker {
             nextAttemptAt,
             nowSec: currentNow,
           });
+          this.#recordFailure(attemptContext.error_code || policyResult.reason, currentNow);
           break;
         }
 
@@ -239,6 +280,7 @@ class OutboxWorker {
             status: OUTBOX_STATUS.UNCERTAIN,
             nowSec: currentNow,
           });
+          this.#recordFailure(attemptContext.error_code || policyResult.reason, currentNow);
           break;
 
         case POLICY_DECISION.FAILED_TERMINAL:
@@ -248,6 +290,10 @@ class OutboxWorker {
             terminalReasonCode: policyResult.terminal_reason_code || policyResult.reason,
             nowSec: currentNow,
           });
+          this.#recordFailure(
+            attemptContext.error_code || policyResult.terminal_reason_code || policyResult.reason,
+            currentNow
+          );
           break;
       }
 

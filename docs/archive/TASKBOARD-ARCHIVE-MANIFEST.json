@@ -1835,6 +1835,22 @@
      "unit_bytes": 1796
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0060.md",
+   "batch": "B117-TGMVP15-PREE2E-GATEWAY-OBS-R2-261219",
+   "checkpoint_oid": "99ce4789f0296c4f36f9772c3d5cdfffce99901e",
+   "file_sha256": "7a8b1d2e339c178cbb2c836b4a508c913bfe0e86b2ed52697105409d4adca825",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-STATE-TODO-INVENTORY-R1-261215",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "92fac7ddc326804e71e62717c23d22a167b7537b585cb265a6aeec984afbd7e2",
+     "unit_bytes": 1406
+    }
+   ]
   }
  ]
 }

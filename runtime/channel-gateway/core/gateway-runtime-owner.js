@@ -509,6 +509,14 @@ class GatewayRuntimeOwner {
           repository: repo,
           accountRegistry: this.#accountRegistry,
           nowSec: this.#nowSec,
+          getOutboxWorkerStats: () =>
+            this.#outboxWorker && typeof this.#outboxWorker.getWorkerStats === 'function'
+              ? this.#outboxWorker.getWorkerStats()
+              : null,
+          getTelegramPollDiagnostics: () =>
+            this.#telegramAdapter && typeof this.#telegramAdapter.getPollDiagnostics === 'function'
+              ? this.#telegramAdapter.getPollDiagnostics()
+              : null,
         };
         if (this.#dispatcherFactory) {
           dispatcher = this.#dispatcherFactory(dispatcherDeps);

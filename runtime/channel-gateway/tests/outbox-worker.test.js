@@ -560,3 +560,252 @@ test('OutboxWorker - propagates terminalReasonCode to repository on terminal fai
   }
 });
 
+
+// ============================================================================
+// TG-MVP-15 pre-E2E: getWorkerStats(), decision counters, error-code sanitization
+// ============================================================================
+
+test('TG-MVP-15 #4/#5: getWorkerStats tracks no-executor idle ticks, failure increments, ACCEPTED reset, and preserves last failure', async () => {
+  const harness = createTempHarness();
+  try {
+    let clock = 10_000;
+    const noExecWorker = new OutboxWorker({
+      repository: harness.repo,
+      nowSec: () => clock,
+    });
+    await noExecWorker.start();
+    assert.strictEqual(await noExecWorker.processNext(), null);
+    assert.deepStrictEqual(noExecWorker.getWorkerStats(), {
+      running: true,
+      has_delivery_executor: false,
+      consecutive_failures: 0,
+      last_failure_code: null,
+      last_failure_at: null,
+      last_accepted_at: null,
+    });
+    await noExecWorker.stop();
+
+    const topicId = seedClaimedMessage(harness.repo, 'tg:chat:obs', 'holder1', 1, 'tg:obs:1', 'acc_tg');
+    let reqSeq = 0;
+    const enqueue = (idx, recipient) => {
+      reqSeq += 1;
+      const msgId = `tg:${recipient}:${idx}`;
+      const rawDb = new (require('node:sqlite').DatabaseSync)(harness.repo.databasePath);
+      try {
+        rawDb
+          .prepare(
+            `INSERT INTO inbox (channel_id, account_id, platform_msg_id, status, content, claimed_by, claimed_at_token)
+             VALUES (?, ?, ?, 'claimed', 'test content', ?, ?);`
+          )
+          .run('tg:chat:obs', 'acc_tg', msgId, 'holder1', 1);
+      } finally {
+        rawDb.close();
+      }
+      const payloadHash = computeCanonicalPayloadHash({
+        platform: 'telegram',
+        account_id: 'acc_tg',
+        endpoint_operation: 'sendMessage',
+        recipient,
+        logical_reply_target: msgId,
+        message_type: 'text',
+        body: `msg-${idx}`,
+      });
+      const r = harness.repo.enqueueAuthorizedReply({
+        clientRequestId: `req_obs_${reqSeq}`,
+        channelId: 'tg:chat:obs',
+        holderId: 'holder1',
+        fencingToken: 1,
+        messageId: msgId,
+        replyingAccountId: 'acc_tg',
+        topicId,
+        text: `msg-${idx}`,
+        platform: 'telegram',
+        endpointOperation: 'sendMessage',
+        recipient,
+        logicalReplyTarget: msgId,
+        messageType: 'text',
+        payloadHash,
+        nowSec: clock,
+      });
+      assert.strictEqual(r.success, true);
+      return r.commandId;
+    };
+
+    const outcomes = [
+      { success: false, http_status: 429, retry_after: 1000, transport_phase: TRANSPORT_PHASE.NOT_SENT, error_code: 'FLOOD_WAIT' },
+      { success: false, transport_phase: TRANSPORT_PHASE.MAY_HAVE_BEEN_SENT, error_code: 'WRITEBACK_TIMEOUT' },
+      { success: false, http_status: 400, transport_phase: TRANSPORT_PHASE.NOT_SENT },
+      { success: true, http_status: 200 },
+    ];
+    let step = 0;
+    const worker = new OutboxWorker({
+      repository: harness.repo,
+      nowSec: () => clock,
+      deliveryExecutor: async () => outcomes[step++],
+    });
+    await worker.start();
+
+    // Idle tick with empty queue must not alter stats
+    assert.strictEqual(await worker.processNext(), null);
+    assert.strictEqual(worker.getWorkerStats().consecutive_failures, 0);
+
+    enqueue(1, '201');
+    clock = 10_010;
+    await worker.processNext(); // RETRY
+    assert.deepStrictEqual(worker.getWorkerStats(), {
+      running: true,
+      has_delivery_executor: true,
+      consecutive_failures: 1,
+      last_failure_code: 'FLOOD_WAIT',
+      last_failure_at: 10_010,
+      last_accepted_at: null,
+    });
+
+    enqueue(2, '202');
+    clock = 10_020;
+    await worker.processNext(); // UNCERTAIN
+    assert.strictEqual(worker.getWorkerStats().consecutive_failures, 2);
+    assert.strictEqual(worker.getWorkerStats().last_failure_code, 'WRITEBACK_TIMEOUT');
+    assert.strictEqual(worker.getWorkerStats().last_failure_at, 10_020);
+
+    enqueue(3, '203');
+    clock = 10_030;
+    await worker.processNext(); // FAILED_TERMINAL
+    assert.strictEqual(worker.getWorkerStats().consecutive_failures, 3);
+    assert.strictEqual(worker.getWorkerStats().last_failure_code, 'TELEGRAM_CLIENT_ERROR_400');
+
+    // ACCEPTED_BY_PLATFORM resets consecutive_failures=0 & updates last_accepted_at while preserving failure context
+    enqueue(4, '204');
+    clock = 10_040;
+    await worker.processNext();
+    assert.deepStrictEqual(worker.getWorkerStats(), {
+      running: true,
+      has_delivery_executor: true,
+      consecutive_failures: 0,
+      last_failure_code: 'TELEGRAM_CLIENT_ERROR_400',
+      last_failure_at: 10_030,
+      last_accepted_at: 10_040,
+    });
+
+    // Idle tick after ACCEPTED must keep all counters unchanged
+    clock = 10_050;
+    assert.strictEqual(await worker.processNext(), null);
+    assert.strictEqual(worker.getWorkerStats().last_accepted_at, 10_040);
+    assert.strictEqual(worker.getWorkerStats().consecutive_failures, 0);
+
+    await worker.stop();
+    assert.strictEqual(worker.getWorkerStats().running, false);
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('TG-MVP-15 #9/A9a/N3: OutboxWorker sanitizes dirty error codes, ignores err.message, and preserves policy decisions', async () => {
+  const harness = createTempHarness();
+  try {
+    let clock = 20_000;
+    const topicId = seedClaimedMessage(harness.repo, 'tg:chat:obs9', 'holder1', 1, 'tg:obs9:1', 'acc_tg');
+    let reqSeq = 0;
+    const enqueue = (idx) => {
+      reqSeq += 1;
+      const msgId = `tg:30${idx}:1`;
+      const rawDb = new (require('node:sqlite').DatabaseSync)(harness.repo.databasePath);
+      try {
+        rawDb
+          .prepare(
+            `INSERT INTO inbox (channel_id, account_id, platform_msg_id, status, content, claimed_by, claimed_at_token)
+             VALUES (?, ?, ?, 'claimed', 'test content', ?, ?);`
+          )
+          .run('tg:chat:obs9', 'acc_tg', msgId, 'holder1', 1);
+      } finally {
+        rawDb.close();
+      }
+      const payloadHash = computeCanonicalPayloadHash({
+        platform: 'telegram',
+        account_id: 'acc_tg',
+        endpoint_operation: 'sendMessage',
+        recipient: `30${idx}`,
+        logical_reply_target: msgId,
+        message_type: 'text',
+        body: `b-${idx}`,
+      });
+      const r = harness.repo.enqueueAuthorizedReply({
+        clientRequestId: `req_san_${reqSeq}`,
+        channelId: 'tg:chat:obs9',
+        holderId: 'holder1',
+        fencingToken: 1,
+        messageId: msgId,
+        replyingAccountId: 'acc_tg',
+        topicId,
+        text: `b-${idx}`,
+        platform: 'telegram',
+        endpointOperation: 'sendMessage',
+        recipient: `30${idx}`,
+        logicalReplyTarget: msgId,
+        messageType: 'text',
+        payloadHash,
+        nowSec: clock,
+      });
+      assert.strictEqual(r.success, true);
+      return r.commandId;
+    };
+
+    const dirtyToken = '123456:AAFakeSecretTokenValue_999';
+    const dirtyUrl = `https://api.telegram.org/bot${dirtyToken}/sendMessage`;
+    let caseIdx = 0;
+    const worker = new OutboxWorker({
+      repository: harness.repo,
+      nowSec: () => clock,
+      deliveryExecutor: async () => {
+        caseIdx += 1;
+        if (caseIdx === 1) {
+          // Thrown Error with missing code & token/URL in message -> UNCERTAIN, zero leak
+          const e = new Error(`transport boom ${dirtyToken} ${dirtyUrl}`);
+          e.phase = TRANSPORT_PHASE.MAY_HAVE_BEEN_SENT;
+          throw e;
+        }
+        if (caseIdx === 2) {
+          // Thrown Error with dirty code and message -> UNCERTAIN, normalized to UNKNOWN_ERROR
+          const e = new Error(`another ${dirtyUrl}`);
+          e.code = dirtyToken;
+          e.http_status = 400;
+          throw e;
+        }
+        // Structured execRes with dirty error_code -> decision remains FAILED_TERMINAL TELEGRAM_CLIENT_ERROR_400
+        return {
+          success: false,
+          http_status: 400,
+          transport_phase: TRANSPORT_PHASE.NOT_SENT,
+          error_code: `bad ${dirtyUrl}`,
+        };
+      },
+    });
+    await worker.start();
+
+    const c1 = enqueue(1);
+    await worker.processNext();
+    const s1 = worker.getWorkerStats();
+    assert.strictEqual(s1.last_failure_code, 'UNKNOWN_ERROR');
+    assert.strictEqual(JSON.stringify(s1).includes(dirtyToken), false);
+    assert.strictEqual(JSON.stringify(s1).includes('api.telegram.org'), false);
+    assert.strictEqual(harness.repo.getOutboxCommand(c1).status, OUTBOX_STATUS.UNCERTAIN);
+
+    const c2 = enqueue(2);
+    await worker.processNext();
+    const s2 = worker.getWorkerStats();
+    assert.strictEqual(s2.last_failure_code, 'UNKNOWN_ERROR');
+    assert.strictEqual(JSON.stringify(s2).includes(dirtyToken), false);
+    assert.strictEqual(harness.repo.getOutboxCommand(c2).terminal_reason_code, 'TELEGRAM_CLIENT_ERROR_400');
+
+    const c3 = enqueue(3);
+    await worker.processNext();
+    const s3 = worker.getWorkerStats();
+    assert.strictEqual(s3.last_failure_code, 'UNKNOWN_ERROR');
+    assert.strictEqual(JSON.stringify(s3).includes('api.telegram.org'), false);
+    assert.strictEqual(harness.repo.getOutboxCommand(c3).terminal_reason_code, 'TELEGRAM_CLIENT_ERROR_400');
+
+    await worker.stop();
+  } finally {
+    harness.cleanup();
+  }
+});

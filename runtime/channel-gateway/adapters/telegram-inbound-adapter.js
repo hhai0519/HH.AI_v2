@@ -52,6 +52,14 @@ const TELEGRAM_WEEK_REBASE_MS = 604_800_000; // 7 days in milliseconds
 const TELEGRAM_CLIENT_TIMEOUT_MS = 40_000;
 const TELEGRAM_POLL_TIMEOUT_SECONDS = 30;
 const GENERIC_BACKOFF_MS = Object.freeze([1000, 2000, 4000, 8000, 16000, 30000]);
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+function normalizeDiagnosticErrorCode(raw) {
+  if (typeof raw === 'string' && SAFE_ERROR_CODE_RE.test(raw)) {
+    return raw;
+  }
+  return 'UNKNOWN_ERROR';
+}
 
 const ALLOWED_CONSTRUCTOR_KEYS = new Set([
   'accountRegistry',
@@ -139,6 +147,10 @@ class TelegramInboundAdapter {
   #timerResolve = null;
   #backoffIndex = 0;
   #terminalReason = null;
+  #consecutiveErrors = 0;
+  #lastErrorCode = null;
+  #lastErrorAtSec = null;
+  #lastSuccessPollAtSec = null;
 
   /**
    * @param {object} options
@@ -221,6 +233,29 @@ class TelegramInboundAdapter {
   }
 
   /**
+   * Returns secret-free bounded poll health diagnostics (never exposes #botTokenBuffer or URLs).
+   */
+  getPollDiagnostics() {
+    return {
+      running: this.#running,
+      backoff_index: this.#backoffIndex,
+      terminal_reason:
+        this.#terminalReason !== null ? normalizeDiagnosticErrorCode(this.#terminalReason) : null,
+      consecutive_errors: this.#consecutiveErrors,
+      last_error_code:
+        this.#lastErrorCode !== null ? normalizeDiagnosticErrorCode(this.#lastErrorCode) : null,
+      last_error_at: this.#lastErrorAtSec,
+      last_success_poll_at: this.#lastSuccessPollAtSec,
+    };
+  }
+
+  #recordPollError(rawCode) {
+    this.#consecutiveErrors += 1;
+    this.#lastErrorCode = normalizeDiagnosticErrorCode(rawCode);
+    this.#lastErrorAtSec = Math.floor(this.#now() / 1000);
+  }
+
+  /**
    * Zeroizes authoritative token Buffer.
    * Single idempotent cleanup primitive.
    */
@@ -271,6 +306,10 @@ class TelegramInboundAdapter {
     }
 
     this.#terminalReason = null;
+    this.#consecutiveErrors = 0;
+    this.#lastErrorCode = null;
+    this.#lastErrorAtSec = null;
+    this.#lastSuccessPollAtSec = null;
 
     // 1. Account verification
     const activeAccount = this.#accountRegistry.getActive();
@@ -483,6 +522,7 @@ class TelegramInboundAdapter {
         if (response.status === 409) {
           this.#running = false;
           this.#terminalReason = 'TELEGRAM_RECEIVER_CONFLICT';
+          this.#recordPollError('TELEGRAM_RECEIVER_CONFLICT');
           this.#zeroizeToken();
           break;
         }
@@ -517,6 +557,7 @@ class TelegramInboundAdapter {
           // Other 4xx (401, 403, 400, etc.) are terminal fail-closed
           this.#running = false;
           this.#terminalReason = 'HTTP_CLIENT_ERROR';
+          this.#recordPollError('HTTP_CLIENT_ERROR');
           this.#zeroizeToken();
           break;
         } else {
@@ -546,10 +587,12 @@ class TelegramInboundAdapter {
         }
         if (isClientTimeout) {
           // Client timeout fired while running: retryable transport timeout (§19)
+          this.#recordPollError('CLIENT_TIMEOUT');
           await this.#waitDelay(this.#getBackoffDelay());
           continue;
         }
-        // Network / fetch rejection while running: retryable (§17)
+        // Network / fetch rejection while running: retryable (§17) — never read transportErr.message
+        this.#recordPollError(transportErr && transportErr.code);
         await this.#waitDelay(this.#getBackoffDelay());
         continue;
       } finally {
@@ -566,22 +609,26 @@ class TelegramInboundAdapter {
         if (retrySeconds === null) {
           this.#running = false;
           this.#terminalReason = 'TELEGRAM_API_ERROR';
+          this.#recordPollError('TELEGRAM_API_ERROR');
           this.#zeroizeToken();
           break;
         }
         // Valid 429 retry_after: uses exact delay and does NOT advance generic backoff (§27)
+        this.#recordPollError('HTTP_429');
         await this.#waitDelay(retrySeconds * 1000);
         continue;
       }
 
       // Handle 5xx
       if (response && response.status >= 500) {
+        this.#recordPollError('HTTP_5XX');
         await this.#waitDelay(this.#getBackoffDelay());
         continue;
       }
 
       // Handle malformed JSON body
       if (responseBodyParseFailed) {
+        this.#recordPollError('RESPONSE_PARSE_ERROR');
         await this.#waitDelay(this.#getBackoffDelay());
         continue;
       }
@@ -592,6 +639,7 @@ class TelegramInboundAdapter {
           if (payload.error_code === 409) {
             this.#running = false;
             this.#terminalReason = 'TELEGRAM_RECEIVER_CONFLICT';
+            this.#recordPollError('TELEGRAM_RECEIVER_CONFLICT');
             this.#zeroizeToken();
             break;
           }
@@ -602,32 +650,39 @@ class TelegramInboundAdapter {
           ) {
             const r = payload.parameters.retry_after;
             if (Number.isSafeInteger(r) && r > 0 && r * 1000 <= 2147483647) {
+              this.#recordPollError('HTTP_429');
               await this.#waitDelay(r * 1000);
               continue;
             }
             this.#running = false;
             this.#terminalReason = 'TELEGRAM_API_ERROR';
+            this.#recordPollError('TELEGRAM_API_ERROR');
             this.#zeroizeToken();
             break;
           }
           if (typeof payload.error_code === 'number' && payload.error_code >= 500) {
             // Telegram server-side error code >= 500: retryable
+            this.#recordPollError('TELEGRAM_API_5XX');
             await this.#waitDelay(this.#getBackoffDelay());
             continue;
           }
           // Non-5xx Telegram API error is terminal; description NEVER exposed (§16)
           this.#running = false;
           this.#terminalReason = 'TELEGRAM_API_ERROR';
+          this.#recordPollError('TELEGRAM_API_ERROR');
           this.#zeroizeToken();
           break;
         }
         // Result missing or non-array: retryable protocol failure (§17)
+        this.#recordPollError('TELEGRAM_PROTOCOL_ERROR');
         await this.#waitDelay(this.#getBackoffDelay());
         continue;
       }
 
       // 5. Valid successful response: reset generic backoff (§27)
       this.#backoffIndex = 0;
+      this.#consecutiveErrors = 0;
+      this.#lastSuccessPollAtSec = Math.floor(this.#now() / 1000);
 
       // 6. Process updates in order (§18: repository errors terminal)
       let repositoryError = false;
@@ -641,6 +696,7 @@ class TelegramInboundAdapter {
           repositoryError = true;
           this.#running = false;
           this.#terminalReason = 'REPOSITORY_TERMINAL';
+          this.#recordPollError('REPOSITORY_TERMINAL');
           this.#zeroizeToken();
           break;
         }

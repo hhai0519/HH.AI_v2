@@ -228,3 +228,19 @@ T6 階段正式採用 `busy_timeout = 5000`（5000ms），其基礎為 T1 Window
   - `/v1/status` 與 `/v1/takeover` 揭露 `archive_pending_count` 與 `archive_failed_records`（最多 50 筆失敗摘要，按 `created_at DESC` 排序，僅含中繼資料，絕不洩漏訊息本文與機敏快照）。
 
 
+
+## 18. TG-MVP-15 pre-E2E 出入站可觀察性契約 (Outbound/Inbound Observability Contract)
+
+- **`POST /v1/status` 唯讀診斷擴充（刻意不加入 `/v1/takeover`）**：
+  - `outbox_worker`（固定 7 鍵白名單）：`{ available: true, running, has_delivery_executor, consecutive_failures, last_failure_code, last_failure_at, last_accepted_at }`，或缺省／異常時 fail-closed 回 `{ available: false, reason_code: 'UNAVAILABLE' }`。
+  - `telegram_poll`（固定 8 鍵白名單）：`{ available: true, running, backoff_index, terminal_reason, consecutive_errors, last_error_code, last_error_at, last_success_poll_at }`，或 Step 6 完成前／`owner.stop()` 清空 `#telegramAdapter`（`L637`）後／缺省異常時 fail-closed 回 `{ available: false, reason_code: 'UNAVAILABLE' }`。
+  - **刻意範圍邊界**：`outbox_worker` 與 `telegram_poll` 僅於 `POST /v1/status` 揭露，**刻意不加入 `POST /v1/takeover`**；既有 `AGENTS.md` 第 17 節（L228）與 `ADR-0025`（L487）關於 `archive_pending_count` 與 `/v1/takeover` 之既有文件漂移由 `TD-202` 獨立追蹤。
+- **與既有 `/v1/status` 持久化欄位分工**：
+  - `queued_count`、`uncertain_count`、`uncertain_commands`、`failed_terminal_count`、`failed_terminal_commands`、`archive_failed_count`、`archive_failed_records` 反映資料庫 command/archive ledger 持久化聚合狀態（實碼無 `pending_commands`）。
+  - `outbox_worker` 與 `telegram_poll` 反映 runtime worker／adapter 執行迴圈即時健康度與最近一次嘗試結果；`POLICY_DECISION.ACCEPTED_BY_PLATFORM` 歸零 `consecutive_failures` 並更新 `last_accepted_at`（不等於 `DELIVERED_TO_RECIPIENT`）；`RETRY`／`UNCERTAIN`／`FAILED_TERMINAL` 累加 `consecutive_failures`；無指令可領之 idle tick 不改變計數與時間戳。
+- **錯誤代碼值正規化與無密鑰保證**：
+  - 所有診斷錯誤代碼（`OutboxWorker` `L193`/`L209` 含連同 `attemptContext.error_code` 一併清洗、`TelegramInboundAdapter`、`LocalApiDispatcher`）一律以 `SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/` 驗證，不符者降為 `'UNKNOWN_ERROR'`，**嚴禁取用 `err.message`**、bot token、URL 或訊息本文；出站回寫失敗不重送仍由 `outbox-delivery-policy.js` 之 `MAY_HAVE_BEEN_SENT -> UNCERTAIN` 與 Telegram `5xx -> UNCERTAIN` 保證。
+- **`GatewayRuntimeOwner` 裝配與停機時序**：
+  - Step 5 `dispatcherDeps`（`L508`）以延遲閉包注入 `getOutboxWorkerStats` 與 `getTelegramPollDiagnostics`（Step 6 自行因 `409` 終止時不清空 `#telegramAdapter`，故 `terminal_reason` 可觀測）；呼叫 `owner.stop()` 時依序清空 `#telegramAdapter = null`（`L637`）與 `#outboxWorker = null`（`L669`），停止期間／停止後查詢兩者皆安全降級為 `{ available: false, reason_code: 'UNAVAILABLE' }`。
+- **`D-B108-261216` E2E 權杖撤銷**：
+  - `TG-MVP-15` live Test Bot E2E 驗收完成後，必須立即於 `@BotFather` 撤銷／輪替測試 Bot token（不得留存可用測試憑證）。

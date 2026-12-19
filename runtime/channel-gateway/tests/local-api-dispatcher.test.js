@@ -1136,3 +1136,102 @@ test('dispatcher: D7 takeover notification acceptance (D1-D7) for poll and heart
     harness.cleanup();
   }
 });
+
+// ============================================================================
+// TG-MVP-15 pre-E2E: /v1/status outbox_worker & telegram_poll fail-closed, A5/A6/A9c
+// ============================================================================
+
+test('TG-MVP-15 #1/#2/A5/A6/A9c: /v1/status defaults, throwing getters, strict allowlist, direct dirty getter sanitization, and /v1/takeover unchanged', { timeout: 5000 }, () => {
+  const harness = createTempHarness();
+  try {
+    harness.repo.takeoverChannel('tg:obs_chan', 'holder1');
+    harness.seedInbox('tg:obs_chan', 'm1', 'queued');
+
+    // 1. Omitted getters -> fail-closed UNAVAILABLE and /v1/takeover untouched
+    const dispDefault = new LocalApiDispatcher({ repository: harness.repo });
+    const statusDefault = dispDefault.dispatch('/v1/status', { channel_id: 'tg:obs_chan' });
+    assert.equal(statusDefault.status, 200);
+    assert.equal(statusDefault.body.queued_count, 1);
+    assert.equal(statusDefault.body.uncertain_count, 0);
+    assert.deepEqual(statusDefault.body.uncertain_commands, []);
+    assert.equal(statusDefault.body.failed_terminal_count, 0);
+    assert.deepEqual(statusDefault.body.failed_terminal_commands, []);
+    assert.equal(statusDefault.body.archive_failed_count, 0);
+    assert.deepEqual(statusDefault.body.archive_failed_records, []);
+    assert.equal('pending_commands' in statusDefault.body, false);
+    assert.deepEqual(statusDefault.body.outbox_worker, { available: false, reason_code: 'UNAVAILABLE' });
+    assert.deepEqual(statusDefault.body.telegram_poll, { available: false, reason_code: 'UNAVAILABLE' });
+
+    const takeoverRes = dispDefault.dispatch('/v1/takeover', { channel_id: 'tg:obs_chan', holder_id: 'holder2' });
+    assert.equal(takeoverRes.status, 200);
+    assert.equal('outbox_worker' in takeoverRes.body, false);
+    assert.equal('telegram_poll' in takeoverRes.body, false);
+
+    // 2. Throwing getters & non-object returns -> fail-closed UNAVAILABLE (kills A6)
+    const dispThrow = new LocalApiDispatcher({
+      repository: harness.repo,
+      getOutboxWorkerStats: () => {
+        throw new Error('secret connection string leaked');
+      },
+      getTelegramPollDiagnostics: () => ['not', 'an', 'object'],
+    });
+    const statusThrow = dispThrow.dispatch('/v1/status', { channel_id: 'tg:obs_chan' });
+    assert.equal(statusThrow.status, 200);
+    assert.deepEqual(statusThrow.body.outbox_worker, { available: false, reason_code: 'UNAVAILABLE' });
+    assert.deepEqual(statusThrow.body.telegram_poll, { available: false, reason_code: 'UNAVAILABLE' });
+
+    // 3. Direct injection of dirty getter outputs bypassing upstream (kills A5 & A9c independently!)
+    const fakeToken = '555666:AAFakeDispatcherBypassSecret';
+    const fakeUrl = `https://api.telegram.org/bot${fakeToken}/getUpdates`;
+    const dispDirty = new LocalApiDispatcher({
+      repository: harness.repo,
+      getOutboxWorkerStats: () => ({
+        running: true,
+        has_delivery_executor: true,
+        consecutive_failures: 2,
+        last_failure_code: `dirty ${fakeToken}`,
+        last_failure_at: 1234,
+        last_accepted_at: 1200,
+        bot_token: fakeToken,
+      }),
+      getTelegramPollDiagnostics: () => ({
+        running: false,
+        backoff_index: 3,
+        terminal_reason: fakeUrl,
+        consecutive_errors: 4,
+        last_error_code: `bad ${fakeUrl}`,
+        last_error_at: 1235,
+        last_success_poll_at: 1100,
+        extra_secret: fakeToken,
+      }),
+    });
+    const statusDirty = dispDirty.dispatch('/v1/status', { channel_id: 'tg:obs_chan' });
+    assert.equal(statusDirty.status, 200);
+    assert.deepEqual(statusDirty.body.outbox_worker, {
+      available: true,
+      running: true,
+      has_delivery_executor: true,
+      consecutive_failures: 2,
+      last_failure_code: 'UNKNOWN_ERROR',
+      last_failure_at: 1234,
+      last_accepted_at: 1200,
+    });
+    assert.deepEqual(statusDirty.body.telegram_poll, {
+      available: true,
+      running: false,
+      backoff_index: 3,
+      terminal_reason: 'UNKNOWN_ERROR',
+      consecutive_errors: 4,
+      last_error_code: 'UNKNOWN_ERROR',
+      last_error_at: 1235,
+      last_success_poll_at: 1100,
+    });
+    const serialized = JSON.stringify(statusDirty.body);
+    assert.equal(serialized.includes(fakeToken), false);
+    assert.equal(serialized.includes('api.telegram.org'), false);
+    assert.equal(serialized.includes('bot_token'), false);
+    assert.equal(serialized.includes('extra_secret'), false);
+  } finally {
+    harness.cleanup();
+  }
+});

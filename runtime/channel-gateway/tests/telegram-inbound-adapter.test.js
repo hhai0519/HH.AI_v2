@@ -1730,3 +1730,111 @@ test('Section 35: Continuous synthetic polling yields to macrotasks and stops cl
     harness.cleanup();
   }
 });
+
+// ============================================================================
+// TG-MVP-15 pre-E2E: getPollDiagnostics(), 429/5xx/200 reset, 409, allowlist & #9/A9b
+// ============================================================================
+
+test('TG-MVP-15 #6/#7/A3/A4/A5/A9b: getPollDiagnostics tracks errors, resets on 200, exposes 409, sanitizes dirty codes, zero secret leak', { timeout: TEST_TIMEOUT_MS }, async () => {
+  const harness = createTempHarness();
+  try {
+    const { AccountRegistry } = require('../core/account-registry');
+    const registry = new AccountRegistry('telegram');
+    registry.register({ id: 'acc_tg_obs', label: 'TG Obs', channel: 'telegram', enabled: true });
+    registry.setActive('acc_tg_obs');
+
+    const fakeToken = '987654321:AAFakeInboundSecret_XYZ';
+    const secretProvider = new FakeSecretProvider({
+      acc_tg_obs: fakeToken,
+    });
+
+    let clockMs = 1_700_000_000_000;
+    let callIdx = 0;
+    let resolveDone;
+    const donePromise = new Promise((r) => {
+      resolveDone = r;
+    });
+    let diagAfterError1 = null;
+    let diagAfterError2 = null;
+    let diagAfter200 = null;
+
+    const adapter = trackAdapter(new TelegramInboundAdapter({
+      accountRegistry: registry,
+      secretProvider,
+      stateRepository: harness.repo,
+      now: () => clockMs,
+      setTimeoutFn: (fn, ms) => {
+        const delay = ms === 40000 ? ms : 0;
+        const t = setTimeout(fn, delay);
+        t.unref?.();
+        return t;
+      },
+      fetchFn: async () => {
+        callIdx += 1;
+        await new Promise((r) => setImmediate(r));
+        if (callIdx === 1) {
+          clockMs += 1000;
+          const dirtyUrl = `https://api.telegram.org/bot${fakeToken}/getUpdates`;
+          const err = new Error(`network failure hitting ${dirtyUrl}`);
+          err.code = dirtyUrl;
+          throw err;
+        }
+        if (callIdx === 2) {
+          diagAfterError1 = adapter.getPollDiagnostics();
+          clockMs += 1000;
+          return {
+            ok: false,
+            status: 429,
+            json: async () => ({ ok: false, parameters: { retry_after: 1 } }),
+          };
+        }
+        if (callIdx === 3) {
+          diagAfterError2 = adapter.getPollDiagnostics();
+          clockMs += 1000;
+          return {
+            ok: true,
+            status: 200,
+            json: async () => ({ ok: true, result: [] }),
+          };
+        }
+        diagAfter200 = adapter.getPollDiagnostics();
+        clockMs += 1000;
+        resolveDone();
+        return { ok: false, status: 409 };
+      },
+    }));
+
+    adapter.start();
+    await donePromise;
+    await adapter.stop();
+
+    assert.strictEqual(diagAfterError1.consecutive_errors, 1);
+    assert.strictEqual(diagAfterError1.last_error_code, 'UNKNOWN_ERROR');
+    assert.strictEqual(diagAfterError2.consecutive_errors, 2);
+    assert.strictEqual(diagAfterError2.last_error_code, 'HTTP_429');
+    assert.strictEqual(diagAfter200.consecutive_errors, 0);
+    assert.strictEqual(diagAfter200.last_success_poll_at, Math.floor((1_700_000_003_000) / 1000));
+
+    const finalDiag = adapter.getPollDiagnostics();
+    assert.deepStrictEqual(
+      Object.keys(finalDiag).sort(),
+      [
+        'backoff_index',
+        'consecutive_errors',
+        'last_error_at',
+        'last_error_code',
+        'last_success_poll_at',
+        'running',
+        'terminal_reason',
+      ]
+    );
+    assert.strictEqual(finalDiag.running, false);
+    assert.strictEqual(finalDiag.terminal_reason, 'TELEGRAM_RECEIVER_CONFLICT');
+    const serialized = JSON.stringify([diagAfterError1, diagAfterError2, diagAfter200, finalDiag]);
+    assert.strictEqual(serialized.includes(fakeToken), false);
+    assert.strictEqual(serialized.includes('api.telegram.org'), false);
+    assert.strictEqual(serialized.includes('bot_token'), false);
+  } finally {
+    harness.cleanup();
+  }
+});

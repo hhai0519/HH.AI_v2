@@ -64,6 +64,31 @@ function isPositiveSafeInteger(val) {
   return typeof val === 'number' && Number.isSafeInteger(val) && val > 0;
 }
 
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/;
+
+function normalizeDiagnosticErrorCode(raw) {
+  if (typeof raw === 'string' && SAFE_ERROR_CODE_RE.test(raw)) {
+    return raw;
+  }
+  return 'UNKNOWN_ERROR';
+}
+
+function normalizeOptionalDiagnosticCode(raw) {
+  if (raw === null || raw === undefined) {
+    return null;
+  }
+  return normalizeDiagnosticErrorCode(raw);
+}
+
+function normalizeOptionalNonNegInt(raw) {
+  return typeof raw === 'number' && Number.isSafeInteger(raw) && raw >= 0 ? raw : null;
+}
+
+const UNAVAILABLE_DIAGNOSTIC = Object.freeze({
+  available: false,
+  reason_code: 'UNAVAILABLE',
+});
+
 class LocalApiDispatcher {
   /**
    * @param {object} dependencies
@@ -77,6 +102,12 @@ class LocalApiDispatcher {
     this.repository = dependencies.repository;
     this.accountRegistry = dependencies.accountRegistry || null;
     this.nowSec = dependencies.nowSec || (() => Math.floor(Date.now() / 1000));
+    this.getOutboxWorkerStats =
+      typeof dependencies.getOutboxWorkerStats === 'function' ? dependencies.getOutboxWorkerStats : null;
+    this.getTelegramPollDiagnostics =
+      typeof dependencies.getTelegramPollDiagnostics === 'function'
+        ? dependencies.getTelegramPollDiagnostics
+        : null;
   }
 
   /**
@@ -179,7 +210,58 @@ class LocalApiDispatcher {
           created_at: s.created_at,
           updated_at: s.updated_at,
         })),
+        outbox_worker: this._readOutboxWorkerDiagnostics(),
+        telegram_poll: this._readTelegramPollDiagnostics(),
       },
+    };
+  }
+
+  _readOutboxWorkerDiagnostics() {
+    if (!this.getOutboxWorkerStats) {
+      return { ...UNAVAILABLE_DIAGNOSTIC };
+    }
+    let raw;
+    try {
+      raw = this.getOutboxWorkerStats();
+    } catch {
+      return { ...UNAVAILABLE_DIAGNOSTIC };
+    }
+    if (!isJsonObject(raw)) {
+      return { ...UNAVAILABLE_DIAGNOSTIC };
+    }
+    return {
+      available: true,
+      running: Boolean(raw.running),
+      has_delivery_executor: Boolean(raw.has_delivery_executor),
+      consecutive_failures: normalizeOptionalNonNegInt(raw.consecutive_failures) ?? 0,
+      last_failure_code: normalizeOptionalDiagnosticCode(raw.last_failure_code),
+      last_failure_at: normalizeOptionalNonNegInt(raw.last_failure_at),
+      last_accepted_at: normalizeOptionalNonNegInt(raw.last_accepted_at),
+    };
+  }
+
+  _readTelegramPollDiagnostics() {
+    if (!this.getTelegramPollDiagnostics) {
+      return { ...UNAVAILABLE_DIAGNOSTIC };
+    }
+    let raw;
+    try {
+      raw = this.getTelegramPollDiagnostics();
+    } catch {
+      return { ...UNAVAILABLE_DIAGNOSTIC };
+    }
+    if (!isJsonObject(raw)) {
+      return { ...UNAVAILABLE_DIAGNOSTIC };
+    }
+    return {
+      available: true,
+      running: Boolean(raw.running),
+      backoff_index: normalizeOptionalNonNegInt(raw.backoff_index) ?? 0,
+      terminal_reason: normalizeOptionalDiagnosticCode(raw.terminal_reason),
+      consecutive_errors: normalizeOptionalNonNegInt(raw.consecutive_errors) ?? 0,
+      last_error_code: normalizeOptionalDiagnosticCode(raw.last_error_code),
+      last_error_at: normalizeOptionalNonNegInt(raw.last_error_at),
+      last_success_poll_at: normalizeOptionalNonNegInt(raw.last_success_poll_at),
     };
   }
 

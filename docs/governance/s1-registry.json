@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updated": "2026-12-18",
+  "updated": "2026-12-19",
   "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 29 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
@@ -1117,23 +1117,22 @@
       "tasks": [
         "B117-TGMVP15-PREE2E-GATEWAY-OBS-R1-261217"
       ],
-      "status": "planned",
+      "status": "fixed",
       "class": "A",
-      "plannedIn": "B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218（23288baeed382cffbbb216c8b7ec3ffb8065415a 上實作 Windows Toolhelp32Snapshot 雙快照不動點複核與 kill_returncode 保存；待晉級後由次批 TG-MVP-15 R2 以 D4 reverse-verify 轉 fixed）",
       "watch": [
         "precommit:PRECOMMIT_NONZERO"
       ],
       "followUp": {
-        "plannedIn": "B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218 晉級後之 TG-MVP-15 R2（D4 轉 fixed）＋ G6（TD-081／TD-096 Job Object 長期治理）",
-        "note": "本批於 bounded_process.py 落地 Windows 非零退出碼快照複核與退出碼保存，並依 D-S1C030-ORDER-261218=B 嚴禁預寫未來 fixedCommit；晉級後次批補跑 D4 reverse-verify 轉 fixed。併發 B 類第 4 關 seq 降速已同步於本批新增唯讀 GATE4_ENV_SLOW（TD-203）觀察；G6 Job Object 仍維持承接於 TD-081／TD-096。"
+        "plannedIn": "G6（TD-081／TD-096 Job Object 子孫進程清理長期治理）",
+        "note": "Windows 非零退出碼雙快照不動點複核與 kill_returncode 保存已於 B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218（99ce4789f0296c4f36f9772c3d5cdfffce99901e）修正並 POST-MAIN VERIFIED（Candidate Run 50429551927、Post-Main Run 50432544204 雙 job 雙 Node 全過＋D4 反向驗證 old FAIL/new PASS/mutant FAIL），轉為 fixed；併發 B 類第 4 關 seq 降速已於同批新增唯讀 GATE4_ENV_SLOW（TD-203）觀察；G6 Job Object 仍維持承接於 TD-081／TD-096。"
       },
       "evidence": "USER S1 取證包 HHAI_USER_S1-EVIDENCE_B117-TGMVP15-PREE2E-GATEWAY-OBS-R1-261217_RECV-261218-1444_261218-1640.zip（78027D8F…，SHA256SUMS 47/47 相符）、SO 材料包 HHAI_SO_S1-MATERIALS_RECV-261218-1641_261218-1648.zip（857A217E…）與保全電源包 HHAI_SO_S1-PRESERVE-PACKET_RECV-261218-1721_261218-1722.zip（D65DA49F…）：test_bounded_process.py::test_timeout_terminates_whole_tree 於 call 10.602s／total 10.615s（遠小於 grace 30s）回 TREE_KILL_FAILED，證明 taskkill /T /F 約 0.6s 回非零而 kill_tree 放棄複核；電源實據 Kernel-Power 105 於 13:08:00 轉電池、14:29:12 回 AC，電池報告 13:08:05–14:29:13 全程 Active/Battery（耗電 11,908 mWh / 81m08s 約 8.8 W，對比上午 18.6 W、PROCTHROTTLEMAX=100%，無 Connected standby／Suspended），疑似 Windows 電池下背景電源節流（EcoQoS／能源節約；INFERENCE；UNKNOWN IDE 是否在前景）致 seq 慢 3.74 倍（1750.7s vs 468.6s）並於 14:32:53 耗盡 DEADLINE_SEC=3300；STEP_GAP_SLOW median=90.3s 歸既有 TD-149。W2 已依 s1_recover preserve（refs/hhai/s1/B117-TGMVP15-PREE2E-GATEWAY-OBS-R1-261217=96939cab）及 restore/verify 還原潔淨。",
-      "fixedIn": null,
+      "fixedIn": "B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218",
       "by": "審查官 AUD-GEMINI-261217（2026-12-18，依 M-261218-1648-SO-1／1722-SO-1／1740-SO-1 共識入庫）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261217（2026-12-18）",
-        "date": "2026-12-18",
-        "basis": "USER S1 取證包 78027D8F…（durations-15628ed3b289.tsv 10.615s／seq.out 僅此 1 fail／deadlines）；SO 電源包 D65DA49F…（Kernel-Power 105＋電池報告 8.8 W Active/Battery 無 Connected standby＋powercfg PROCTHROTTLEMAX=100%）；W2 restore/verify S1_RESTORE_AND_VERIFY_DONE；M-261218-1740-SO-1 條件式 SPEC 0/0（採納 N1–N4）。"
+        "by": "審查官 AUD-GEMINI-261217（獨立 post-main 驗收與 D4 反向驗證轉正）",
+        "date": "2026-12-19",
+        "basis": "USER S1 取證包 78027D8F…、SO 電源包 D65DA49F…；B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218（99ce4789f0296c4f36f9772c3d5cdfffce99901e）獲 Candidate Run 50429551927 與 Post-Main Run 50432544204 雙 job 雙 Node 全過、audit_packet 18/18 MATCH、postmain-verify PASS，並於 2026-12-19 完成 D4 s1_registry.py reverse-verify（old=FAIL / new=PASS / mutant=FAIL）轉 fixed。"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -1149,6 +1148,21 @@
       ],
       "outcomes": {
         "B117-TGMVP15-PREE2E-GATEWAY-OBS-R1-261217": "W2 PRECOMMIT 第 4 關 S1（S1 PRECOMMIT_NONZERO），0 commit／0 push／0 CI；已完成 s1_recover preserve（96939cab5b14de1fdc7532d0c2ea8ca8a2fb5c6e）與 restore/verify 潔淨還原至 23288bae。依共識 D-S1C030-ORDER-261218=B，先以獨立驗證器小批 B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218 根除 A 類與補 B 類觀察，晉級後再以新 main 重出 TG-MVP-15 R2 並轉正本項。"
+      },
+      "fixedCommit": "99ce4789f0296c4f36f9772c3d5cdfffce99901e",
+      "reverseVerification": {
+        "fixTask": "B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218",
+        "injectable": true,
+        "injectionMethod": "單點消融 A1：於 99ce4789 之 scripts/bounded_process.py kill_tree_detail 將非零退出碼續入後置雙快照驗證改回直接 return False, done.returncode，以 test_bounded_process.py::test_win_kill_tree_nonzero_rc_but_tree_dead_is_signalled 於 23288bae（old）、99ce4789（new）及單點突變體（mut）執行驗證。",
+        "mutantOutputSha256": "77a5b963529ed145fda6fb34f22b1d43a8544ed2faa08c0c041b0cd9126afe04",
+        "mutantResult": "FAIL",
+        "newOutputSha256": "88bd8dfdb7a94b6010ba5e505610de7af6f1c0243a48a0fdf1fe146c619a4fa4",
+        "newResult": "PASS",
+        "oldOutputSha256": "4d587793e2fed3ee7e0f4d1829a4caa18d07b279bc3c4c0e6a4428ce0dad65e2",
+        "oldResult": "FAIL",
+        "regressionTests": [
+          "scripts/tests/test_bounded_process.py::test_win_kill_tree_nonzero_rc_but_tree_dead_is_signalled"
+        ]
       }
     }
   ]
