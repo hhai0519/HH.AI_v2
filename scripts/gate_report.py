@@ -288,6 +288,29 @@ def groups_lines(root, task_id, stage):
         return []
 
 
+def _validate_env_slow(obj):
+    if not isinstance(obj, dict) or set(obj.keys()) != {'phase', 'ratio', 'actual_sec', 'baseline_sec', 'threshold'}:
+        return None
+    if obj['phase'] != 'seq':
+        return None
+    for k in ('ratio', 'actual_sec', 'baseline_sec', 'threshold'):
+        if not _sec(obj[k]):
+            return None
+    ratio = float(obj['ratio'])
+    actual_sec = float(obj['actual_sec'])
+    baseline_sec = float(obj['baseline_sec'])
+    threshold = float(obj['threshold'])
+    if baseline_sec <= 0 or threshold <= 0 or ratio < threshold:
+        return None
+    return {
+        'phase': 'seq',
+        'ratio': ratio,
+        'actual_sec': actual_sec,
+        'baseline_sec': baseline_sec,
+        'threshold': threshold,
+    }
+
+
 def render_groups(doc):
     """Lines for one validated record of scripts/gate4_groups.py (schema_version 1), else []."""
     if not isinstance(doc, dict) or doc.get('schema_version') != 1 or doc.get('status') not in ('PASS', 'FAIL'):
@@ -311,12 +334,19 @@ def render_groups(doc):
         lines.append('GATE4_GROUP name=%s rc=%s sec=%.1f files=%d tests=%s' % (
             g['name'], 'None' if g['rc'] is None else g['rc'], g['sec'], g['files'],
             'n/a' if g['tests'] is None else g['tests']))
+    extra = []
+    if 'env_slow' in doc:
+        es = _validate_env_slow(doc['env_slow'])
+        if es is None:
+            return []
+        extra.append('GATE4_ENV_SLOW phase=%s ratio=%.2f actual_sec=%.1f baseline_sec=%.1f threshold=%.1f' % (
+            es['phase'], es['ratio'], es['actual_sec'], es['baseline_sec'], es['threshold']))
     result = ('GATE4_GROUPS_RESULT status=%s collected=%d counted=%d passed=%d skipped=%d failures=%d errors=%d '
               'phase1_sec=%.1f groups_sec=%.1f total_sec=%.1f reasons=%s' % (
                   doc['status'], doc['collected'], doc['counted'], doc['passed'], doc['skipped'], doc['failures'],
                   doc['errors'], doc['phase1_sec'], doc['groups_sec'], doc['total_sec'],
                   ','.join(reasons) if reasons else 'NONE'))
-    return [result] + lines
+    return [result] + lines + extra
 
 
 def _progress_name(name):

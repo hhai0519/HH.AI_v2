@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updated": "2026-12-17",
+  "updated": "2026-12-18",
   "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 29 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
@@ -1109,6 +1109,46 @@
           "scripts/tests/test_verification_primitives.py::test_s1c029_completed_run_with_lagging_jobs_retries_until_pass",
           "scripts/tests/test_verification_primitives.py::test_s1c029_persistent_unsettled_jobs_returns_exit2_and_writes_diagnostic"
         ]
+      }
+    },
+    {
+      "id": "S1C-030",
+      "title": "Windows 原生第 4 關於電池背景電源節流降速約 3.7 倍環境下，test_timeout_terminates_whole_tree 遇 taskkill /T /F 約 0.6 秒回非零而 kill_tree 不複核程序樹實存，誤判 TREE_KILL_FAILED 且觸發 3300 秒總時限（A 類與 S1C-001／S1C-008 同類＋B 類併發）",
+      "tasks": [
+        "B117-TGMVP15-PREE2E-GATEWAY-OBS-R1-261217"
+      ],
+      "status": "planned",
+      "class": "A",
+      "plannedIn": "B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218（23288baeed382cffbbb216c8b7ec3ffb8065415a 上實作 Windows Toolhelp32Snapshot 雙快照不動點複核與 kill_returncode 保存；待晉級後由次批 TG-MVP-15 R2 以 D4 reverse-verify 轉 fixed）",
+      "watch": [
+        "precommit:PRECOMMIT_NONZERO"
+      ],
+      "followUp": {
+        "plannedIn": "B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218 晉級後之 TG-MVP-15 R2（D4 轉 fixed）＋ G6（TD-081／TD-096 Job Object 長期治理）",
+        "note": "本批於 bounded_process.py 落地 Windows 非零退出碼快照複核與退出碼保存，並依 D-S1C030-ORDER-261218=B 嚴禁預寫未來 fixedCommit；晉級後次批補跑 D4 reverse-verify 轉 fixed。併發 B 類第 4 關 seq 降速已同步於本批新增唯讀 GATE4_ENV_SLOW（TD-203）觀察；G6 Job Object 仍維持承接於 TD-081／TD-096。"
+      },
+      "evidence": "USER S1 取證包 HHAI_USER_S1-EVIDENCE_B117-TGMVP15-PREE2E-GATEWAY-OBS-R1-261217_RECV-261218-1444_261218-1640.zip（78027D8F…，SHA256SUMS 47/47 相符）、SO 材料包 HHAI_SO_S1-MATERIALS_RECV-261218-1641_261218-1648.zip（857A217E…）與保全電源包 HHAI_SO_S1-PRESERVE-PACKET_RECV-261218-1721_261218-1722.zip（D65DA49F…）：test_bounded_process.py::test_timeout_terminates_whole_tree 於 call 10.602s／total 10.615s（遠小於 grace 30s）回 TREE_KILL_FAILED，證明 taskkill /T /F 約 0.6s 回非零而 kill_tree 放棄複核；電源實據 Kernel-Power 105 於 13:08:00 轉電池、14:29:12 回 AC，電池報告 13:08:05–14:29:13 全程 Active/Battery（耗電 11,908 mWh / 81m08s 約 8.8 W，對比上午 18.6 W、PROCTHROTTLEMAX=100%，無 Connected standby／Suspended），疑似 Windows 電池下背景電源節流（EcoQoS／能源節約；INFERENCE；UNKNOWN IDE 是否在前景）致 seq 慢 3.74 倍（1750.7s vs 468.6s）並於 14:32:53 耗盡 DEADLINE_SEC=3300；STEP_GAP_SLOW median=90.3s 歸既有 TD-149。W2 已依 s1_recover preserve（refs/hhai/s1/B117-TGMVP15-PREE2E-GATEWAY-OBS-R1-261217=96939cab）及 restore/verify 還原潔淨。",
+      "fixedIn": null,
+      "by": "審查官 AUD-GEMINI-261217（2026-12-18，依 M-261218-1648-SO-1／1722-SO-1／1740-SO-1 共識入庫）",
+      "verified": {
+        "by": "審查官 AUD-GEMINI-261217（2026-12-18）",
+        "date": "2026-12-18",
+        "basis": "USER S1 取證包 78027D8F…（durations-15628ed3b289.tsv 10.615s／seq.out 僅此 1 fail／deadlines）；SO 電源包 D65DA49F…（Kernel-Power 105＋電池報告 8.8 W Active/Battery 無 Connected standby＋powercfg PROCTHROTTLEMAX=100%）；W2 restore/verify S1_RESTORE_AND_VERIFY_DONE；M-261218-1740-SO-1 條件式 SPEC 0/0（採納 N1–N4）。"
+      },
+      "confirmed": true,
+      "distinctFrom": [
+        "S1C-001",
+        "S1C-008",
+        "S1C-023"
+      ],
+      "distinctBy": "審查官 AUD-GEMINI-261217（2026-12-18）依 d8-s1-registry.md §二 A->B->D->C->E->F 優先序：S1C-001 為 POSIX run_bounded 孤兒管道／死結問題、S1C-008 為 POSIX /proc 子孫探索逾時、S1C-023 為第 4 關全域循序逾時（D9 分組前）；S1C-030 主因專指 Windows taskkill /T /F 於低速環境回非零時 kill_tree 未保存錯誤碼且不做程序樹實存複核（class A），伴隨 D9 分組後電池背景降速 3.74x 耗盡 3300 秒（class B）。",
+      "todoIds": [
+        "TD-081",
+        "TD-096",
+        "TD-203"
+      ],
+      "outcomes": {
+        "B117-TGMVP15-PREE2E-GATEWAY-OBS-R1-261217": "W2 PRECOMMIT 第 4 關 S1（S1 PRECOMMIT_NONZERO），0 commit／0 push／0 CI；已完成 s1_recover preserve（96939cab5b14de1fdc7532d0c2ea8ca8a2fb5c6e）與 restore/verify 潔淨還原至 23288bae。依共識 D-S1C030-ORDER-261218=B，先以獨立驗證器小批 B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218 根除 A 類與補 B 類觀察，晉級後再以新 main 重出 TG-MVP-15 R2 並轉正本項。"
       }
     }
   ]

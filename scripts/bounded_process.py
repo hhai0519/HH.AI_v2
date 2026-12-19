@@ -44,6 +44,8 @@ normally before the timeout are not swept.
 """
 
 import csv
+import ctypes
+from ctypes import wintypes
 import io
 import os
 import signal
@@ -58,6 +60,11 @@ KILL_NOT_NEEDED = "NOT_NEEDED"
 KILL_TREE_SIGNALLED = "TREE_SIGNALLED"
 KILL_TREE_FAILED = "TREE_KILL_FAILED"
 PROBE_TIMEOUT_SECONDS = 60
+WIN_POST_KILL_VERIFY_SEC = 10.0
+WIN_POST_KILL_POLL_SEC = 0.05
+TH32CS_SNAPPROCESS = 0x00000002
+INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+ERROR_NO_MORE_FILES = 18
 
 
 @dataclass
@@ -68,6 +75,7 @@ class BoundedResult:
     stdout: bytes
     stderr: bytes
     kill_status: str
+    kill_returncode: Optional[int] = None
 
 
 def _group_kwargs():
@@ -207,18 +215,156 @@ def _kill_posix_tree(root_pid, grace):
     return _signal_child(root_pid, signal.SIGKILL) and ok
 
 
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", wintypes.LONG),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def _configure_kernel32_toolhelp(kernel32):
+    kernel32.CreateToolhelp32Snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
+    kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    kernel32.Process32FirstW.argtypes = (wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W))
+    kernel32.Process32FirstW.restype = wintypes.BOOL
+    kernel32.Process32NextW.argtypes = (wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W))
+    kernel32.Process32NextW.restype = wintypes.BOOL
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+
+def win32_process_table(*, kernel32=None, get_last_error=None, dll_factory=None) -> dict[int, int]:
+    """Return {pid: ppid} using Win32 Toolhelp32Snapshot; raises RuntimeError on non-Windows or probe failure."""
+    if kernel32 is None:
+        factory = getattr(ctypes, "WinDLL", None) if dll_factory is None else dll_factory
+        if factory is None:
+            raise RuntimeError("win32_process_table requires Windows")
+        kernel32 = factory("kernel32", use_last_error=True)
+    _configure_kernel32_toolhelp(kernel32)
+    err_fn = ctypes.get_last_error if get_last_error is None else get_last_error
+    snap = kernel32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
+    if snap == INVALID_HANDLE_VALUE:
+        raise RuntimeError(f"CreateToolhelp32Snapshot failed: {err_fn()}")
+    table: dict[int, int] = {}
+    try:
+        entry = _PROCESSENTRY32W()
+        entry.dwSize = ctypes.sizeof(entry)
+        if not kernel32.Process32FirstW(snap, ctypes.byref(entry)):
+            raise RuntimeError(f"Process32FirstW failed: {err_fn()}")
+        while True:
+            table[int(entry.th32ProcessID)] = int(entry.th32ParentProcessID)
+            if not kernel32.Process32NextW(snap, ctypes.byref(entry)):
+                err = err_fn()
+                if err == ERROR_NO_MORE_FILES:
+                    break
+                raise RuntimeError(f"Process32NextW failed: {err}")
+    finally:
+        kernel32.CloseHandle(snap)
+    return table
+
+
+def descendants_from_table(root_pid: int, table: dict[int, int]) -> set[int]:
+    """Return all descendant PIDs of root_pid (excluding root_pid), safe against cycles."""
+    children: dict[int, list[int]] = {}
+    for pid, ppid in table.items():
+        children.setdefault(ppid, []).append(pid)
+    found: set[int] = set()
+    stack = [root_pid]
+    while stack:
+        parent = stack.pop()
+        for child in children.get(parent, ()):
+            if child != root_pid:
+                found.add(child)
+                stack.append(child)
+    return found
+
+
+def _tracked_descendants_fixed_point(root_pid: int, pre_desc: set[int], post_table: dict[int, int]) -> set[int]:
+    """Compute known descendants as fixed point over {root_pid} | pre_desc across post_table."""
+    known = {root_pid} | set(pre_desc)
+    for _ in range(len(post_table) + 1):
+        added = {pid for pid, ppid in post_table.items() if ppid in known and pid not in known}
+        if not added:
+            break
+        known |= added
+    else:
+        raise RuntimeError("descendant fixed point did not converge")
+    known.discard(root_pid)
+    return known
+
+
+def kill_tree_detail(
+    proc,
+    grace=KILL_GRACE_SECONDS,
+    *,
+    run_fn=subprocess.run,
+    table_fn=None,
+    sleep_fn=time.sleep,
+    clock=time.monotonic,
+    is_windows: Optional[bool] = None,
+) -> tuple[bool, Optional[int]]:
+    """Terminate proc and descendants; returns (ok, kill_returncode) with Win32 post-kill verification."""
+    win = (os.name == "nt") if is_windows is None else bool(is_windows)
+    if not win:
+        return bool(_kill_posix_tree(proc.pid, grace)), None
+    t_fn = win32_process_table if table_fn is None else table_fn
+    try:
+        pre_table = t_fn()
+        if not isinstance(pre_table, dict):
+            raise RuntimeError("win32_process_table returned non-dict")
+        pre_desc = descendants_from_table(proc.pid, pre_table)
+        pre_ok = True
+    except Exception:
+        pre_ok = False
+        pre_desc = set()
+    try:
+        done = run_fn(
+            ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=grace,
+        )
+    except OSError:
+        return False, None
+    except subprocess.TimeoutExpired:
+        rc: Optional[int] = None
+    else:
+        if done.returncode == 0:
+            return True, 0
+        rc = done.returncode
+    if not pre_ok:
+        return False, rc
+    verify_window = max(0.0, min(float(grace), WIN_POST_KILL_VERIFY_SEC))
+    deadline = clock() + verify_window
+    max_polls = int(verify_window / WIN_POST_KILL_POLL_SEC) + 2
+    for _ in range(max_polls):
+        try:
+            post_table = t_fn()
+            if not isinstance(post_table, dict):
+                raise RuntimeError("win32_process_table returned non-dict")
+            tracked_desc = _tracked_descendants_fixed_point(proc.pid, pre_desc, post_table)
+        except Exception:
+            return False, rc
+        root_dead = (proc.poll() is not None) and (proc.pid not in post_table)
+        desc_dead = not (tracked_desc & set(post_table.keys()))
+        if root_dead and desc_dead:
+            return True, rc
+        remaining = deadline - clock()
+        if remaining <= 0.0:
+            break
+        sleep_fn(min(WIN_POST_KILL_POLL_SEC, remaining))
+    return False, rc
+
+
 def kill_tree(proc, grace=KILL_GRACE_SECONDS):
     """Terminate proc and its descendants. Returns True only when the tree kill is known complete."""
-    if os.name == "nt":
-        try:
-            done = subprocess.run(
-                ["taskkill", "/T", "/F", "/PID", str(proc.pid)],
-                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=grace,
-            )
-            return done.returncode == 0
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-    return _kill_posix_tree(proc.pid, grace)
+    return kill_tree_detail(proc, grace)[0]
 
 
 # ---------------------------------------------------------------------------
@@ -251,6 +397,7 @@ def run_bounded(cmd, cwd, timeout, env=None, merge_stderr=False, grace=KILL_GRAC
         deadline = time.monotonic() + timeout
         timed_out = False
         kill_status = KILL_NOT_NEEDED
+        kill_rc: Optional[int] = None
         while True:
             remaining = deadline - time.monotonic()
             try:
@@ -264,7 +411,15 @@ def run_bounded(cmd, cwd, timeout, env=None, merge_stderr=False, grace=KILL_GRAC
                 if time.monotonic() < deadline:
                     continue
                 timed_out = True
-                kill_status = KILL_TREE_SIGNALLED if killer(proc, grace) else KILL_TREE_FAILED
+                if killer is kill_tree:
+                    ok, kill_rc = kill_tree_detail(proc, grace)
+                else:
+                    kres = killer(proc, grace)
+                    if isinstance(kres, tuple) and len(kres) == 2:
+                        ok, kill_rc = bool(kres[0]), kres[1]
+                    else:
+                        ok, kill_rc = bool(kres), None
+                kill_status = KILL_TREE_SIGNALLED if ok else KILL_TREE_FAILED
                 try:
                     proc.kill()
                 except OSError:
@@ -279,7 +434,7 @@ def run_bounded(cmd, cwd, timeout, env=None, merge_stderr=False, grace=KILL_GRAC
             os.fsync(out.fileno())
         stdout = _read_all(out)
         stderr = b"" if merge_stderr else _read_all(err)
-        return BoundedResult(code, timed_out, None, stdout, stderr, kill_status)
+        return BoundedResult(code, timed_out, None, stdout, stderr, kill_status, kill_returncode=kill_rc)
     finally:
         out.close()
         if err is not out:

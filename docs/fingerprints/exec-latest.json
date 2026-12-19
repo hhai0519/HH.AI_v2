@@ -1,5 +1,5 @@
 {
-  "base_head": "d39ade1",
+  "base_head": "23288ba",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -578,16 +578,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 481,
-      "sha256": "287c3be606d760181cfc517577ce0bb8c66a998565cf6014b3ac6042c3d32dbb"
+      "lines": 482,
+      "sha256": "de8698c4ec956a27896691ee32f4ac4955c9600637d3afdfa54be4dcd2924519"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 451,
-      "sha256": "a5fbb2d641081bb1908564bb44539b7f515b5a2c4e3297bdcdbd9ebf0c352ab4"
+      "lines": 452,
+      "sha256": "fc7ce09d1dbb7338387647ceec88b9973a1dd72432c952b012f1d0dcb7f9d2ae"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -630,7 +630,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "cc3d8c4b2b021affd28d9cac089b4819ee526a68effac34d103f24cb0d4b45fe"
+      "sha256": "790d4b5248d0dc237e446a57f340ed90d1e311dcc964beffde5da9e4284281d0"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -642,8 +642,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 261,
-      "sha256": "e6157cd4b8225336c1875eda6ca67cfe24ee7159fe311db35b516a6a7423ffe6"
+      "lines": 265,
+      "sha256": "f4c71e3488fee6b026ccacb725ee28570fa5dd45aa030030aab5a99540a9d70e"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1152,8 +1152,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6546,
-      "sha256": "932ff0aca15964495e46e0a9df76f297889beb925fb1dedf25014d541cc25194"
+      "lines": 6549,
+      "sha256": "7668c621d481160ee35c8d83cf3fac64ea8c46f60c60256c54a34eced28ae27f"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -1261,8 +1261,8 @@
         "# Liveness probe for tests and evidence",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 322,
-      "sha256": "ed39cbd3fc081af3223430a6130e9be4036cb4f3ca519f45d90766a681ef0d27"
+      "lines": 477,
+      "sha256": "1e414ce929b285cebb9ba287b74b83f96a2dc35df4c493e61f23aa006f64f546"
     },
     "scripts/build_prompt_evidence.py": {
       "fences": 0,
@@ -1431,8 +1431,8 @@
         "# colour variables, see test_collection_is_not_affected_by_the_ci_and_colour_forms; a PYTEST_ADDOPTS that changes it (-q, -v,",
         "# -p no:terminal) fails closed on the total count (COLLECT_COUNT_MISMATCH)."
       ],
-      "lines": 678,
-      "sha256": "04959861e319cacd86e4f148c931016b49facfead1a53cc3558d4955bbb08eaa"
+      "lines": 715,
+      "sha256": "b964deac87da7d029db91fd53ebaa6558eb6edd813481e378c0f615919875f10"
     },
     "scripts/gate_durations.py": {
       "fences": 0,
@@ -1448,8 +1448,8 @@
         "# -*- coding: utf-8 -*-",
         "# Steps whose child output can name failed tests, and the S1 codes that mean \"CI did not pass\"."
       ],
-      "lines": 372,
-      "sha256": "d2ccbb0a42945f265d9d0908fb4d2ef07baa1ace11c8b11c198d279257f2f699"
+      "lines": 402,
+      "sha256": "ed0e8f5b13c7cda5d5c191d1e86ca8820a98b3b2b4f94e74ec992a24b443ac5c"
     },
     "scripts/gate_runner.py": {
       "fences": 0,
@@ -1600,8 +1600,8 @@
         "# name -> (prefix, exact format, positions of commit SHAs, positions of file SHA-256)",
         "# Alpha 1 lines a bounded gate step can leave in an S1 reply: the grouped gate 4 result and the timeout progress."
       ],
-      "lines": 818,
-      "sha256": "b65f5ff29784366afd557a0915810229d1a5dd915d62e9efb898619239fa3ed3"
+      "lines": 830,
+      "sha256": "8b64baec614a82b05949866f577bfed1fd4ce86502f081d2fa4a2e5d0b123a26"
     },
     "scripts/rewrite_bare_returncode.py": {
       "fences": 0,
@@ -1893,10 +1893,11 @@
         "# -*- coding: utf-8 -*-",
         "# A child that starts a long-lived grandchild, records its PID and keeps running.",
         "# A child that runs a long-lived worker through a nested run_bounded call (its own group or session),",
-        "# as gate_runner -> verify_all -> pytest -> gateway referee does; the worker records its PID."
+        "# as gate_runner -> verify_all -> pytest -> gateway referee does; the worker records its PID.",
+        "# ---- S1C-030: Windows kill_tree post-kill verification & kill_returncode diagnostics (deterministic, 0-skip) ----"
       ],
-      "lines": 285,
-      "sha256": "b4146b56e87403bc5f22658dea6f130f47b9f539877a18dd97824f26bcb469b3"
+      "lines": 954,
+      "sha256": "7d85e308b66fab9364f812f1bfaedea230f7cf940e24d35c49a49ad345a5ff07"
     },
     "scripts/tests/test_build_prompt_evidence.py": {
       "fences": 0,
@@ -2262,10 +2263,11 @@
         "#   C12d a typed JSON record is written beside the raw output, only when the runner variable is set; write",
         "#        failure prints one fixed line and never changes the gate result           test_record_*",
         "#   C12e verify_all hands its start time to the grouped run                         test_verify_all_passes_*",
-        "# ---- Failed artifact preservation tests (TD-135 R2) ------------------------------------------------------------------"
+        "# ---- Failed artifact preservation tests (TD-135 R2) ------------------------------------------------------------------",
+        "# ---- TD-203: GATE4_ENV_SLOW observe-only slowdown detection tests ----------------------------------------------------"
       ],
-      "lines": 1196,
-      "sha256": "0dce8c86a01d4a741f5f5b1aed5656e6ef4cf8278d7f5aea9a5a83949ab0eab9"
+      "lines": 1303,
+      "sha256": "d48ee1fefc104ab6d14db16441eabf69beb93e82261b5f2a4bff03963537d84d"
     },
     "scripts/tests/test_gate_durations.py": {
       "fences": 0,
@@ -2296,8 +2298,8 @@
         "# ---- R10 ----------------------------------------------------------------------------------------------------------",
         "# ---- R11: B1 / N1 of the alpha 1 second opinion (every FAILED/ERROR row counted, reduced names, progress kept) ----------"
       ],
-      "lines": 635,
-      "sha256": "f7e16e64de403cd08fdcf20fff78274f248456d6be3c89e5004ddbbc0b99d0bd"
+      "lines": 682,
+      "sha256": "722d0188ca7041c104a48c4d0741053fcf886228a0477325e8185dec02cd6210"
     },
     "scripts/tests/test_gate_report_windows_form.py": {
       "fences": 0,
@@ -2515,8 +2517,8 @@
         "# [a-z0-9] in a step name, so the real step \"native_preview\" made a correct Executor reply fail its own check.",
         "# G5-b2: a whole pasted `run` output holds the runner's own RUN_* lines, which are prose to this checker."
       ],
-      "lines": 1083,
-      "sha256": "f665f60ef342b3572b0a240a99e1d21d055f626312b2f6a8495bff1cc083a868"
+      "lines": 1150,
+      "sha256": "81c72bb83be3f0070ae467da92a62c438bf96a4c5aa0c1ee3571b10700d4e1ee"
     },
     "scripts/tests/test_rule_loadability.py": {
       "fences": 0,
@@ -2943,7 +2945,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-17T12:58:37Z",
+  "generated_at": "2026-12-19T01:20:20Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

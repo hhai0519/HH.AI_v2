@@ -1081,3 +1081,70 @@ def test_g5b2_run_lines_never_stand_in_for_a_missing_runner_line():
     broken = PROD_REPLY.replace('COMMIT ' + CAND + ' | CI PASS | S1 NONE\n', '')
     assert _code(rc.check_spec, PROD_TASK, PROD_SPEC, _wrapped(broken, PROD_TASK)) == _code(
         rc.check_spec, PROD_TASK, PROD_SPEC, broken)
+
+
+
+def test_reply_check_accepts_env_slow_and_rejects_unbound_or_invalid():
+    # PASS reply with bounded PRECOMMIT + GATE4_GROUPS_RESULT + GATE4_ENV_SLOW (and boundary ratio == threshold)
+    env_slow_line = 'GATE4_ENV_SLOW phase=seq ratio=3.74 actual_sec=1750.7 baseline_sec=468.6 threshold=2.5'
+    boundary_line = 'GATE4_ENV_SLOW phase=seq ratio=2.50 actual_sec=2.5 baseline_sec=1.0 threshold=2.5'
+    sub1_line = 'GATE4_ENV_SLOW phase=seq ratio=1.00 actual_sec=0.5 baseline_sec=0.5 threshold=0.5'
+    g4_pass = (
+        'BOUNDED_EXIT PRECOMMIT code=0 | GATE_RUNNER PASS stage=PRECOMMIT\n'
+        'GATE4_GROUPS_RESULT status=PASS collected=10 counted=10 passed=10 skipped=0 failures=0 errors=0 '
+        'phase1_sec=1750.7 groups_sec=10.0 total_sec=1761.0 reasons=NONE\n'
+        + env_slow_line + '\n'
+    )
+    prod_ok = PROD_REPLY.replace('TIMING start=', g4_pass + 'TIMING start=', 1)
+    assert rc.check_spec(PROD_TASK, PROD_SPEC, prod_ok)[2] == 'COMMIT ' + CAND
+    assert rc.check_spec(PROD_TASK, PROD_SPEC, prod_ok.replace(env_slow_line, boundary_line, 1))[2] == 'COMMIT ' + CAND
+    assert rc.check_spec(PROD_TASK, PROD_SPEC, prod_ok.replace(env_slow_line, sub1_line, 1))[2] == 'COMMIT ' + CAND
+
+    # S1 precommit reply with GATE4_ENV_SLOW
+    bounded_fail = 'BOUNDED_EXIT PRECOMMIT code=1 | GATE_RUNNER FAIL stage=PRECOMMIT'
+    g4_fail = (
+        bounded_fail + '\n'
+        'GATE4_GROUPS_RESULT status=FAIL collected=10 counted=10 passed=9 skipped=0 failures=1 errors=0 '
+        'phase1_sec=1750.7 groups_sec=10.0 total_sec=1761.0 reasons=seq:FAILED_TESTS\n'
+        + env_slow_line
+    )
+    s1_txt, _ = s1_reply('precommit', 'PRECOMMIT_NONZERO', bounded_line=g4_fail)
+    assert rc.check_spec(PROD_TASK, PROD_SPEC, s1_txt)[2] == 'S1 precommit:PRECOMMIT_NONZERO'
+
+    # Duplicate GATE4_ENV_SLOW rejected
+    assert _code(
+        rc.check_spec, PROD_TASK, PROD_SPEC,
+        prod_ok.replace(env_slow_line, env_slow_line + '\n' + env_slow_line, 1),
+    ).startswith('REPLY_')
+
+    # M-261218-2348-SO-1 N2 (C01): Duplicate GATE4_ENV_SLOW on S1 reply also rejected
+    s1_dup_txt, _ = s1_reply(
+        'precommit',
+        'PRECOMMIT_NONZERO',
+        bounded_line=g4_fail + '\n' + env_slow_line,
+    )
+    assert _code(rc.check_spec, PROD_TASK, PROD_SPEC, s1_dup_txt).startswith('REPLY_')
+
+    # N10: GATE4_ENV_SLOW without GATE4_GROUPS_RESULT rejected
+    unbound = PROD_REPLY.replace(
+        'TIMING start=',
+        'BOUNDED_EXIT PRECOMMIT code=0 | GATE_RUNNER PASS stage=PRECOMMIT\n' + env_slow_line + '\nTIMING start=',
+        1,
+    )
+    assert _code(rc.check_spec, PROD_TASK, PROD_SPEC, unbound) == 'REPLY_GATE4_ENV_SLOW_WITHOUT_RESULT'
+
+    # N11/N12: Invalid semantics rejected even when GATE4_GROUPS_RESULT is present
+    for bad_line in (
+        'GATE4_ENV_SLOW phase=seq ratio=2.49 actual_sec=24.9 baseline_sec=10.0 threshold=2.5',
+        'GATE4_ENV_SLOW phase=seq ratio=3.00 actual_sec=0.0 baseline_sec=0.0 threshold=2.5',
+        'GATE4_ENV_SLOW phase=seq ratio=3.00 actual_sec=30.0 baseline_sec=10.0 threshold=0.0',
+    ):
+        assert _code(rc.check_spec, PROD_TASK, PROD_SPEC, prod_ok.replace(env_slow_line, bad_line, 1)) == 'REPLY_GATE4_ENV_SLOW_INVALID'
+
+    # Malformed syntax rejected at parse_lines
+    for bad_syntax in (
+        'GATE4_ENV_SLOW phase=g1 ratio=3.00 actual_sec=30.0 baseline_sec=10.0 threshold=2.5',
+        'GATE4_ENV_SLOW phase=seq ratio=3.0 actual_sec=30.0 baseline_sec=10.0 threshold=2.5',
+    ):
+        with pytest.raises(rc.CheckError):
+            rc.parse_lines(bad_syntax + '\n')

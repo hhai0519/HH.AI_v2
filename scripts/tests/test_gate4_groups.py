@@ -1194,3 +1194,110 @@ def test_failed_preserve_color_env_and_non_ascii_path(tmp_path):
     m = json.loads((sdir / 'manifest.json').read_text(encoding='utf-8'))
     out_raw = (sdir / (m['failed_groups'][0] + '.out')).read_text(encoding='utf-8')
     assert '\x1b[' not in out_raw
+
+
+
+# ---- TD-203: GATE4_ENV_SLOW observe-only slowdown detection tests ----------------------------------------------------
+def test_env_slow_emits_line_and_record_without_failing_pass(tmp_path):
+    assert g.ENV_SLOW_RATIO_THRESHOLD == 2.5
+    assert g.ENV_SLOW_MIN_BASELINE_SEC == 1.0
+
+    # Unit exact boundary ratio == 2.5 and baseline == 1.0 + edge guards for mutant hardening
+    exact = g.evaluate_env_slow(['a.py'], {'a.py': 1.0}, 2.5)
+    assert exact == {'phase': 'seq', 'ratio': 2.5, 'actual_sec': 2.5, 'baseline_sec': 1.0, 'threshold': 2.5}
+    sample = g.evaluate_env_slow(['a.py', 'b.py'], {'a.py': 6.0, 'b.py': 4.0, 'other.py': 99.0}, 37.44)
+    assert sample == {'phase': 'seq', 'ratio': 3.74, 'actual_sec': 37.4, 'baseline_sec': 10.0, 'threshold': 2.5}
+    res_sub1 = g.evaluate_env_slow(['a.py'], {'a.py': 0.5}, 0.5, threshold=0.5, min_baseline_sec=0.5)
+    assert res_sub1 == {'phase': 'seq', 'ratio': 1.0, 'actual_sec': 0.5, 'baseline_sec': 0.5, 'threshold': 0.5}
+    res_frac = g.evaluate_env_slow(['a.py'], {'a.py': 10.25}, 30.75)
+    assert res_frac is not None and res_frac['baseline_sec'] == 10.2 and res_frac['actual_sec'] == 30.8
+    assert g.evaluate_env_slow(['a.py', 'b.py'], {'a.py': 10.0, 'b.py': float('inf')}, 30.0) is not None
+    assert g.evaluate_env_slow(['a.py', 'b.py'], {'a.py': 10.0, 'b.py': -5.0}, 25.0) == exact | {'ratio': 2.5, 'actual_sec': 25.0, 'baseline_sec': 10.0, 'threshold': 2.5}
+
+    # Grouped PASS run with slow seq clock emits GATE4_ENV_SLOW before GATE4_GROUPS_RESULT and keeps rc=0
+    tfile = tmp_path / 'timings.json'
+    tfile.write_text(json.dumps({'schema_version': 1, 'files': {'scripts/tests/test_a.py': 10.0}}),
+                     encoding='utf-8', newline='\n')
+    now = [0.0]
+
+    def slow_seq_clock():
+        return now[0]
+
+    base_runner = FakeRunner(nodeids())
+
+    def timed_runner(cmd, cwd, timeout, env=None, merge_stderr=False, capture_path=None, **kw):
+        if '--basetemp' in cmd and os.path.basename(cmd[cmd.index('--basetemp') + 1]) == 'bt-seq':
+            now[0] += 37.3
+        return base_runner(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr, capture_path=capture_path)
+
+    lines = []
+    rc = g.run_grouped(CMD, raw_env(tmp_path), str(tmp_path), cpu_count=8, runner=timed_runner, out=lines.append,
+                       tmp_parent=str(tmp_path), timings_path=str(tfile), sequential=SEQ, heartbeat_sec=0,
+                       clock=slow_seq_clock, started=0.0)
+    text = '\n'.join(lines)
+    assert rc == 0
+    expected_line = 'GATE4_ENV_SLOW phase=seq ratio=3.73 actual_sec=37.3 baseline_sec=10.0 threshold=2.5'
+    assert expected_line in lines
+    assert text.index('GATE4_ENV_SLOW ') < text.index('GATE4_GROUPS_RESULT status=PASS')
+    rec = read_record(tmp_path)
+    assert rec['status'] == 'PASS' and rec['reasons'] == []
+    assert rec['total_sec'] == 37.3 and rec['total_sec'] != round(rec['total_sec'], 0)
+    assert rec['env_slow'] == {'phase': 'seq', 'ratio': 3.73, 'actual_sec': 37.3, 'baseline_sec': 10.0, 'threshold': 2.5}
+
+    # Failing run with slow seq also preserves actual FAIL reasons without interference
+    now[0] = 0.0
+    fail_tmp = tmp_path / 'fail_run'
+    fail_tmp.mkdir()
+    base_fail = FakeRunner(nodeids(), {'g2': dict(rc=1, failures=1)})
+
+    def timed_fail_runner(cmd, cwd, timeout, env=None, merge_stderr=False, capture_path=None, **kw):
+        if '--basetemp' in cmd and os.path.basename(cmd[cmd.index('--basetemp') + 1]) == 'bt-seq':
+            now[0] += 37.3
+        return base_fail(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr, capture_path=capture_path)
+
+    flines = []
+    rc_f = g.run_grouped(CMD, raw_env(fail_tmp), str(fail_tmp), cpu_count=8, runner=timed_fail_runner, out=flines.append,
+                         tmp_parent=str(fail_tmp), timings_path=str(tfile), sequential=SEQ, heartbeat_sec=0,
+                         clock=slow_seq_clock, started=0.0)
+    assert rc_f == 1 and expected_line in flines
+    frec = json.loads((fail_tmp / 'task.raw.gate4-groups.json').read_text(encoding='utf-8'))
+    assert frec['status'] == 'FAIL' and 'env_slow' in frec
+
+
+def test_env_slow_below_threshold_or_missing_timings_emits_nothing(tmp_path):
+    # Negative controls N5/N6 + invalid inputs
+    assert g.evaluate_env_slow([], {'a.py': 10.0}, 50.0) is None
+    assert g.evaluate_env_slow(None, {'a.py': 10.0}, 30.0) is None
+    assert g.evaluate_env_slow(['a.py'], None, 50.0) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': 0.2}, True, threshold=2.5, min_baseline_sec=0.1) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': 10.0}, '100') is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': 0.99}, 50.0) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': -5.0}, 50.0) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': True}, 50.0) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': float('nan')}, 50.0) is None
+    assert g.evaluate_env_slow(['a.py', 'b.py'], {'a.py': 10.0, 'b.py': -5.0}, 20.0) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': 10.0}, True) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': 10.0}, -1.0) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': 10.0}, float('inf')) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': 10.0}, 50.0, threshold=0.0) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': 10.0}, 50.0, min_baseline_sec=0.0) is None
+    assert g.evaluate_env_slow(['a.py'], {'a.py': 10.0}, 24.99) is None
+
+    # Normal-speed run emits no GATE4_ENV_SLOW and omits env_slow from record JSON
+    tfile = tmp_path / 'timings.json'
+    tfile.write_text(json.dumps({'schema_version': 1, 'files': {'scripts/tests/test_a.py': 10.0}}),
+                     encoding='utf-8', newline='\n')
+    now = [0.0]
+    base_runner = FakeRunner(nodeids())
+
+    def fast_runner(cmd, cwd, timeout, env=None, merge_stderr=False, capture_path=None, **kw):
+        now[0] += 11.8 if ('--basetemp' in cmd and os.path.basename(cmd[cmd.index('--basetemp') + 1]) == 'bt-seq') else 0.5
+        return base_runner(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr, capture_path=capture_path)
+
+    lines = []
+    rc = g.run_grouped(CMD, raw_env(tmp_path), str(tmp_path), cpu_count=8, runner=fast_runner, out=lines.append,
+                       tmp_parent=str(tmp_path), timings_path=str(tfile), sequential=SEQ, heartbeat_sec=0,
+                       clock=lambda: now[0], started=0.0)
+    assert rc == 0
+    assert not any(l.startswith('GATE4_ENV_SLOW') for l in lines)
+    assert 'env_slow' not in read_record(tmp_path)

@@ -82,6 +82,8 @@ RECORD_SUFFIX = '.gate4-groups.json'
 MAX_FILE_MISMATCH_LINES = 20
 HEARTBEAT_SEC = 120
 DEFAULT_WEIGHT = 1.0
+ENV_SLOW_RATIO_THRESHOLD = 2.5
+ENV_SLOW_MIN_BASELINE_SEC = 1.0
 FAILED_PRESERVE_ENV = 'HHAI_GATE4_FAILED_DIR'
 FAILED_PRESERVE_SUBDIR = 'hhai-gate4-failed'
 FAILED_RUN_PREFIX = 'hhai-g4fail-'
@@ -106,6 +108,34 @@ SEQUENTIAL_FILES = (
 NODEID = re.compile(r'^(?P<file>[^\s:][^\r\n]*?\.py)::')
 COLLECTED = re.compile(r'^(\d+) tests? collected')
 PROGRESS = re.compile(r'\[\s*(\d+)%\]')
+
+
+def evaluate_env_slow(phase1_files, timings, actual_sec, *, threshold=ENV_SLOW_RATIO_THRESHOLD, min_baseline_sec=ENV_SLOW_MIN_BASELINE_SEC):
+    """Return normalized observe-only slowdown metadata when seq exceeds threshold * baseline, else None."""
+    if not phase1_files or not isinstance(timings, dict):
+        return None
+    for v in (actual_sec, threshold, min_baseline_sec):
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            return None
+    if threshold <= 0 or min_baseline_sec <= 0:
+        return None
+    baseline_sec = 0.0
+    for f in phase1_files:
+        val = timings.get(f)
+        if not isinstance(val, bool) and isinstance(val, (int, float)) and math.isfinite(val):
+            baseline_sec += max(0.0, float(val))
+    if baseline_sec < min_baseline_sec:
+        return None
+    ratio = actual_sec / baseline_sec
+    if ratio < threshold:
+        return None
+    return {
+        'phase': 'seq',
+        'ratio': round(ratio, 2),
+        'actual_sec': round(float(actual_sec), 1),
+        'baseline_sec': round(baseline_sec, 1),
+        'threshold': round(float(threshold), 1),
+    }
 
 
 def group_count(cpu_count):
@@ -627,16 +657,23 @@ def _run(prefix, target, extra, env, cwd, n, started, root, timings_path, sequen
             max_runs=max_failed_runs, max_file_bytes=max_failed_file_bytes,
             max_total_bytes=max_failed_total_bytes,
         )
+    env_slow = evaluate_env_slow(phase1, timings, p1_sec)
+    if env_slow is not None:
+        out('GATE4_ENV_SLOW phase=%s ratio=%.2f actual_sec=%.1f baseline_sec=%.1f threshold=%.1f' % (
+            env_slow['phase'], env_slow['ratio'], env_slow['actual_sec'], env_slow['baseline_sec'], env_slow['threshold']))
     total_sec = clock() - started
     out('GATE4_GROUPS_RESULT status=%s collected=%d counted=%d passed=%d skipped=%d failures=%d errors=%d '
         'phase1_sec=%.1f groups_sec=%.1f total_sec=%.1f reasons=%s' % (
             status, collected, tests_sum, tests_sum - failures_sum - errors_sum - skipped_sum, skipped_sum,
             failures_sum, errors_sum, p1_sec, p2_sec, total_sec, ','.join(reasons) if reasons else 'NONE'))
-    _save_record(record_path, {
+    rec_doc = {
         'schema_version': 1, 'status': status, 'collected': collected, 'counted': tests_sum,
         'passed': tests_sum - failures_sum - errors_sum - skipped_sum, 'skipped': skipped_sum,
         'failures': failures_sum, 'errors': errors_sum, 'phase1_sec': round(p1_sec, 1), 'groups_sec': round(p2_sec, 1),
-        'total_sec': round(total_sec, 1), 'reasons': reasons, 'groups': record_groups}, out)
+        'total_sec': round(total_sec, 1), 'reasons': reasons, 'groups': record_groups}
+    if env_slow is not None:
+        rec_doc['env_slow'] = env_slow
+    _save_record(record_path, rec_doc, out)
     return 0 if status == 'PASS' else 1
 
 

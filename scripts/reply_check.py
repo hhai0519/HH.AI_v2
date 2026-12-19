@@ -159,6 +159,9 @@ FORMATS = [
      r'reasons=(NONE|[A-Za-z0-9_:]+(?:,[A-Za-z0-9_:]+)*)$', (), ()),
     ('GATE4_GROUP', 'GATE4_GROUP ',
      r'^GATE4_GROUP name=(seq|g[1-4]) rc=(None|-?[0-9]+) sec=([0-9]+\.[0-9]) files=([0-9]+) tests=([0-9]+|n/a)$', (), ()),
+    ('GATE4_ENV_SLOW', 'GATE4_ENV_SLOW ',
+     r'^GATE4_ENV_SLOW phase=(seq) ratio=([0-9]+\.[0-9]{2}) actual_sec=([0-9]+\.[0-9]) '
+     r'baseline_sec=([0-9]+\.[0-9]) threshold=([0-9]+\.[0-9])$', (), ()),
     ('GATE_PROGRESS', 'GATE_PROGRESS ',
      r'^GATE_PROGRESS stage=(PRECOMMIT|STAGED|POSTCOMMIT) run=([1-9][0-9]*) gate=([1-9][0-9]*) procs=([1-9][0-9]*) '
      r'completed=([0-9]+)$', (), ()),
@@ -172,6 +175,7 @@ METADATA = ('S1_EVIDENCE_FILE', 'S1_SHA256SUMS_FILE', 'S1_EVIDENCE_JSON')
 CAPTURE = ('S1_FULL_CAPTURE_FILE', 'S1_FULL_CAPTURE_CARD', 'S1_FULL_CAPTURE_JSON')
 # Alpha 1 lines a bounded gate step can leave in an S1 reply: the grouped gate 4 result and the timeout progress.
 GATE_LINE_RANGES = {'GATE4_GROUPS_RESULT': (0, 1), 'GATE4_GROUP': (0, len(gate_report.GROUP_NAMES)),
+                    'GATE4_ENV_SLOW': (0, 1),
                     'GATE_PROGRESS': (0, 1), 'GATE_PROGRESS_PROC': (0, gate_report.MAX_PROCS)}
 READY = ('BUNDLE_FILE', 'ORIGIN_MAIN', 'HANDOFF_TO_AUDITOR', 'HANDOFF_CARD_SHA256', 'HANDOFF_CARD_JSON')
 
@@ -448,6 +452,14 @@ def check_gate_lines(found, step=None, code=None):
             _require(sum(int(m.group(5)) for m in groups) == counted, 'REPLY_GATE4_GROUP_TOTAL_MISMATCH')
         if status == 'PASS':
             _require(all(m.group(2) == '0' for m in groups), 'REPLY_GATE4_GROUP_RC_MISMATCH')
+    env_slows = found['GATE4_ENV_SLOW']
+    if env_slows:
+        _require(results, 'REPLY_GATE4_ENV_SLOW_WITHOUT_RESULT')
+        for m in env_slows:
+            ratio_v = float(m.group(2))
+            baseline_v = float(m.group(4))
+            threshold_v = float(m.group(5))
+            _require(baseline_v > 0 and threshold_v > 0 and ratio_v >= threshold_v, 'REPLY_GATE4_ENV_SLOW_INVALID')
     progress, procs = found['GATE_PROGRESS'], found['GATE_PROGRESS_PROC']
     _require(not procs or progress, 'REPLY_GATE_PROGRESS_WITHOUT_TOTAL')
     if progress:
@@ -501,7 +513,7 @@ def check_success(found, task, spec, steps, block_ctx=None):
     ranges = {'TIMING': (1, 1), 'STATE': (1, 1), 'STEP_PASS': (0, len(steps)),
               'CI_RUN_CANDIDATE': (0 if is_production and pending else 1, 0 if is_production and pending else 1)}
     if is_production:
-        ranges.update({'GATE4_GROUPS_RESULT': (0, 1), 'GATE4_GROUP': (0, len(gate_report.GROUP_NAMES))})
+        ranges.update({'GATE4_GROUPS_RESULT': (0, 1), 'GATE4_GROUP': (0, len(gate_report.GROUP_NAMES)), 'GATE4_ENV_SLOW': (0, 1)})
         ranges.update({'COMMIT': (1, 1), 'BOUNDED_EXIT': (0, len(STAGES)),
                        'CI_RATE_LIMIT_WAIT': (0, MAX_CI_RATE_LIMIT_WAITS), 'CI_RATE_LIMIT_SUMMARY': (0, 1),
                        'GATE_BUDGET_WARN': (0, sum(len(batch_runner.stage_timeouts(s)) for s in ('PRECOMMIT', 'STAGED', 'POSTCOMMIT')))})

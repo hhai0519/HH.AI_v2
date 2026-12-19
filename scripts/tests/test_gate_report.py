@@ -633,3 +633,50 @@ def test_end_to_end_grouped_run_the_listed_count_equals_failures_plus_errors(tmp
     (git / 'T-local-gates.txt.precommit-run1-gate4.raw').write_text(text + '\n', encoding='utf-8', newline='\n')
     listed = gr.failed_list_lines(str(tmp_resolved), 'T', 'precommit', 'PRECOMMIT_NONZERO')
     assert listed[0].startswith('S1_FAILED_LIST kind=GATE_FAILED count=4 shown=3')
+
+
+
+def test_render_groups_includes_env_slow_and_rejects_malformed():
+    base_doc = {
+        'schema_version': 1, 'status': 'PASS', 'collected': 4, 'counted': 4,
+        'passed': 4, 'skipped': 0, 'failures': 0, 'errors': 0,
+        'phase1_sec': 37.4, 'groups_sec': 2.1, 'total_sec': 40.0, 'reasons': [],
+        'groups': [{'name': 'seq', 'rc': 0, 'sec': 37.4, 'files': 1, 'tests': 4}],
+    }
+    # Without env_slow: original 2 lines
+    assert gr.render_groups(base_doc) == [
+        'GATE4_GROUPS_RESULT status=PASS collected=4 counted=4 passed=4 skipped=0 failures=0 errors=0 phase1_sec=37.4 groups_sec=2.1 total_sec=40.0 reasons=NONE',
+        'GATE4_GROUP name=seq rc=0 sec=37.4 files=1 tests=4',
+    ]
+
+    # Valid env_slow (including boundary ratio == threshold)
+    with_slow = dict(base_doc, env_slow={
+        'phase': 'seq', 'ratio': 2.5, 'actual_sec': 25.0, 'baseline_sec': 10.0, 'threshold': 2.5,
+    })
+    assert gr.render_groups(with_slow) == [
+        'GATE4_GROUPS_RESULT status=PASS collected=4 counted=4 passed=4 skipped=0 failures=0 errors=0 phase1_sec=37.4 groups_sec=2.1 total_sec=40.0 reasons=NONE',
+        'GATE4_GROUP name=seq rc=0 sec=37.4 files=1 tests=4',
+        'GATE4_ENV_SLOW phase=seq ratio=2.50 actual_sec=25.0 baseline_sec=10.0 threshold=2.5',
+    ]
+    with_sub1 = dict(base_doc, env_slow={
+        'phase': 'seq', 'ratio': 1.0, 'actual_sec': 0.5, 'baseline_sec': 0.5, 'threshold': 0.5,
+    })
+    assert gr.render_groups(with_sub1)[-1] == 'GATE4_ENV_SLOW phase=seq ratio=1.00 actual_sec=0.5 baseline_sec=0.5 threshold=0.5'
+
+    # Fail-closed malformed env_slow controls (N7-N9)
+    valid_es = {'phase': 'seq', 'ratio': 3.74, 'actual_sec': 37.4, 'baseline_sec': 10.0, 'threshold': 2.5}
+    bad_cases = [
+        'not-a-dict',
+        {k: v for k, v in valid_es.items() if k != 'threshold'},
+        dict(valid_es, extra=1),
+        dict(valid_es, phase='g1'),
+        dict(valid_es, ratio=True),
+        dict(valid_es, actual_sec=False),
+        dict(valid_es, baseline_sec=0.0),
+        dict(valid_es, threshold=0.0),
+        dict(valid_es, actual_sec=-1.0),
+        dict(valid_es, ratio=float('nan')),
+        dict(valid_es, ratio=2.49, threshold=2.5),
+    ]
+    for bad in bad_cases:
+        assert gr.render_groups(dict(base_doc, env_slow=bad)) == [], f"expected [] for {bad!r}"
