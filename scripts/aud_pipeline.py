@@ -70,7 +70,44 @@ EXIT_INTERNAL = 3
 MAX_PATH_LIMIT = 240
 PYTEST_MAXVAL = 30  # pytest 9.1.1 _pytest/tmpdir.py MAXVAL
 DEFAULT_GIT_TIMEOUT = 120.0
-DEFAULT_AST_GUARD_TIMEOUT = 30.0
+DEFAULT_AST_GUARD_TIMEOUT = 120.0
+FULL_REPO_AST_GUARD_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "gate_runner_ast",
+        "scripts/tests/test_gate_runner.py",
+        (
+            "scripts/tests/test_gate_runner.py::test_g3_f_r3_tree_signal_deadline_guard",
+            "scripts/tests/test_gate_runner.py::test_g3_f_r3_tree_signal_deadline_guard_mutations",
+            "scripts/tests/test_gate_runner.py::test_g7_b3a2_encoded_exit_code_guard_catches_the_real_s1_writing_and_its_variants",
+            "scripts/tests/test_gate_runner.py::test_g7_b3a2_encoded_wrapper_guard_covers_keyword_only_cmd_and_string_claims",
+        ),
+    ),
+    (
+        "child_pytest_ast",
+        "scripts/tests/test_child_pytest_helper.py",
+        (
+            "scripts/tests/test_child_pytest_helper.py::test_fast_unit_ast_guards_reject_real_r2_patterns",
+            "scripts/tests/test_child_pytest_helper.py::test_fast_unit_ast_guard_no_new_direct_subprocess_m_pytest",
+            "scripts/tests/test_child_pytest_helper.py::test_fast_unit_ast_guard_no_new_bare_returncode_asserts",
+        ),
+    ),
+    (
+        "gov_literal_ast",
+        "scripts/tests/test_td190_td191_affected_fast.py",
+        (
+            "scripts/tests/test_td190_td191_affected_fast.py::test_a3_a4_ast_literal_count_guard_and_real_repo_clean",
+        ),
+    ),
+    (
+        "ps1_pure_ascii",
+        "scripts/tests/test_channel_gateway_core.py",
+        (
+            "scripts/tests/test_channel_gateway_core.py::test_gateway_powershell_scripts_are_pure_ascii",
+        ),
+    ),
+)
+_PYTEST_SUMMARY_LINE_RE = re.compile(r"\bin\s+[0-9.]+s\b")
+_PYTEST_PASSED_ANY_RE = re.compile(r"\b(\d+)\s+passed\b")
 DEFAULT_PYTEST_TIMEOUT = 600.0
 DEFAULT_MATRIX_TOTAL_TIMEOUT = 2400.0
 DEFAULT_DOCKER_TIMEOUT = 900.0
@@ -947,6 +984,82 @@ def _check_positive_timeout(val: float, name: str) -> float:
     return float(val)
 
 
+def _parse_pytest_passed_and_skipped(output_text: str) -> tuple[int, int]:
+    """Parse (passed, skipped) counts from pytest's summary line (ANSI stripped)."""
+    clean = ANSI_RE.sub("", output_text)
+    for raw_ln in reversed(clean.splitlines()):
+        ln = raw_ln.strip()
+        if _PYTEST_SUMMARY_LINE_RE.search(ln):
+            m_pass = _PYTEST_PASSED_ANY_RE.search(ln)
+            passed_cnt = int(m_pass.group(1)) if m_pass else 0
+            skipped_cnt = _count_pytest_skipped(ln)
+            return passed_cnt, skipped_cnt
+    return 0, 0
+
+
+def _list_base_present_files(repo_p: Path, base_oid: str, rel_paths: list[str]) -> set[str]:
+    """Return subset of rel_paths present as blobs at base_oid via one git ls-tree call."""
+    rels = sorted(set(rel_paths))
+    git_env = {k: v for k, v in os.environ.items() if not k.upper().startswith("GIT_")}
+    git_env["GIT_TERMINAL_PROMPT"] = "0"
+    res = bounded_process.run_bounded(
+        ["git", "--no-optional-locks", "-C", str(repo_p), "ls-tree", "--name-only", base_oid, "--", *rels],
+        str(repo_p), DEFAULT_GIT_TIMEOUT, env=git_env, merge_stderr=True,
+    )
+    if res.launch_error is not None or res.timed_out or res.returncode != 0:
+        return set()
+    return {ln.decode("utf-8", errors="replace").replace("\\", "/") for ln in res.stdout.splitlines() if ln.strip()}
+
+
+def run_full_repo_ast_guards(
+    scan_root: Path,
+    *,
+    base_present_files: set[str] | frozenset[str] | None = None,
+    timeout: float = DEFAULT_AST_GUARD_TIMEOUT,
+    temp_dir: str | Path | None = None,
+    specs: tuple[tuple[str, str, tuple[str, ...]], ...] = FULL_REPO_AST_GUARD_SPECS,
+) -> dict[str, Any]:
+    """Run exact function-level full-repo AST/ASCII guard nodeids fail-closed (M-261220-1650-SO-1 N2)."""
+    per_group_timeout = _check_positive_timeout(timeout, "--ast-guard-timeout")
+    base_set = set(base_present_files or ())
+    t_all = time.monotonic()
+    groups_out: list[dict[str, Any]] = []
+    a_env = dict(os.environ)
+    if temp_dir is not None:
+        a_env["TEMP"] = a_env["TMP"] = str(temp_dir)
+
+    def _fail(lbl: str, rel: str, exp: int, reason: str, g_sec: float, tail: list[str], *, status: str = "FAIL", exit_code: int = EXIT_CHECK_FAIL, executed: int = 0) -> dict[str, Any]:
+        groups_out.append({"label": lbl, "file": rel, "status": status, "reason_code": reason, "expected_nodeids_count": exp, "executed_nodeids_count": executed, "elapsed_sec": g_sec})
+        return {"status": status, "reason_code": reason, "exit_code": exit_code, "elapsed_sec": round(time.monotonic() - t_all, 3), "timeout_per_group_sec": per_group_timeout, "groups": groups_out, "output_tail": tail}
+
+    for label, rel_file, nodeids in specs:
+        norm_rel = _normalize_repo_relpath(rel_file)
+        expected_cnt = len(nodeids)
+        if not (Path(scan_root) / norm_rel).is_file():
+            if norm_rel in base_set:
+                return _fail(label, norm_rel, expected_cnt, "AST_GUARD_MISSING", 0.0, [f"missing guard file: {norm_rel}"])
+            continue
+        t_g = time.monotonic()
+        a_res = bounded_process.run_bounded([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "--tb=short", *nodeids], str(scan_root), per_group_timeout, env=a_env, merge_stderr=True)
+        g_sec = round(time.monotonic() - t_g, 3)
+        out_txt = a_res.stdout.decode("utf-8", errors="replace")
+        tail = out_txt.splitlines()[-15:]
+        if a_res.launch_error is not None or a_res.timed_out:
+            return _fail(label, norm_rel, expected_cnt, "AST_GUARD_TIMEOUT", g_sec, tail, status="ERROR", exit_code=EXIT_INTERNAL)
+        if a_res.returncode == 4:
+            return _fail(label, norm_rel, expected_cnt, "AST_GUARD_MISSING", g_sec, tail)
+        if a_res.returncode == 5:
+            return _fail(label, norm_rel, expected_cnt, "AST_GUARD_EMPTY", g_sec, tail)
+        if a_res.returncode != 0:
+            return _fail(label, norm_rel, expected_cnt, "AST_GUARD_VIOLATION", g_sec, tail)
+        passed_cnt, skipped_cnt = _parse_pytest_passed_and_skipped(out_txt)
+        if passed_cnt != expected_cnt or skipped_cnt != 0:
+            return _fail(label, norm_rel, expected_cnt, "AST_GUARD_COUNT_MISMATCH", g_sec, tail, executed=passed_cnt)
+        groups_out.append({"label": label, "file": norm_rel, "status": "PASS", "reason_code": "OK", "expected_nodeids_count": expected_cnt, "executed_nodeids_count": passed_cnt, "elapsed_sec": g_sec})
+
+    return {"status": "PASS", "reason_code": "OK", "exit_code": EXIT_PASS, "elapsed_sec": round(time.monotonic() - t_all, 3), "timeout_per_group_sec": per_group_timeout, "groups": groups_out, "output_tail": []}
+
+
 def _preflight_lint_exec(ns: argparse.Namespace) -> dict[str, Any]:
     t0 = time.monotonic()
     repo_p = Path(ns.repo).resolve()
@@ -1049,23 +1162,26 @@ def _preflight_lint_exec(ns: argparse.Namespace) -> dict[str, Any]:
             return _build_envelope(subcommand="preflight-lint", base_oid=base_oid, candidate_sha=None, overall_status="CHECK_FAIL", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
         checks.append({"name": "file_hygiene", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t_hyg, 3), "details": {"scanned": len(set(scan_paths))}})
 
-        # 3. N-4 Static AST Guard pre-check via pytest subprocess (seconds, before slow steps)
-        t_ast = time.monotonic()
-        ast_target = scan_root / "scripts/tests/test_gate_runner.py"
-        if ast_target.is_file():
-            ast_cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", str(ast_target), "-k", "deadline_guard or encoded"]
-            a_env = dict(os.environ)
-            a_env["TEMP"] = str(temp_dir)
-            a_env["TMP"] = str(temp_dir)
-            a_res = bounded_process.run_bounded(ast_cmd, str(scan_root), ast_timeout, env=a_env, merge_stderr=True)
-            if a_res.launch_error is not None or a_res.timed_out:
-                checks.append({"name": "static_ast_guard", "status": "ERROR", "reason_code": "AST_GUARD_TIMEOUT", "elapsed_sec": round(time.monotonic() - t_ast, 3), "details": {}})
-                return _build_envelope(subcommand="preflight-lint", base_oid=base_oid, candidate_sha=None, overall_status="INTERNAL_ERROR", exit_code=EXIT_INTERNAL, elapsed_sec=time.monotonic() - t0, checks=checks)
-            if a_res.returncode != 0:
-                out_tail = a_res.stdout.decode("utf-8", errors="replace").splitlines()[-15:]
-                checks.append({"name": "static_ast_guard", "status": "FAIL", "reason_code": "AST_GUARD_VIOLATION", "elapsed_sec": round(time.monotonic() - t_ast, 3), "details": {"output_tail": out_tail}})
-                return _build_envelope(subcommand="preflight-lint", base_oid=base_oid, candidate_sha=None, overall_status="CHECK_FAIL", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
-            checks.append({"name": "static_ast_guard", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t_ast, 3), "details": {"tested_tree_oid": tested_tree_oid}})
+        # 3. Full-repo exact-nodeid AST/ASCII guard pre-check (mechanizes §5.3 #33)
+        base_guards = _list_base_present_files(repo_p, base_oid, [spec[1] for spec in FULL_REPO_AST_GUARD_SPECS])
+        ast_res = run_full_repo_ast_guards(scan_root, base_present_files=base_guards, timeout=ast_timeout, temp_dir=temp_dir)
+        ast_det: dict[str, Any] = {
+            "tested_tree_oid": tested_tree_oid,
+            "timeout_per_group_sec": ast_res["timeout_per_group_sec"],
+            "groups": ast_res["groups"],
+        }
+        if ast_res["output_tail"]:
+            ast_det["output_tail"] = ast_res["output_tail"]
+        checks.append({
+            "name": "static_ast_guard",
+            "status": ast_res["status"],
+            "reason_code": ast_res["reason_code"],
+            "elapsed_sec": ast_res["elapsed_sec"],
+            "details": ast_det,
+        })
+        if ast_res["exit_code"] != EXIT_PASS:
+            ov = "INTERNAL_ERROR" if ast_res["exit_code"] == EXIT_INTERNAL else "CHECK_FAIL"
+            return _build_envelope(subcommand="preflight-lint", base_oid=base_oid, candidate_sha=None, overall_status=ov, exit_code=ast_res["exit_code"], elapsed_sec=time.monotonic() - t0, checks=checks)
 
         # 4. B-3: Reuse draft_precheck.py --fast when patch + plan + definition + prompt provided
         if ns.patch and ns.plan and ns.definition and ns.prompt:
@@ -1682,6 +1798,10 @@ def _run_docker_dso_verify(
     mutate_test_cmd: str | None = None,
     accept_path: Path | None = None,
     out_json_path: Path | None = None,
+    mutate_timeout_mode: str | None = None,
+    mutate_timeout_factor: float | None = None,
+    mutate_timeout_constant: float | None = None,
+    mutate_per_mutant_timeout: float | None = None,
 ) -> dict[str, Any]:
     """Run Base dso_verify inside offline 2-CPU Linux container using git bundle and unconditional finally docker cp."""
     dt0 = time.monotonic()
@@ -1713,6 +1833,14 @@ def _run_docker_dso_verify(
             extra_args.append("--accept /work_in/accept.json")
         if mutate_test_cmd:
             extra_args.append(f"--mutate-test-cmd {shlex.quote(mutate_test_cmd)}")
+        for flag, val in (
+            ("--mutate-timeout-mode", mutate_timeout_mode),
+            ("--mutate-timeout-factor", mutate_timeout_factor),
+            ("--mutate-timeout-constant", mutate_timeout_constant),
+            ("--mutate-per-mutant-timeout", mutate_per_mutant_timeout),
+        ):
+            if val is not None:
+                extra_args.append(f"{flag} {shlex.quote(str(val))}")
         for q in qualnames:
             extra_args.append(f"--qualname {shlex.quote(q)}")
 
@@ -1828,6 +1956,10 @@ def _run_host_dso_verify_unlocked(
     mutate_test_cmd: str | None = None,
     accept_path: Path | None = None,
     out_json_path: Path | None = None,
+    mutate_timeout_mode: str | None = None,
+    mutate_timeout_factor: float | None = None,
+    mutate_timeout_constant: float | None = None,
+    mutate_per_mutant_timeout: float | None = None,
 ) -> dict[str, Any]:
     """Execute Base dso_verify on the host with optional bounded --work-parent."""
     ht0 = time.monotonic()
@@ -1841,6 +1973,14 @@ def _run_host_dso_verify_unlocked(
         ]
         for flag, val in (("--work-parent", work_parent), ("--test-map", test_map_path), ("--accept", accept_path), ("--mutate-test-cmd", mutate_test_cmd)):
             if val:
+                cmd.extend([flag, str(val)])
+        for flag, val in (
+            ("--mutate-timeout-mode", mutate_timeout_mode),
+            ("--mutate-timeout-factor", mutate_timeout_factor),
+            ("--mutate-timeout-constant", mutate_timeout_constant),
+            ("--mutate-per-mutant-timeout", mutate_per_mutant_timeout),
+        ):
+            if val is not None:
                 cmd.extend([flag, str(val)])
         for q in qualnames:
             cmd.extend(["--qualname", q])
@@ -1992,6 +2132,59 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
         tmap_details["test_map_pack_relpath"] = "evidence/mutate_test_map.json"
         tmap_details["test_map_sha256"] = _sha256_bytes(raw_tm)
 
+    # 5b. Full-repo exact-nodeid AST/ASCII guards before writing pack.zip (mechanizes §5.3 #33)
+    needs_ast_guards = any(p.startswith("scripts/") or p.lower().endswith(".ps1") for p in changed_paths)
+    if needs_ast_guards:
+        base_guards = _list_base_present_files(repo_p, base_oid, [spec[1] for spec in FULL_REPO_AST_GUARD_SPECS])
+        ast_to = _check_positive_timeout(getattr(ns, "ast_guard_timeout", DEFAULT_AST_GUARD_TIMEOUT), "--ast-guard-timeout")
+        if ns.patch:
+            with tempfile.TemporaryDirectory(prefix="hhai-dpg-", dir=ns.temp_dir) as gtd:
+                g_root = Path(gtd) / "cand"
+                _clone_isolated(repo_p, g_root, gtd, "CLONE_FAILED", "dso-pack ast guard clone failed")
+                _run_git_bounded(g_root, ["checkout", "-q", base_oid])
+                if Path(ns.patch).resolve().read_bytes().strip():
+                    _run_git_bounded(g_root, ["apply", str(Path(ns.patch).resolve())])
+                ag_res = run_full_repo_ast_guards(g_root, base_present_files=base_guards, timeout=ast_to, temp_dir=gtd)
+        else:
+            ag_res = run_full_repo_ast_guards(repo_p, base_present_files=base_guards, timeout=ast_to, temp_dir=ns.temp_dir)
+        ast_guard_summary: dict[str, Any] = {
+            "triggered": True,
+            "status": ag_res["status"],
+            "reason_code": ag_res["reason_code"],
+            "elapsed_sec": ag_res["elapsed_sec"],
+            "timeout_per_group_sec": ag_res["timeout_per_group_sec"],
+            "groups": ag_res["groups"],
+        }
+        if ag_res["output_tail"]:
+            ast_guard_summary["output_tail"] = ag_res["output_tail"]
+        checks.append({
+            "name": "full_repo_ast_guards",
+            "status": ag_res["status"],
+            "reason_code": ag_res["reason_code"],
+            "elapsed_sec": ag_res["elapsed_sec"],
+            "details": ast_guard_summary,
+        })
+        if ag_res["exit_code"] != EXIT_PASS:
+            return _build_envelope(
+                subcommand="dso-pack", base_oid=base_oid, candidate_sha=None,
+                overall_status=ag_res["reason_code"], exit_code=ag_res["exit_code"],
+                elapsed_sec=time.monotonic() - t0, checks=checks,
+            )
+    else:
+        ast_guard_summary = {
+            "triggered": False,
+            "status": "SKIPPED",
+            "reason_code": "NO_SCRIPTS_OR_PS1_CHANGED",
+            "groups": [],
+        }
+        checks.append({
+            "name": "full_repo_ast_guards",
+            "status": "PASS",
+            "reason_code": "NO_SCRIPTS_OR_PS1_CHANGED",
+            "elapsed_sec": 0.0,
+            "details": ast_guard_summary,
+        })
+
     # Build EVIDENCE_MANIFEST.json + SHA256SUMS.txt inside stage_dir
     files_meta: dict[str, dict[str, Any]] = {}
     sha_lines: list[str] = []
@@ -2016,6 +2209,7 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
         "spec_review_gate": gate_info,
         "mutant_list_count": mutant_count,
         "test_map_baseline_guard": tmap_details,
+        "full_repo_ast_guards": ast_guard_summary,
         "files": files_meta,
         "runs": [
             {
@@ -2054,11 +2248,19 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
         docker_j_out = Path(ns.docker_dso_json_out).resolve() if ns.docker_dso_json_out else None
         wp_path = Path(ns.temp_dir).resolve() if ns.temp_dir else None
 
+        mt_kwargs = {
+            "mutate_timeout_mode": getattr(ns, "mutate_timeout_mode", None),
+            "mutate_timeout_factor": getattr(ns, "mutate_timeout_factor", None),
+            "mutate_timeout_constant": getattr(ns, "mutate_timeout_constant", None),
+            "mutate_per_mutant_timeout": getattr(ns, "mutate_per_mutant_timeout", None),
+        }
+
         def _run_host_dso() -> dict[str, Any]:
             return _run_host_dso_verify(
                 repo_p=repo_p, out_zip=out_zip, dso_timeout=dso_to, work_parent=wp_path,
                 qualnames=ns.qualnames or (), max_mutants=ns.max_mutants, test_map_path=test_map_p,
                 mutate_test_cmd=ns.mutate_test_cmd, accept_path=accept_p, out_json_path=host_j_out,
+                **mt_kwargs,
             )
 
         def _run_docker_dso() -> dict[str, Any]:
@@ -2067,6 +2269,7 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
                 dso_timeout=dso_to, qualnames=ns.qualnames or (), max_mutants=ns.max_mutants,
                 test_map_path=test_map_p, mutate_test_cmd=ns.mutate_test_cmd,
                 accept_path=accept_p, out_json_path=docker_j_out,
+                **mt_kwargs,
             )
 
         if ns.parallel_dual:
@@ -2171,6 +2374,7 @@ _G1_NONE_KEYS = (
     "spec_file_sha256", "closed_loop_exempt", "test_files", "fast_tests", "changed_files",
     "docker_image", "deps_volume", "test_map", "mutate_test_cmd", "accept", "ablate_spec",
     "base_matrix_json", "host_dso_json_out", "docker_dso_json_out", "docker_artifact_json_out",
+    "mutate_timeout_mode", "mutate_timeout_factor", "mutate_timeout_constant", "mutate_per_mutant_timeout",
 )
 
 
@@ -2288,6 +2492,10 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
         "test_map_path": _opt_path(base_ns["test_map"]),
         "mutate_test_cmd": base_ns["mutate_test_cmd"],
         "accept_path": _opt_path(base_ns["accept"]),
+        "mutate_timeout_mode": base_ns["mutate_timeout_mode"],
+        "mutate_timeout_factor": base_ns["mutate_timeout_factor"],
+        "mutate_timeout_constant": base_ns["mutate_timeout_constant"],
+        "mutate_per_mutant_timeout": base_ns["mutate_per_mutant_timeout"],
     }
     dinfo = validate_docker_image_ref(base_ns["docker_image"] or "")
 
@@ -3534,6 +3742,11 @@ _GATE1_ARG_SPECS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (("--dso-verify-timeout",), {"type": float, "default": DEFAULT_DSO_VERIFY_TIMEOUT}),
     (("--require-delivery-ready",), {"action": "store_true"}),
     (("--allow-linux-skips-reason",), {}), (("--forbid-linux-skips",), {"action": "store_true"}),
+    (("--ast-guard-timeout",), {"type": float, "default": DEFAULT_AST_GUARD_TIMEOUT}),
+    (("--mutate-timeout-mode",), {"default": None}),
+    (("--mutate-timeout-factor",), {"type": float, "default": None}),
+    (("--mutate-timeout-constant",), {"type": float, "default": None}),
+    (("--mutate-per-mutant-timeout",), {"type": float, "default": None}),
     (("--affected-timeout",), {"type": float, "default": affected_tests.DEFAULT_AFFECTED_TIMEOUT_SEC}),
     (("--json-out",), {}),
 )
@@ -3606,6 +3819,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_dp.add_argument("--test-map")
     p_dp.add_argument("--baseline-max-sec", type=float, default=DEFAULT_BASELINE_MAX_SEC)
     p_dp.add_argument("--baseline-probe-timeout", type=float, default=DEFAULT_BASELINE_PROBE_TIMEOUT)
+    p_dp.add_argument("--ast-guard-timeout", type=float, default=DEFAULT_AST_GUARD_TIMEOUT)
+    p_dp.add_argument("--mutate-timeout-mode", default=None)
+    p_dp.add_argument("--mutate-timeout-factor", type=float, default=None)
+    p_dp.add_argument("--mutate-timeout-constant", type=float, default=None)
+    p_dp.add_argument("--mutate-per-mutant-timeout", type=float, default=None)
     p_dp.add_argument("--mutate-test-cmd")
     p_dp.add_argument("--accept")
     p_dp.add_argument("--host-dso-json-out")

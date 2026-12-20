@@ -16,6 +16,7 @@ import argparse
 import ast
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -48,7 +49,7 @@ DEFAULT_STEP_TIMEOUTS: dict[str, float] = {
     "patch_apply": 60.0,
     "fast_precheck": 300.0,
     "diff_ast_mutate_baseline": 180.0,
-    "diff_ast_mutate_per_mutant": 180.0,
+    "diff_ast_mutate_per_mutant": 300.0,
     "diff_ast_mutate_total": 3600.0,
 }
 DEFAULT_OVERALL_BUDGET_SEC = 4500.0
@@ -90,6 +91,9 @@ CONTRACT_QUALNAMES_BY_FILE: dict[str, tuple[str, ...]] = {
         "load_survived_from_file",
         "load_accept_file",
         "load_test_map",
+        "resolve_timeout_policy",
+        "compute_dynamic_mutant_timeout",
+        "compute_confirm_timeout",
         "compute_cache_key",
         "execute_mutation_run",
         "_build_report",
@@ -105,6 +109,7 @@ CONTRACT_QUALNAMES_BY_FILE: dict[str, tuple[str, ...]] = {
         "compute_stage_cache_key",
         "check_test_order_fast_first",
         "check_spec_review_gate",
+        "run_full_repo_ast_guards",
         "build_reproducible_pack",
         "parse_ci_artifacts",
     ),
@@ -810,6 +815,9 @@ def verify_pack(
     monotonic_fn: Callable[[], float] | None = None,
     mutate_workers: str | int = "1",
     mutate_cache_dir: Path | None = None,
+    mutate_timeout_mode: str = "dynamic",
+    mutate_timeout_factor: float = 1.5,
+    mutate_timeout_constant: float = 15.0,
 ) -> tuple[int, dict[str, Any]]:
     """Run deterministic D-SO verification on a D-SO PACK.zip or unpacked directory."""
     clock = monotonic_fn if monotonic_fn is not None else _DEFAULT_MONOTONIC
@@ -869,6 +877,15 @@ def verify_pack(
         if max_mutants < 0:
             raise DsoVerifyError("INVALID_ARGS", "--max-mutants must be >= 0")
         workers_arg = _resolve_workers_arg(mutate_workers)
+        if not isinstance(mutate_timeout_mode, str) or mutate_timeout_mode.strip().lower() not in ("dynamic", "fixed"):
+            raise DsoVerifyError("INVALID_ARGS", f"invalid --mutate-timeout-mode: {mutate_timeout_mode!r}")
+        mt_mode = mutate_timeout_mode.strip().lower()
+        if isinstance(mutate_timeout_factor, bool) or not isinstance(mutate_timeout_factor, (int, float)) or not math.isfinite(float(mutate_timeout_factor)) or float(mutate_timeout_factor) <= 0.0:
+            raise DsoVerifyError("INVALID_ARGS", "--mutate-timeout-factor must be a finite number > 0")
+        if isinstance(mutate_timeout_constant, bool) or not isinstance(mutate_timeout_constant, (int, float)) or not math.isfinite(float(mutate_timeout_constant)) or float(mutate_timeout_constant) < 0.0:
+            raise DsoVerifyError("INVALID_ARGS", "--mutate-timeout-constant must be a finite number >= 0")
+        mt_factor = float(mutate_timeout_factor)
+        mt_constant = float(mutate_timeout_constant)
         resolved_cache = (
             _validate_mutate_cache_dir(mutate_cache_dir, repo, pack_path)
             if mutate_cache_dir is not None
@@ -1092,6 +1109,9 @@ def verify_pack(
                 "--max-mutants", str(max_mutants),
                 "--baseline-timeout", str(timeouts["diff_ast_mutate_baseline"]),
                 "--per-mutant-timeout", str(timeouts["diff_ast_mutate_per_mutant"]),
+                "--timeout-mode", mt_mode,
+                "--timeout-factor", str(mt_factor),
+                "--timeout-constant", str(mt_constant),
                 "--total-timeout", str(min(timeouts["diff_ast_mutate_total"], rem_sec)),
                 "--workers", workers_arg,
                 "--json-out", str(mut_out),
@@ -1121,6 +1141,8 @@ def verify_pack(
                 "full_run": m_doc.get("full_run"),
                 "workers": m_doc.get("workers"),
                 "cache": m_doc.get("cache"),
+                "timeout_policy": m_doc.get("timeout_policy"),
+                "env_slow": m_doc.get("env_slow"),
                 "mutants": m_doc.get("mutants", []),
                 "survived": survived_list,
                 "accepted": accepted_list,
@@ -1172,6 +1194,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--mutate-cache-dir", help="Optional external content-addressed mutation cache directory")
     ap.add_argument("--mutate-baseline-timeout", type=float, default=DEFAULT_STEP_TIMEOUTS["diff_ast_mutate_baseline"])
     ap.add_argument("--mutate-per-mutant-timeout", type=float, default=DEFAULT_STEP_TIMEOUTS["diff_ast_mutate_per_mutant"])
+    ap.add_argument("--mutate-timeout-mode", default="dynamic", help="Timeout mode passed to diff_ast_mutate.py (dynamic|fixed)")
+    ap.add_argument("--mutate-timeout-factor", type=float, default=1.5)
+    ap.add_argument("--mutate-timeout-constant", type=float, default=15.0)
     ap.add_argument("--mutate-total-timeout", type=float, default=DEFAULT_STEP_TIMEOUTS["diff_ast_mutate_total"])
     ap.add_argument("--overall-budget", type=float, default=DEFAULT_OVERALL_BUDGET_SEC)
     ap.add_argument("--json-out", help="Write JSON Schema v1 report to this path")
@@ -1199,6 +1224,9 @@ def main(argv: list[str] | None = None) -> int:
         overall_budget=ns.overall_budget,
         mutate_workers=ns.mutate_workers,
         mutate_cache_dir=Path(ns.mutate_cache_dir) if ns.mutate_cache_dir else None,
+        mutate_timeout_mode=ns.mutate_timeout_mode,
+        mutate_timeout_factor=ns.mutate_timeout_factor,
+        mutate_timeout_constant=ns.mutate_timeout_constant,
     )
     if ns.json_out:
         out_p = Path(ns.json_out)

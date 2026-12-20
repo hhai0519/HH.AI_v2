@@ -1,5 +1,5 @@
 {
-  "base_head": "4847fa2",
+  "base_head": "b7be180",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -578,16 +578,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 485,
-      "sha256": "6e3dfcf7bbf1a23f7361acb1dbe706cce0e9f5168a740abaef021c6fba680285"
+      "lines": 486,
+      "sha256": "2dd8246889e4bace7a33ee1752c41a382fc8cac10e1ccbabe9acd282e896c1b4"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 455,
-      "sha256": "876c1ca0461e9a910ea22110914f00e0c9873a7006949e0efaf9dab7c091f032"
+      "lines": 456,
+      "sha256": "fb4a72fcaf20ad4985b8da1ad6acaaee45a11ee38746ffe77b4bc333a4c784ee"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -630,7 +630,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "4549e7904a953d08fd96e2a6d3b89582783523f2a39b9651143bac30c67d85df"
+      "sha256": "3fab025981fc6f6bd0e459bad361555f552e71012cb08ae120551ef1fa2a11af"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -642,8 +642,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 267,
-      "sha256": "6a2ae76f7f442d90ed084f874d3407416176792203d73df3228c16b5196d28c0"
+      "lines": 269,
+      "sha256": "7626464fd5e532031e5cf267bbd191a9e53aa5aa0274c6f315ddf06484b3b0c0"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1152,8 +1152,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6554,
-      "sha256": "f90f9ea56e28a7da8fdfb2479cfcd88348388034058d2bb0d1a804fc04e616a6"
+      "lines": 6555,
+      "sha256": "670edfd99324c10e05b0d0c7d0f3b2f4f5c93ade80d077af652491019ff6667c"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -1177,8 +1177,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 3771,
-      "sha256": "8cf759dbaad0fa8b621c7b05d12e8c924edb772818be1ad04c6434a291dd09b8"
+      "lines": 3989,
+      "sha256": "35c16af8a20a2d60f49efd6ebbf6427cb32f0e675db0c5e226ba9580ca09ae00"
     },
     "scripts/audit_packet.py": {
       "fences": 0,
@@ -1371,8 +1371,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 3066,
-      "sha256": "cdabf654afaf0a18d44b1019fe4a34711314ee9959c3ee1fab5cfae599d4a8bf"
+      "lines": 3212,
+      "sha256": "cab1d09b658edf0c9e4ab109aed72a365f7c114a89be76df5546a0835e57714f"
     },
     "scripts/docker_verify.py": {
       "fences": 0,
@@ -1396,8 +1396,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 1217,
-      "sha256": "b978bbfbb1f4795643c92134c702374f713a221f1755e4c74294a209f8b6cc74"
+      "lines": 1245,
+      "sha256": "acd4ccf6d4e726a1678851d4776e7d7a53d4492e0d5a627b9077530a742478fb"
     },
     "scripts/execution_record.py": {
       "fences": 0,
@@ -1768,8 +1768,8 @@
         "# --- Fast In-Memory / Local Unit Tests (placed first per TD-153 (1)) ---",
         "# --- Slower Git / CLI / Subprocess Integration Tests ---"
       ],
-      "lines": 3623,
-      "sha256": "a0ebf58fd4fa57cb882b1e712f8182e0b623054d38e40f795eccf4a787c0417f"
+      "lines": 4033,
+      "sha256": "b9c29d72d48d091a1937dde9d36c38d5a55c8d9111256f4faae8b9813446ff0d"
     },
     "scripts/tests/test_audit_packet.py": {
       "fences": 0,
@@ -2151,8 +2151,8 @@
         "# --- Fast In-Memory Unit Tests for TD-144a / M2 / M3 / S5 (placed first for -x) ---",
         "# --- TD-136b (N1): Table-driven exit-2 precedence order lock matching diff_ast_mutate.py 1.1.0 ---"
       ],
-      "lines": 3421,
-      "sha256": "f35b0532e9ca599a5b277539a2bcf131b60cbacbcfe507ed8354a05a191ddb6a"
+      "lines": 3988,
+      "sha256": "bf88d303ebe2bb010f21ff47a2b900ab975c8c72bf1d70d78b100a5280e539e3"
     },
     "scripts/tests/test_docker_verify.py": {
       "fences": 0,
@@ -2200,8 +2200,8 @@
         "# --- Added-Lines Scan (S2) & TASKBOARD-RECORDS Fidelity Tests ---",
         "# --- Timeout Budget & End-to-End Pack Verification Tests ---"
       ],
-      "lines": 1138,
-      "sha256": "fb04664787125550a0bba38b6e892a08bf825e7f3f925916ccb6f1aaa0f42a30"
+      "lines": 1223,
+      "sha256": "faaba792bedce9741bb35b995e7d47da133d7eedfda380bf90bd39755c7ab587"
     },
     "scripts/tests/test_execution_record.py": {
       "fences": 0,
@@ -2948,7 +2948,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-20T06:45:04Z",
+  "generated_at": "2026-12-20T23:25:05Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

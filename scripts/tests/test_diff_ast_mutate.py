@@ -64,6 +64,540 @@ class FakeClock:
 # --- Fast In-Memory Unit Tests for TD-144a / M2 / M3 / S5 (placed first for -x) ---
 
 
+def test_td206_fast_unit_timeout_policy_and_formulas() -> None:
+    """Tests #1 & #2: resolve_timeout_policy, compute_dynamic_mutant_timeout, compute_confirm_timeout."""
+    assert dam.DEFAULT_PER_MUTANT_TIMEOUT == 300.0
+    assert dam.DEFAULT_TIMEOUT_MODE == "dynamic"
+    assert dam.DEFAULT_TIMEOUT_FACTOR == 1.5
+    assert dam.DEFAULT_TIMEOUT_CONSTANT == 15.0
+    assert dam.CONFIRM_MULTIPLIER == 2.0
+    assert dam.ENV_SLOW_RATIO_THRESHOLD == 2.5
+
+    assert dam.resolve_timeout_policy() == {"mode": "dynamic", "factor": 1.5, "constant": 15.0, "cap_sec": 300.0}
+    assert dam.resolve_timeout_policy(mode=" FIXED ", factor=2, constant=0, cap_sec=60) == {
+        "mode": "fixed", "factor": 2.0, "constant": 0.0, "cap_sec": 60.0
+    }
+
+    for kw in (
+        {"mode": 123},
+        {"mode": "bogus"},
+        {"factor": True},
+        {"factor": False},
+        {"factor": "1.5"},
+        {"factor": float("nan")},
+        {"factor": float("inf")},
+        {"factor": float("-inf")},
+        {"factor": 0.0},
+        {"factor": -1.0},
+        {"constant": True},
+        {"constant": -0.01},
+        {"constant": float("nan")},
+        {"cap_sec": False},
+        {"cap_sec": 0.0},
+        {"cap_sec": -5.0},
+        {"cap_sec": float("inf")},
+    ):
+        with pytest.raises(dam.ToolError) as ei:
+            dam.resolve_timeout_policy(**kw)  # type: ignore[arg-type]
+        assert ei.value.code == "INVALID_ARGS", f"expected INVALID_ARGS for {kw}, got {ei.value.code}"
+
+    # #2 dynamic formula + hard cap + fixed override + baseline_net validation
+    assert dam.compute_dynamic_mutant_timeout(0.0) == 15.0
+    assert dam.compute_dynamic_mutant_timeout(10.0) == 30.0
+    assert dam.compute_dynamic_mutant_timeout(250.0) == 300.0
+    assert dam.compute_dynamic_mutant_timeout(10.0, mode="fixed", cap_sec=42.0) == 42.0
+    for bad_net in (True, "x", -0.1, float("nan")):
+        with pytest.raises(dam.ToolError) as ei:
+            dam.compute_dynamic_mutant_timeout(bad_net)  # type: ignore[arg-type]
+        assert ei.value.code == "INVALID_ARGS", f"bad baseline_net_sec={bad_net!r}"
+
+    # N1 confirm timeout formula: both max() arms + cap clamp + fixed + validation
+    assert dam.compute_confirm_timeout(30.0, 25.0) == 105.0
+    assert dam.compute_confirm_timeout(40.0, 10.0) == 80.0
+    assert dam.compute_confirm_timeout(180.0, 180.0, cap_sec=300.0) == 300.0
+    assert dam.compute_confirm_timeout(10.0, 0.0, mode="fixed", cap_sec=42.0) == 42.0
+    with pytest.raises(dam.ToolError) as ei:
+        dam._validate_finite_float("x", 0.0)
+    assert ei.value.code == "INVALID_ARGS"
+    for bad_mt, bad_fr in ((0.0, 1.0), (-1.0, 1.0), (True, 1.0), (10.0, -0.1), (10.0, float("nan"))):
+        with pytest.raises(dam.ToolError) as ei:
+            dam.compute_confirm_timeout(bad_mt, bad_fr)  # type: ignore[arg-type]
+        assert ei.value.code == "INVALID_ARGS", f"bad confirm args=({bad_mt!r}, {bad_fr!r})"
+
+    # Direct _build_report checks for timeout_policy & env_slow defaults vs explicit override
+    r_custom = dam._build_report(
+        tool_sha="0" * 64, mode="run", scope={}, baseline={}, mutants_records=[],
+        skipped_nodes=0, invalid_count=0, stale_accepted=[], unnecessary_accepted=[],
+        exit_code=0, verdict="PASS", reason="OK",
+        timeout_policy={"mode": "fixed", "factor": 2.0, "constant": 0.0, "cap_sec": 60.0},
+        env_slow={"detected": True, "threshold": 2.5, "triggered_tuples": []},
+    )
+    assert r_custom["timeout_policy"]["mode"] == "fixed" and r_custom["env_slow"]["detected"] is True
+    r_def = dam._build_report(
+        tool_sha="0" * 64, mode="run", scope={}, baseline={}, mutants_records=[],
+        skipped_nodes=0, invalid_count=0, stale_accepted=[], unnecessary_accepted=[],
+        exit_code=0, verdict="PASS", reason="OK",
+    )
+    assert r_def["timeout_policy"]["mode"] == "dynamic" and r_def["env_slow"]["detected"] is False
+
+    # CLI invalid timeout args produce exit 2 JSON INVALID_ARGS
+    rc_bad = dam.main(["--files", "scripts/x.py", "--list", "--timeout-mode", "unknown"])
+    assert rc_bad == 2, f"expected exit 2 on invalid --timeout-mode, got {rc_bad}"
+
+
+def test_td206_fast_unit_multifile_baseline_errors_and_single_fast_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests #3, #4, #5: per-tuple baselines, baseline/total timeout failures, single-tuple clock invariance."""
+    repo = tmp_path / "repo_mf"
+    src_a = b"def fa(x: int) -> int:\n    return x + 1\n"
+    src_b = b"def fb(x: int) -> int:\n    return x + 2\n"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts/fa.py").write_bytes(src_a)
+    (repo / "scripts/fb.py").write_bytes(src_b)
+
+    tmap = tmp_path / "tmap_mf.json"
+    tmap.write_bytes(json.dumps({
+        "schema_version": 1,
+        "map": {
+            "scripts/fa.py": ["scripts/tests/test_fast.py"],
+            "scripts/fb.py": ["scripts/tests/test_slow.py"],
+        },
+    }).encode("utf-8"))
+
+    def _fake_iso(repo_arg, wp_arg, **kw) -> Path:
+        d = wp_arg / f"iso_{len(list(wp_arg.iterdir()))}"
+        (d / "scripts").mkdir(parents=True, exist_ok=True)
+        (d / "scripts/fa.py").write_bytes(src_a)
+        (d / "scripts/fb.py").write_bytes(src_b)
+        return d
+
+    monkeypatch.setattr(dam, "prepare_isolated_copy", _fake_iso)
+
+    # #3: Two distinct tuples -> measured once each (fractional timings test 3-decimal rounding)
+    cur_time = {"t": 100.0}
+
+    def _clk() -> float:
+        return cur_time["t"]
+
+    seen_calls: list[tuple[list[str], float, bool]] = []
+
+    def _stub_mf(cmd, cwd, timeout, env=None, merge_stderr=False):
+        cwd_p = Path(cwd)
+        is_mut = ((cwd_p / "scripts/fa.py").read_bytes() != src_a) or ((cwd_p / "scripts/fb.py").read_bytes() != src_b)
+        seen_calls.append((list(cmd), float(timeout), is_mut))
+        if not is_mut:
+            cur_time["t"] += 2.1234 if "scripts/tests/test_fast.py" in cmd else 40.1234
+            return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+        cur_time["t"] += 0.5
+        return bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+
+    monkeypatch.setattr(dam.bounded_process, "run_bounded", _stub_mf)
+    rc, rep = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/fa.py", "scripts/fb.py"],
+        test_cmd="{python} -m pytest -q {tests}", test_map_path=tmap,
+        workers=1, work_parent=tmp_path, monotonic_fn=_clk,
+    )
+    assert rc == 0, f"expected rc=0, got {rc} {rep['summary']}"
+    assert rep["baseline"]["per_file_elapsed_sec"] == {"scripts/fa.py": 2.123, "scripts/fb.py": 40.123}
+    assert rep["baseline"]["per_file_timeout_sec"] == {"scripts/fa.py": 18.1845, "scripts/fb.py": 75.1845}
+    assert rep["baseline"]["elapsed_sec"] == 42.247
+    assert rep["timeout_policy"] == {"mode": "dynamic", "factor": 1.5, "constant": 15.0, "cap_sec": 300.0}
+    base_calls = [c for c in seen_calls if not c[2]]
+    assert len(base_calls) == 2
+    by_file = {m["file"]: m["effective_timeout_sec"] for m in rep["mutants"]}
+    assert by_file == {"scripts/fa.py": 18.1845, "scripts/fb.py": 75.1845}
+    assert all(m["timeout_confirmed"] is False for m in rep["mutants"])
+
+    # #4a: Second tuple baseline fails -> BASELINE_FAILED with partial per_file_elapsed_sec
+    cur_time["t"] = 100.0
+
+    def _stub_b2_fail(cmd, cwd, timeout, env=None, merge_stderr=False):
+        if "scripts/tests/test_fast.py" in cmd:
+            cur_time["t"] += 2.1234
+            return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+        cur_time["t"] += 3.1234
+        return bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+
+    monkeypatch.setattr(dam.bounded_process, "run_bounded", _stub_b2_fail)
+    rc_bf, rep_bf = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/fa.py", "scripts/fb.py"],
+        test_cmd="{python} -m pytest -q {tests}", test_map_path=tmap,
+        workers=1, work_parent=tmp_path, monotonic_fn=_clk,
+    )
+    assert rc_bf == 2 and rep_bf["summary"]["reason"] == "BASELINE_FAILED"
+    assert rep_bf["baseline"]["per_file_elapsed_sec"] == {"scripts/fa.py": 2.123, "scripts/fb.py": 3.123}
+    assert rep_bf["baseline"]["elapsed_sec"] == 5.247
+    assert all(m["status"] == "NOT_RUN" and m["timeout_confirmed"] is False for m in rep_bf["mutants"])
+
+    # Baseline timeout (rc=0, launch_error=None, timed_out=True) -> BASELINE_FAILED
+    monkeypatch.setattr(
+        dam.bounded_process, "run_bounded",
+        lambda cmd, cwd, timeout, env=None, merge_stderr=False: (
+            bounded_process.BoundedResult(0, True, None, b"", b"", bounded_process.KILL_TREE_SIGNALLED)
+        ),
+    )
+    rc_bto, rep_bto = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/fa.py", "scripts/fb.py"],
+        test_cmd="{python} -m pytest -q {tests}", test_map_path=tmap,
+        workers=1, work_parent=tmp_path, monotonic_fn=_clk,
+    )
+    assert rc_bto == 2 and rep_bto["summary"]["reason"] == "BASELINE_FAILED"
+    assert rep_bto["baseline"]["timed_out"] is True
+
+    # #4b: Total timeout exceeded between tuple 0 and tuple 1 -> TOTAL_TIMEOUT_EXCEEDED
+    cur_time["t"] = 100.0
+    tt_calls = {"n": 0}
+
+    def _stub_tt(cmd, cwd, timeout, env=None, merge_stderr=False):
+        tt_calls["n"] += 1
+        cur_time["t"] += 10.1234
+        return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+
+    monkeypatch.setattr(dam.bounded_process, "run_bounded", _stub_tt)
+    rc_tt, rep_tt = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/fa.py", "scripts/fb.py"],
+        test_cmd="{python} -m pytest -q {tests}", test_map_path=tmap,
+        total_timeout=5.0, workers=1, work_parent=tmp_path, monotonic_fn=_clk,
+    )
+    assert tt_calls["n"] == 1
+    assert rc_tt == 2 and rep_tt["summary"]["reason"] == "TOTAL_TIMEOUT_EXCEEDED"
+    assert rep_tt["baseline"]["executed"] is True and rep_tt["baseline"]["timed_out"] is False
+    assert rep_tt["baseline"]["elapsed_sec"] == 10.123
+    assert all(m["status"] == "NOT_RUN" for m in rep_tt["mutants"])
+
+    # Exact boundary (clock() - run_start == total_timeout, NOT >) runs tuple 1
+    cur_time["t"] = 100.0
+    tt_calls["n"] = 0
+    monkeypatch.setattr(
+        dam.bounded_process, "run_bounded",
+        lambda cmd, cwd, timeout, env=None, merge_stderr=False: (
+            tt_calls.__setitem__("n", tt_calls["n"] + 1)
+            or cur_time.__setitem__("t", cur_time["t"] + 10.0)
+            or bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+        ),
+    )
+    rc_eq, _rep_eq = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/fa.py", "scripts/fb.py"],
+        test_cmd="{python} -m pytest -q {tests}", test_map_path=tmap,
+        total_timeout=10.0, workers=1, work_parent=tmp_path, monotonic_fn=_clk,
+    )
+    assert rc_eq == 2 and tt_calls["n"] == 2
+
+    # #5: Single-tuple shared map keeps exact same clock() call count as no-map
+    tmap_same = tmp_path / "tmap_same.json"
+    tmap_same.write_bytes(json.dumps({
+        "schema_version": 1,
+        "map": {"scripts/fa.py": ["scripts/tests/test_fast.py"], "scripts/fb.py": ["scripts/tests/test_fast.py"]},
+    }).encode("utf-8"))
+    clk_counts: list[int] = []
+    for tm in (None, tmap_same):
+        cnt = {"n": 0}
+
+        def _counting_clk() -> float:
+            cnt["n"] += 1
+            return float(cnt["n"]) * 0.1
+
+        monkeypatch.setattr(
+            dam.bounded_process, "run_bounded",
+            lambda cmd, cwd, timeout, env=None, merge_stderr=False: (
+                bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+                if ((Path(cwd) / "scripts/fa.py").read_bytes() == src_a and (Path(cwd) / "scripts/fb.py").read_bytes() == src_b)
+                else bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+            ),
+        )
+        rc_s, _ = dam.execute_mutation_run(
+            repo=repo, scope_kind="files", explicit_files=["scripts/fa.py", "scripts/fb.py"],
+            test_cmd="{python} -m pytest -q {tests}", test_map_path=tm,
+            workers=1, work_parent=tmp_path, monotonic_fn=_counting_clk,
+        )
+        assert rc_s == 0
+        clk_counts.append(cnt["n"])
+    assert clk_counts[0] == clk_counts[1], f"single-tuple map added extra clock() calls: {clk_counts}"
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_td206_n1_timeout_confirmation_seq_and_pool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, workers: int) -> None:
+    """Tests #15 & #16 (seq + pool): fresh baseline, confirm_timeout=105, env_slow, caching, error exits."""
+    repo = tmp_path / f"repo_n1_w{workers}"
+    src_b = b"def fn(x: int) -> bool:\n    return x == 1\n"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts/fn.py").write_bytes(src_b)
+    muts, _, _ = dam.collect_mutants_for_file("scripts/fn.py", src_b, None)
+    assert len(muts) >= 2
+
+    def _fake_iso(repo_arg, wp_arg, **kw) -> Path:
+        d = wp_arg / f"iso_n1_{len(list(wp_arg.iterdir()))}"
+        (d / "scripts").mkdir(parents=True, exist_ok=True)
+        (d / "scripts/fn.py").write_bytes(src_b)
+        return d
+
+    monkeypatch.setattr(dam, "prepare_isolated_copy", _fake_iso)
+    # Use 2 mutants so workers=2 genuinely takes pool path
+    two_muts = muts[:2]
+    monkeypatch.setattr(dam, "collect_mutants_for_file", lambda rel, b, fl: (two_muts, 0, 0))
+    m0_bytes = src_b[:two_muts[0].start_byte] + two_muts[0].replacement_bytes + src_b[two_muts[0].end_byte:]
+
+    # #15: net=10 -> m_timeout=30; mutant 0 needs 40s; fresh_net=25 -> confirm_timeout=105 -> SURVIVED!
+    lock = dam.threading.Lock()
+    state = {"t": 0.0, "base_calls": 0, "m0_timeouts": []}
+
+    def _clk() -> float:
+        with lock:
+            return state["t"]
+
+    def _stub_15(cmd, cwd, timeout, env=None, merge_stderr=False):
+        cur = (Path(cwd) / "scripts/fn.py").read_bytes()
+        with lock:
+            if cur == src_b:
+                state["base_calls"] += 1
+                state["t"] += 10.0 if state["base_calls"] == 1 else 25.1234
+                return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+            if cur == m0_bytes:
+                state["m0_timeouts"].append(float(timeout))
+                if timeout < 40.0:
+                    return bounded_process.BoundedResult(None, True, None, b"", b"", bounded_process.KILL_TREE_SIGNALLED)
+                return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+            return bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+
+    monkeypatch.setattr(dam.bounded_process, "run_bounded", _stub_15)
+    rc15, rep15 = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/fn.py"],
+        test_cmd="dummy", workers=workers, total_timeout=500.0, work_parent=tmp_path, monotonic_fn=_clk,
+    )
+    assert rc15 == 1, f"expected SURVIVED rc=1, got {rc15} {rep15['summary']}"
+    assert state["m0_timeouts"] == [30.0, 105.369], f"unexpected timeouts: {state['m0_timeouts']}"
+    assert state["base_calls"] == 2
+    assert rep15["summary"]["survived"] == 1 and rep15["summary"]["caught_timeout"] == 0
+    assert rep15["env_slow"]["detected"] is True
+    assert rep15["env_slow"]["triggered_tuples"][0]["ratio"] == 2.512
+    m0_rec = next(m for m in rep15["mutants"] if m["id"] == two_muts[0].id)
+    assert m0_rec["status"] == "SURVIVED"
+    assert m0_rec["effective_timeout_sec"] == 30.0
+    assert m0_rec["timeout_confirmed"] is True
+    assert m0_rec["retried_single_threaded"] is True
+    assert m0_rec["confirm_timeout_sec"] == 105.369
+    assert m0_rec["fresh_baseline_sec"] == 25.123
+
+    # #16: Both mutants truly stuck -> CAUGHT_TIMEOUT, fresh baseline measured ONCE, timeouts [30.0, 105.0] each
+    state2 = {"t": 0.0, "base_calls": 0, "m_timeouts": {two_muts[0].id: [], two_muts[1].id: []}}
+    m1_bytes = src_b[:two_muts[1].start_byte] + two_muts[1].replacement_bytes + src_b[two_muts[1].end_byte:]
+
+    def _clk2() -> float:
+        with lock:
+            return state2["t"]
+
+    def _stub_16(cmd, cwd, timeout, env=None, merge_stderr=False):
+        cur = (Path(cwd) / "scripts/fn.py").read_bytes()
+        with lock:
+            if cur == src_b:
+                state2["base_calls"] += 1
+                state2["t"] += 10.0 if state2["base_calls"] == 1 else 25.0
+                return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+            mid = two_muts[0].id if cur == m0_bytes else two_muts[1].id
+            state2["m_timeouts"][mid].append(float(timeout))
+            return bounded_process.BoundedResult(None, True, None, b"", b"", bounded_process.KILL_TREE_SIGNALLED)
+
+    monkeypatch.setattr(dam.bounded_process, "run_bounded", _stub_16)
+    rc16, rep16 = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/fn.py"],
+        test_cmd="dummy", workers=workers, total_timeout=500.0, work_parent=tmp_path, monotonic_fn=_clk2,
+    )
+    assert rc16 == 0 and rep16["summary"]["caught_timeout"] == 2
+    assert state2["base_calls"] == 2, f"fresh baseline must be cached per tuple, got {state2['base_calls']} base calls"
+    assert state2["m_timeouts"][two_muts[0].id] == [30.0, 105.0]
+    assert state2["m_timeouts"][two_muts[1].id] == [30.0, 105.0]
+
+    # Confirmation env_slow boundary: 2.4 -> False, exact 2.5 -> True, orig_net == 0.0 -> False
+    for init_s, fresh_s, want_slow in ((10.0, 24.0, False), (10.0, 25.0, True), (0.0, 5.0, False)):
+        st_es = {"t": 0.0, "base_calls": 0}
+
+        def _clk_es() -> float:
+            with lock:
+                return st_es["t"]
+
+        def _stub_es(cmd, cwd, timeout, env=None, merge_stderr=False):
+            cur = (Path(cwd) / "scripts/fn.py").read_bytes()
+            with lock:
+                if cur == src_b:
+                    st_es["base_calls"] += 1
+                    st_es["t"] += init_s if st_es["base_calls"] == 1 else fresh_s
+                    return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+                if cur == m0_bytes and timeout < 40.0:
+                    return bounded_process.BoundedResult(None, True, None, b"", b"", bounded_process.KILL_TREE_SIGNALLED)
+                return bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+
+        monkeypatch.setattr(dam.bounded_process, "run_bounded", _stub_es)
+        rc_es, rep_es = dam.execute_mutation_run(
+            repo=repo, scope_kind="files", explicit_files=["scripts/fn.py"],
+            test_cmd="dummy", workers=workers, total_timeout=500.0, work_parent=tmp_path, monotonic_fn=_clk_es,
+        )
+        assert rc_es == 0 and rep_es["env_slow"]["detected"] is want_slow
+
+    # Confirmation fresh baseline failure (rc/launch_error/timed_out) -> BASELINE_FAILED & post-fresh TOTAL_TIMEOUT_EXCEEDED
+    for mode_err, want_reason in (
+        ("fresh_fail", "BASELINE_FAILED"),
+        ("fresh_launch", "BASELINE_FAILED"),
+        ("fresh_timeout", "BASELINE_FAILED"),
+        ("fresh_total_to", "TOTAL_TIMEOUT_EXCEEDED"),
+    ):
+        st_er = {"t": 0.0, "base_calls": 0}
+
+        def _clk_er() -> float:
+            with lock:
+                return st_er["t"]
+
+        def _stub_er(cmd, cwd, timeout, env=None, merge_stderr=False, _me=mode_err):
+            cur = (Path(cwd) / "scripts/fn.py").read_bytes()
+            with lock:
+                if cur == src_b:
+                    st_er["base_calls"] += 1
+                    if st_er["base_calls"] == 2:
+                        if _me == "fresh_fail":
+                            return bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+                        if _me == "fresh_launch":
+                            return bounded_process.BoundedResult(0, False, "ENOENT", b"", b"", bounded_process.KILL_NOT_NEEDED)
+                        if _me == "fresh_timeout":
+                            return bounded_process.BoundedResult(0, True, None, b"", b"", bounded_process.KILL_TREE_SIGNALLED)
+                        st_er["t"] += 200.0
+                    return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+                if cur == m0_bytes:
+                    return bounded_process.BoundedResult(None, True, None, b"", b"", bounded_process.KILL_TREE_SIGNALLED)
+                return bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+
+        monkeypatch.setattr(dam.bounded_process, "run_bounded", _stub_er)
+        rc_er, rep_er = dam.execute_mutation_run(
+            repo=repo, scope_kind="files", explicit_files=["scripts/fn.py"],
+            test_cmd="dummy", workers=workers, total_timeout=100.0, work_parent=tmp_path, monotonic_fn=_clk_er,
+        )
+        assert rc_er == 2 and rep_er["summary"]["reason"] == want_reason
+        assert len(rep_er["mutants"]) == 2
+        assert any(m["status"] == "NOT_RUN" for m in rep_er["mutants"])
+
+
+def test_td206_fast_unit_confirm_checkpoint_accept_and_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify seq checkpoint deferral during confirmation, sha integrity, unnecessary_accepted, and _perr recovery."""
+    repo = tmp_path / "repo_cp_n1"
+    src_b = b"def fn(a: int, b: int) -> bool:\n    if a == 1 and b > 0:\n        return True\n    return False\n"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / "scripts/fn.py").write_bytes(src_b)
+    muts, _, _ = dam.collect_mutants_for_file("scripts/fn.py", src_b, None)
+    assert len(muts) >= 5
+    five = muts[:5]
+    m0, m1, m2, m3, m4 = five
+    mut_bytes = {m.id: src_b[:m.start_byte] + m.replacement_bytes + src_b[m.end_byte:] for m in five}
+    by_bytes = {v: k for k, v in mut_bytes.items()}
+    monkeypatch.setattr(dam, "collect_mutants_for_file", lambda rel, b, fl: (five, 0, 0))
+
+    def _fake_iso(repo_arg, wp_arg, **kw) -> Path:
+        d = wp_arg / f"iso_cp_{len(list(wp_arg.iterdir()))}"
+        (d / "scripts").mkdir(parents=True, exist_ok=True)
+        (d / "scripts/fn.py").write_bytes(src_b)
+        return d
+
+    monkeypatch.setattr(dam, "prepare_isolated_copy", _fake_iso)
+    accept_p = tmp_path / "accept.json"
+    accept_p.write_bytes(json.dumps({
+        "schema_version": 1,
+        "accepted": [
+            {"id": m0.id, "reason": "r0", "batch": "B0"},
+            {"id": m1.id, "reason": "r1", "batch": "B1"},
+        ],
+    }).encode("utf-8"))
+    cp_dir = tmp_path / "cp_store"
+    cp_dir.mkdir()
+
+    # Run 0 (seed): m0 caught (accepted), m1 survived (accepted), m2 timeout->caught, m3 caught, m4 caught
+    cp_writes: list[tuple[str, bool, bool]] = []
+    orig_append = dam.append_checkpoint_record
+
+    def _spy_append(cp_d, ck_key, *, mutant_id, original_sha256, mutated_sha256, record):
+        cp_writes.append((mutant_id, bool(record["timeout_confirmed"]), bool(record["retried_single_threaded"])))
+        return orig_append(cp_d, ck_key, mutant_id=mutant_id, original_sha256=original_sha256, mutated_sha256=mutated_sha256, record=record)
+
+    monkeypatch.setattr(dam, "append_checkpoint_record", _spy_append)
+    m2_seen = {"n": 0}
+
+    def _stub_seed(cmd, cwd, timeout, env=None, merge_stderr=False):
+        cur = (Path(cwd) / "scripts/fn.py").read_bytes()
+        if cur == src_b:
+            return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+        mid = by_bytes[cur]
+        if mid == m1.id:
+            return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+        if mid == m2.id:
+            m2_seen["n"] += 1
+            if m2_seen["n"] == 1:
+                return bounded_process.BoundedResult(None, True, None, b"", b"", bounded_process.KILL_TREE_SIGNALLED)
+        return bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+
+    monkeypatch.setattr(dam.bounded_process, "run_bounded", _stub_seed)
+    rc0, rep0 = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/fn.py"],
+        test_cmd="dummy", accept_path=accept_p, checkpoint_dir=cp_dir,
+        workers=1, work_parent=tmp_path, monotonic_fn=FakeClock([0.0], tail_step=0.1),
+    )
+    assert rc0 == 0
+    assert [w[0] for w in cp_writes] == [m0.id, m1.id, m3.id, m4.id, m2.id]
+    assert cp_writes[3] == (m4.id, False, False)
+    assert cp_writes[4] == (m2.id, True, True)
+    ck_key = rep0["checkpoint"]["checkpoint_key"]
+    expected_hashes = {m.id: (dam._sha256_bytes(src_b), dam._sha256_bytes(mut_bytes[m.id])) for m in five}
+    reloaded = dam.load_checkpoint_records(cp_dir, ck_key, rep0["tool_sha256"], expected_hashes)
+    assert len(reloaded) == 5
+    assert reloaded[m2.id]["timeout_confirmed"] is True and reloaded[m2.id]["retried_single_threaded"] is True
+
+    # Keep only m0, m1, m3 lines in checkpoint JSONL for Subcases A and B
+    jsonl_p = cp_dir / f"{ck_key}.jsonl"
+    kept_bytes = b"\n".join(
+        ln for ln in jsonl_p.read_bytes().splitlines()
+        if json.loads(ln.decode("utf-8"))["mutant_id"] in (m0.id, m1.id, m3.id)
+    ) + b"\n"
+
+    # Subcase A: resumed seq run completes confirmation -> unnecessary_accepted == [m0.id]
+    jsonl_p.write_bytes(kept_bytes)
+    m2_seen["n"] = 0
+    rc_a, rep_a = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/fn.py"],
+        test_cmd="dummy", accept_path=accept_p, checkpoint_dir=cp_dir,
+        workers=1, work_parent=tmp_path, monotonic_fn=FakeClock([0.0], tail_step=0.1),
+    )
+    assert rc_a == 0 and len(rep_a["mutants"]) == 5
+    assert rep_a["unnecessary_accepted"] == [m0.id]
+    by_id_a = {r["id"]: r for r in rep_a["mutants"]}
+    assert by_id_a[m2.id]["timeout_confirmed"] is True and by_id_a[m4.id]["timeout_confirmed"] is False
+
+    # Subcase B: fresh baseline fails on m4 after m2 ran round-1 caught -> _perr keeps m0/m1/m3/m2 and marks m4 NOT_RUN
+    jsonl_p.write_bytes(kept_bytes)
+    base_calls_b = {"n": 0}
+
+    def _stub_perr(cmd, cwd, timeout, env=None, merge_stderr=False):
+        cur = (Path(cwd) / "scripts/fn.py").read_bytes()
+        if cur == src_b:
+            base_calls_b["n"] += 1
+            if base_calls_b["n"] == 2:
+                return bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+            return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+        mid = by_bytes[cur]
+        if mid == m4.id:
+            return bounded_process.BoundedResult(None, True, None, b"", b"", bounded_process.KILL_TREE_SIGNALLED)
+        return bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
+
+    monkeypatch.setattr(dam.bounded_process, "run_bounded", _stub_perr)
+    rc_b, rep_b = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/fn.py"],
+        test_cmd="dummy", accept_path=accept_p, checkpoint_dir=cp_dir,
+        workers=1, work_parent=tmp_path, monotonic_fn=FakeClock([0.0], tail_step=0.1),
+    )
+    assert rc_b == 2 and rep_b["summary"]["reason"] == "BASELINE_FAILED"
+    assert len(rep_b["mutants"]) == 5
+    assert rep_b["unnecessary_accepted"] == [m0.id]
+    by_id_b = {r["id"]: r for r in rep_b["mutants"]}
+    assert by_id_b[m0.id]["status"] == "CAUGHT"
+    assert by_id_b[m1.id]["status"] == "ACCEPTED"
+    assert by_id_b[m2.id]["status"] == "CAUGHT"
+    assert by_id_b[m3.id]["status"] == "CAUGHT"
+    assert by_id_b[m4.id]["status"] == "NOT_RUN"
+
+
 def test_td144b_fast_unit_parse_unified_diff_u0_vs_u3_and_bm4_deletion() -> None:
     """A2/B-M4: -U0 and -U3 parse identically, ignoring context lines while anchoring pure deletions."""
     u3_mod = (
@@ -838,6 +1372,10 @@ def test_td144a_fast_unit_cache_key_store_load_and_build_report(tmp_path: Path) 
     assert dam.compute_cache_key(**{**kw, "test_map_bytes": b"x"}) != dam.compute_cache_key(**{**kw, "test_map_bytes": b"y"})  # type: ignore[arg-type]
     assert dam.compute_cache_key(**{**kw, "accept_bytes": b"x"}) != dam.compute_cache_key(**{**kw, "accept_bytes": b"y"})  # type: ignore[arg-type]
     assert dam.compute_cache_key(**{**kw, "caller_tool_sha": ""}) != k0  # type: ignore[arg-type]
+    # #7: Timeout policy bound into cache key; runtime elapsed NOT in key signature
+    assert dam.compute_cache_key(**{**kw, "timeout_mode": "fixed"}) != k0  # type: ignore[arg-type]
+    assert dam.compute_cache_key(**{**kw, "timeout_factor": 2.0}) != k0  # type: ignore[arg-type]
+    assert dam.compute_cache_key(**{**kw, "timeout_constant": 30.0}) != k0  # type: ignore[arg-type]
 
     # _build_report checks
     rep = dam._build_report(
@@ -1175,7 +1713,7 @@ def test_td144a_fast_unit_execute_pool_cache_and_errors(tmp_path: Path, monkeypa
         mp.setattr(dam, "collect_mutants_for_file", lambda rel, b, fl: (raw_three[:3], 0, 0))
         # Boundary test: retry check at exact clock() - run_start == 1.0 (total_timeout=1.0) MUST NOT abort; next retry check 1.5 > 1.0 DOES abort!
         # Shifted +10.0 so clock() - run_start != clock() + run_start!
-        clk_rt = FakeClock([10.0, 10.0, 10.1, 10.1, 10.2, 10.2, 10.3, 10.3, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 11.0, 11.0, 11.12349, 11.5], tail_step=0.1)
+        clk_rt = FakeClock([10.0, 10.0, 10.1, 10.1, 10.2, 10.2, 10.3, 10.3, 10.4, 10.5, 10.6, 10.7, 10.8, 10.9, 11.0, 11.0, 11.0, 11.0, 11.0, 11.12349, 11.5], tail_step=0.1)
         rc_rt, rep_rt = dam.execute_mutation_run(
             repo=repo, scope_kind="files", explicit_files=["scripts/mfn.py"],
             test_cmd="dummy", workers=2, total_timeout=1.0, work_parent=tmp_path, monotonic_fn=clk_rt,
@@ -1459,17 +1997,21 @@ def test_td144a_m2_parallel_timeout_retry_same_timeout_and_errors(tmp_path: Path
     # Use deterministic FakeClock (also covers _DEFAULT_MONOTONIC usage)
     clk = FakeClock([10.0], tail_step=0.1)
 
-    seen_timeouts: list[tuple[str, float]] = []
+    seen_timeouts: list[tuple[str, float, bool]] = []
+    seen_slots: list[tuple[str, str | None, str | None, bool]] = []
     stub_lock = threading.Lock()
     triggered = {"done": False}
 
     def _stub_contention_timeout(cmd, cwd, timeout, env=None, merge_stderr=False):
-        with stub_lock:
-            seen_timeouts.append((Path(cwd).name, float(timeout)))
         content = (Path(cwd) / "scripts/mfn.py").read_bytes()
-        if content == src_b:
+        is_base = content == src_b
+        bt_val = next((cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--basetemp" and i + 1 < len(cmd)), None)
+        with stub_lock:
+            seen_timeouts.append((Path(cwd).name, float(timeout), is_base))
+            seen_slots.append((str(cwd), bt_val, (env or {}).get("TEMP"), is_base))
+        if is_base:
             return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
-        # Mutant in work slot: first mutant execution times out; single-threaded retry in slot 0 catches it!
+        # Mutant in work slot: first mutant execution times out; single-threaded confirmation in slot 0 catches it!
         with stub_lock:
             if not triggered["done"]:
                 triggered["done"] = True
@@ -1483,6 +2025,7 @@ def test_td144a_m2_parallel_timeout_retry_same_timeout_and_errors(tmp_path: Path
         explicit_files=["scripts/mfn.py"],
         test_cmd="dummy",
         per_mutant_timeout=42.0,
+        timeout_mode="fixed",
         total_timeout=500.0,
         workers=2,
         work_parent=tmp_path,
@@ -1490,11 +2033,32 @@ def test_td144a_m2_parallel_timeout_retry_same_timeout_and_errors(tmp_path: Path
     )
     assert rc == 0
     assert rep["summary"]["caught"] == rep["summary"]["total"] and rep["summary"]["caught_timeout"] == 0
-    assert any(m["retried_single_threaded"] is True for m in rep["mutants"])
-    # M2 CRITICAL INVARIANT: every mutant & retry uses EXACT per_mutant_timeout (42.0), NEVER 1.5x (63.0)
-    mutant_timeouts = [t for _cwd, t in seen_timeouts[1:]]
+    assert any(m["retried_single_threaded"] is True and m["timeout_confirmed"] is True for m in rep["mutants"])
+    # Fixed mode invariant: every mutant & retry uses EXACT cap_sec (42.0), NEVER 1.5x (63.0)
+    mutant_timeouts = [t for _cwd, t, is_base in seen_timeouts if not is_base]
     assert all(t == 42.0 for t in mutant_timeouts), f"Expected exact 42.0 timeouts, got {mutant_timeouts}"
+    # Confirmation fresh-baseline and retry MUST execute in slot 0 (same cwd, --basetemp, TEMP as initial baseline)
+    base_slots = [s[:3] for s in seen_slots if s[3]]
+    assert len(base_slots) == 2 and base_slots[1] == base_slots[0]
+    assert seen_slots[-1][:3] == base_slots[0]
 
+    # Dynamic mode invariant (#6): round-1 uses 15.15 (net=0.1*1.5+15), confirmation uses 2.0*15.15=30.3
+    seen_timeouts.clear()
+    triggered["done"] = False
+    rc_dyn, rep_dyn = dam.execute_mutation_run(
+        repo=repo,
+        scope_kind="files",
+        explicit_files=["scripts/mfn.py"],
+        test_cmd="dummy",
+        per_mutant_timeout=300.0,
+        timeout_mode="dynamic",
+        total_timeout=500.0,
+        workers=2,
+        work_parent=tmp_path,
+        monotonic_fn=FakeClock([10.0], tail_step=0.1),
+    )
+    assert rc_dyn == 0
+    assert any(m["timeout_confirmed"] is True and m["confirm_timeout_sec"] == 30.3 for m in rep_dyn["mutants"])
     # 2. Both parallel and single-threaded retry time out -> CAUGHT_TIMEOUT, retried_single_threaded=True
     def _stub_dual_timeout(cmd, cwd, timeout, env=None, merge_stderr=False):
         if (Path(cwd) / "scripts/mfn.py").read_bytes() == src_b:
@@ -1746,14 +2310,17 @@ def test_monkeypatched_timeouts_restore_launch_accept_and_summary_contract(tmp_p
 
     recorded_cmds: list[list[str]] = []
 
-    def mixed_run(cmd, *a, **kw):
+    m0_b = src_bytes[:muts[0].start_byte] + muts[0].replacement_bytes + src_bytes[muts[0].end_byte:]
+    m1_b = src_bytes[:muts[1].start_byte] + muts[1].replacement_bytes + src_bytes[muts[1].end_byte:]
+
+    def mixed_run(cmd, cwd, *a, **kw):
         recorded_cmds.append(list(cmd))
-        n = len(recorded_cmds)
-        if n == 1:
+        cur_b = (Path(cwd) / "scripts/f.py").read_bytes()
+        if cur_b == src_bytes:
             return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
-        if n == 2:
+        if cur_b == m0_b:
             return bounded_process.BoundedResult(None, True, None, b"", b"", bounded_process.KILL_TREE_SIGNALLED)
-        if n == 3:
+        if cur_b == m1_b:
             return bounded_process.BoundedResult(1, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
         return bounded_process.BoundedResult(0, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
 

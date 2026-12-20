@@ -24,6 +24,7 @@ import hashlib
 import importlib.metadata
 import json
 import locale
+import math
 import os
 import platform
 import queue
@@ -53,11 +54,86 @@ TOOL_VERSION = "1.3.0"
 SCHEMA_VERSION = 1
 
 DEFAULT_MAX_MUTANTS = 120
-DEFAULT_PER_MUTANT_TIMEOUT = 60.0
+DEFAULT_PER_MUTANT_TIMEOUT = 300.0
 DEFAULT_TOTAL_TIMEOUT = 900.0
 DEFAULT_BASELINE_TIMEOUT = 120.0
+DEFAULT_TIMEOUT_MODE = "dynamic"
+VALID_TIMEOUT_MODES: frozenset[str] = frozenset({"dynamic", "fixed"})
+DEFAULT_TIMEOUT_FACTOR = 1.5
+DEFAULT_TIMEOUT_CONSTANT = 15.0
+CONFIRM_MULTIPLIER = 2.0
+ENV_SLOW_RATIO_THRESHOLD = 2.5
 MAX_WORKERS_HARD_CAP = 8
 _DEFAULT_MONOTONIC: Callable[[], float] = time.monotonic
+
+
+def _validate_finite_float(name: str, value: float, *, allow_zero: bool = False) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ToolError("INVALID_ARGS", f"{name} must be a finite number")
+    fval = float(value)
+    if not math.isfinite(fval):
+        raise ToolError("INVALID_ARGS", f"{name} must be finite")
+    if allow_zero:
+        if fval < 0.0:
+            raise ToolError("INVALID_ARGS", f"{name} must be >= 0")
+    elif fval <= 0.0:
+        raise ToolError("INVALID_ARGS", f"{name} must be > 0")
+    return fval
+
+
+def resolve_timeout_policy(
+    mode: str = DEFAULT_TIMEOUT_MODE,
+    factor: float = DEFAULT_TIMEOUT_FACTOR,
+    constant: float = DEFAULT_TIMEOUT_CONSTANT,
+    cap_sec: float = DEFAULT_PER_MUTANT_TIMEOUT,
+) -> dict[str, Any]:
+    """Validate and normalize timeout policy parameters fail-closed (TD-206)."""
+    if not isinstance(mode, str):
+        raise ToolError("INVALID_ARGS", "--timeout-mode must be 'dynamic' or 'fixed'")
+    norm_mode = mode.strip().lower()
+    if norm_mode not in VALID_TIMEOUT_MODES:
+        raise ToolError("INVALID_ARGS", f"invalid --timeout-mode: {mode!r}")
+    return {
+        "mode": norm_mode,
+        "factor": _validate_finite_float("--timeout-factor", factor, allow_zero=False),
+        "constant": _validate_finite_float("--timeout-constant", constant, allow_zero=True),
+        "cap_sec": _validate_finite_float("--per-mutant-timeout", cap_sec, allow_zero=False),
+    }
+
+
+def compute_dynamic_mutant_timeout(
+    baseline_net_sec: float,
+    *,
+    mode: str = DEFAULT_TIMEOUT_MODE,
+    factor: float = DEFAULT_TIMEOUT_FACTOR,
+    constant: float = DEFAULT_TIMEOUT_CONSTANT,
+    cap_sec: float = DEFAULT_PER_MUTANT_TIMEOUT,
+) -> float:
+    """Compute round-1 per-mutant timeout (Stryker formula with hard cap; TD-206)."""
+    pol = resolve_timeout_policy(mode=mode, factor=factor, constant=constant, cap_sec=cap_sec)
+    net = _validate_finite_float("baseline_net_sec", baseline_net_sec, allow_zero=True)
+    if pol["mode"] == "fixed":
+        return float(pol["cap_sec"])
+    return float(min(pol["cap_sec"], pol["factor"] * net + pol["constant"]))
+
+
+def compute_confirm_timeout(
+    m_timeout: float,
+    fresh_baseline_sec: float,
+    *,
+    mode: str = DEFAULT_TIMEOUT_MODE,
+    factor: float = DEFAULT_TIMEOUT_FACTOR,
+    constant: float = DEFAULT_TIMEOUT_CONSTANT,
+    cap_sec: float = DEFAULT_PER_MUTANT_TIMEOUT,
+) -> float:
+    """Compute timeout-confirmation rerun budget (M-261220-1650-SO-1 N1)."""
+    pol = resolve_timeout_policy(mode=mode, factor=factor, constant=constant, cap_sec=cap_sec)
+    mt = _validate_finite_float("m_timeout", m_timeout, allow_zero=False)
+    fresh = _validate_finite_float("fresh_baseline_sec", fresh_baseline_sec, allow_zero=True)
+    if pol["mode"] == "fixed":
+        return float(pol["cap_sec"])
+    fresh_dyn = pol["factor"] * fresh + pol["constant"]
+    return float(min(pol["cap_sec"], CONFIRM_MULTIPLIER * max(mt, fresh_dyn)))
 
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 LOCKFILE_NAMES: tuple[str, ...] = ("uv.lock", "requirements.txt", "pyproject.toml")
@@ -1277,6 +1353,9 @@ def compute_cache_key(
     max_mutants: int,
     per_mutant_timeout: float,
     include_globs: list[str],
+    timeout_mode: str = DEFAULT_TIMEOUT_MODE,
+    timeout_factor: float = DEFAULT_TIMEOUT_FACTOR,
+    timeout_constant: float = DEFAULT_TIMEOUT_CONSTANT,
     exclude_globs: list[str],
     tool_sha: str,
     caller_tool_sha: str,
@@ -1302,6 +1381,9 @@ def compute_cache_key(
         "test_cmd": norm_cmd,
         "max_mutants": max_mutants,
         "per_mutant_timeout": float(per_mutant_timeout),
+        "timeout_mode": str(timeout_mode),
+        "timeout_factor": float(timeout_factor),
+        "timeout_constant": float(timeout_constant),
         "include_globs": sorted(include_globs),
         "exclude_globs": sorted(exclude_globs),
         "tool_sha256": tool_sha,
@@ -1955,6 +2037,10 @@ def _mutant_record(
     unnecessary_accepted: list[str],
     *,
     retried_single_threaded: bool = False,
+    effective_timeout_sec: float | None = None,
+    timeout_confirmed: bool = False,
+    confirm_timeout_sec: float | None = None,
+    fresh_baseline_sec: float | None = None,
 ) -> dict[str, Any]:
     accept_entry = accept_map.get(m.id)
     if m_res.timed_out:
@@ -1985,6 +2071,10 @@ def _mutant_record(
         "rc": m_res.returncode,
         "elapsed_sec": m_elapsed,
         "retried_single_threaded": retried_single_threaded,
+        "effective_timeout_sec": effective_timeout_sec,
+        "timeout_confirmed": bool(timeout_confirmed),
+        "confirm_timeout_sec": confirm_timeout_sec,
+        "fresh_baseline_sec": fresh_baseline_sec,
         "accept_reason": accept_entry[0] if status == "ACCEPTED" and accept_entry else None,
         "accept_batch": accept_entry[1] if status == "ACCEPTED" and accept_entry else None,
     }
@@ -2019,6 +2109,9 @@ def execute_mutation_run(
     cache_dir: Path | None = None,
     checkpoint_dir: Path | None = None,
     caller_tool_sha256: str | None = None,
+    timeout_mode: str = DEFAULT_TIMEOUT_MODE,
+    timeout_factor: float = DEFAULT_TIMEOUT_FACTOR,
+    timeout_constant: float = DEFAULT_TIMEOUT_CONSTANT,
 ) -> tuple[int, dict[str, Any]]:
     """Core orchestrator returning (exit_code, report_dict)."""
     q_filters: list[str] = []
@@ -2028,6 +2121,12 @@ def execute_mutation_run(
         q_filters.append(raw_q.strip())
 
     resolved_workers = resolve_workers(workers)
+    timeout_policy = resolve_timeout_policy(
+        mode=timeout_mode,
+        factor=timeout_factor,
+        constant=timeout_constant,
+        cap_sec=per_mutant_timeout,
+    )
     caller_sha_norm = ""
     if caller_tool_sha256 is not None:
         caller_sha_norm = str(caller_tool_sha256).strip().lower()
@@ -2264,6 +2363,9 @@ def execute_mutation_run(
             cmd_template=cmd_template,
             max_mutants=max_mutants,
             per_mutant_timeout=per_mutant_timeout,
+            timeout_mode=timeout_policy["mode"],
+            timeout_factor=timeout_policy["factor"],
+            timeout_constant=timeout_policy["constant"],
             include_globs=inc,
             exclude_globs=exc,
             tool_sha=tool_sha,
@@ -2309,6 +2411,125 @@ def execute_mutation_run(
     base_tests = sorted({t for tl in file_tests.values() for t in tl}) if test_map_path is not None else None
     base_argv = _build_cmd_argv(cmd_template, base_tests)
 
+    tuple_for_file: dict[str, tuple[str, ...]] = {
+        rel: (tuple(file_tests[rel]) if test_map_path is not None else ())
+        for rel in target_files_sorted
+    }
+    unique_tuples = sorted(set(tuple_for_file.values()))
+
+    def _measure_baselines(
+        work_dir: Path, bt_dir: Path, env_b: dict[str, str], run_start: float,
+    ) -> tuple[dict[str, Any], dict[str, float], dict[tuple[str, ...], float], str | None]:
+        tnet: dict[tuple[str, ...], float] = {}
+        raw_els: list[float] = []
+        last_rc: int | None = None
+        for t_idx, tup in enumerate(unique_tuples):
+            if t_idx > 0 and (clock() - run_start) > total_timeout:
+                return (
+                    {"executed": True, "rc": last_rc, "elapsed_sec": round(sum(raw_els), 3), "timed_out": False, "cmd": base_argv, "per_file_elapsed_sec": {}, "per_file_timeout_sec": {}},
+                    {}, tnet, "TOTAL_TIMEOUT_EXCEEDED",
+                )
+            argv_t = _build_cmd_argv(cmd_template, list(tup))
+            t0 = clock()
+            br = bounded_process.run_bounded(_inject_pytest_basetemp(argv_t, bt_dir), str(work_dir), baseline_timeout, env=env_b, merge_stderr=True)
+            dt = clock() - t0
+            raw_els.append(dt)
+            tnet[tup] = round(dt, 3)
+            last_rc, last_to = br.returncode, br.timed_out
+            if br.launch_error is not None or br.timed_out or br.returncode != 0:
+                p_el = {rel: tnet[tuple_for_file[rel]] for rel in target_files_sorted if tuple_for_file[rel] in tnet}
+                return (
+                    {"executed": True, "rc": last_rc, "elapsed_sec": round(sum(raw_els), 3), "timed_out": last_to, "cmd": base_argv, "per_file_elapsed_sec": p_el, "per_file_timeout_sec": {}},
+                    {}, tnet, "BASELINE_FAILED",
+                )
+        f_el = {rel: tnet[tuple_for_file[rel]] for rel in target_files_sorted}
+        f_to = {rel: compute_dynamic_mutant_timeout(f_el[rel], **timeout_policy) for rel in target_files_sorted}
+        return (
+            {"executed": True, "rc": last_rc, "elapsed_sec": round(sum(raw_els), 3), "timed_out": False, "cmd": base_argv, "per_file_elapsed_sec": f_el, "per_file_timeout_sec": f_to},
+            f_to, tnet, None,
+        )
+
+    def _confirm_timed_out(
+        work_dir: Path, bt_dir: Path, env_c: dict[str, str], run_start: float,
+        b_info: dict[str, Any], indices: list[int],
+        raw_res: list[tuple[bounded_process.BoundedResult, float] | None],
+        c_flags: list[bool], c_tos: list[float | None], c_fbs: list[float | None],
+        f_to: dict[str, float], tnet: dict[tuple[str, ...], float], orig_shas: dict[str, str],
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        fresh_net: dict[tuple[str, ...], float] = {}
+        slow: list[dict[str, Any]] = []
+
+        def _es() -> dict[str, Any]:
+            return {"detected": bool(slow), "threshold": ENV_SLOW_RATIO_THRESHOLD, "triggered_tuples": slow}
+
+        def _perr(cutoff: int, reason_c: str, mark_nr: bool) -> dict[str, Any]:
+            recs: list[dict[str, Any]] = []
+            unnec: list[str] = []
+            for j, mj in enumerate(selected_mutants):
+                cj = cp_records.get(mj.id)
+                if cj is not None:
+                    recs.append(cj)
+                    if cj["status"] in ("CAUGHT", "CAUGHT_TIMEOUT") and mj.id in accept_map:
+                        unnec.append(mj.id)
+                elif j < cutoff:
+                    rj = raw_res[j]
+                    assert rj is not None
+                    recs.append(_mutant_record(mj, rj[0], rj[1], accept_map, unnec, retried_single_threaded=c_flags[j], effective_timeout_sec=f_to[mj.file], timeout_confirmed=c_flags[j], confirm_timeout_sec=c_tos[j], fresh_baseline_sec=c_fbs[j]))
+                elif mark_nr:
+                    recs.append(_listed_record(mj, accept_map, status="NOT_RUN"))
+            return _build_report(
+                tool_sha=tool_sha, mode="run", scope=scope_meta, baseline=b_info,
+                mutants_records=recs, skipped_nodes=skipped_nodes, invalid_count=0,
+                stale_accepted=[], unnecessary_accepted=sorted(unnec),
+                out_of_scope_accepted=out_of_scope_accepted, exit_code=2, verdict="ERROR",
+                reason=reason_c, full_run=full_run, workers=resolved_workers,
+                cache=cache_meta_default, checkpoint=cp_meta, timeout_policy=timeout_policy, env_slow=_es(),
+            )
+
+        for idx in indices:
+            m = selected_mutants[idx]
+            item = raw_res[idx]
+            assert item is not None
+            if not item[0].timed_out:
+                continue
+            if (clock() - run_start) > total_timeout:
+                return _es(), _perr(idx, "TOTAL_TIMEOUT_EXCEEDED", True)
+            tup = tuple_for_file[m.file]
+            if tup not in fresh_net:
+                fb_argv = _build_cmd_argv(cmd_template, list(tup))
+                fb0 = clock()
+                fb_res = bounded_process.run_bounded(_inject_pytest_basetemp(fb_argv, bt_dir), str(work_dir), baseline_timeout, env=env_c, merge_stderr=True)
+                fb_el = round(clock() - fb0, 3)
+                if fb_res.launch_error is not None or fb_res.timed_out or fb_res.returncode != 0:
+                    return _es(), _perr(idx, "BASELINE_FAILED", True)
+                fresh_net[tup] = fb_el
+                o_net = tnet[tup]
+                if o_net > 0.0 and (fb_el / o_net) >= ENV_SLOW_RATIO_THRESHOLD:
+                    slow.append({"tests": list(tup), "initial_sec": o_net, "fresh_sec": fb_el, "ratio": round(fb_el / o_net, 3)})
+                if (clock() - run_start) > total_timeout:
+                    return _es(), _perr(idx, "TOTAL_TIMEOUT_EXCEEDED", True)
+            c_to = compute_confirm_timeout(f_to[m.file], fresh_net[tup], **timeout_policy)
+            tp = work_dir / m.file
+            ob = file_bytes[m.file]
+            m_argv = _inject_pytest_basetemp(_build_cmd_argv(cmd_template, file_tests[m.file] if test_map_path is not None else None), bt_dir)
+            r0 = clock()
+            try:
+                tp.write_bytes(ob[:m.start_byte] + m.replacement_bytes + ob[m.end_byte:])
+                r_res = bounded_process.run_bounded(m_argv, str(work_dir), c_to, env=env_c, merge_stderr=True)
+            finally:
+                tp.write_bytes(ob)
+                if _sha256_bytes(tp.read_bytes()) != orig_shas[m.file]:
+                    raise ToolError("RESTORE_FAILED", f"failed to restore {m.file} during timeout recheck")
+            r_el = round(clock() - r0, 3)
+            if r_res.launch_error is not None:
+                return _es(), _perr(idx, "TEST_LAUNCH_ERROR", False)
+            raw_res[idx], c_flags[idx], c_tos[idx], c_fbs[idx] = (r_res, r_el), True, c_to, fresh_net[tup]
+            if resolved_cp_dir is not None:
+                assert cp_key is not None
+                rec_c = _mutant_record(m, r_res, r_el, accept_map, [], retried_single_threaded=True, effective_timeout_sec=f_to[m.file], timeout_confirmed=True, confirm_timeout_sec=c_to, fresh_baseline_sec=fresh_net[tup])
+                append_checkpoint_record(resolved_cp_dir, cp_key, mutant_id=m.id, original_sha256=cp_hashes[m.id][0], mutated_sha256=cp_hashes[m.id][1], record=rec_c)
+        return _es(), None
+
     try:
         # Sequential fast path (workers == 1 or 1 mutant) keeps identical clock() call counts
         if resolved_workers == 1 or len(selected_mutants) == 1:
@@ -2334,17 +2555,8 @@ def execute_mutation_run(
                 base_argv_seq = _inject_pytest_basetemp(base_argv, seq_bt_dir)
                 run_start = clock()
                 orig_shas = {rel: _sha256_bytes((iso_dir / rel).read_bytes()) for rel in target_files_sorted}
-                t0 = clock()
-                b_res = bounded_process.run_bounded(base_argv_seq, str(iso_dir), baseline_timeout, env=run_env, merge_stderr=True)
-                b_elapsed = round(clock() - t0, 3)
-                baseline_info = {
-                    "executed": True,
-                    "rc": b_res.returncode,
-                    "elapsed_sec": b_elapsed,
-                    "timed_out": b_res.timed_out,
-                    "cmd": base_argv,
-                }
-                if b_res.launch_error is not None or b_res.timed_out or b_res.returncode != 0:
+                baseline_info, file_timeout, tuple_net, base_err = _measure_baselines(iso_dir, seq_bt_dir, run_env, run_start)
+                if base_err is not None:
                     records = [_listed_record(m, accept_map, status="NOT_RUN") for m in selected_mutants]
                     return 2, _build_report(
                         tool_sha=tool_sha,
@@ -2359,15 +2571,18 @@ def execute_mutation_run(
                         out_of_scope_accepted=out_of_scope_accepted,
                         exit_code=2,
                         verdict="ERROR",
-                        reason="BASELINE_FAILED",
+                        reason=base_err,
                         full_run=full_run,
                         workers=resolved_workers,
                         cache=cache_meta_default,
                         checkpoint=cp_meta,
+                        timeout_policy=timeout_policy,
                     )
 
                 records = []
                 unnecessary_accepted: list[str] = []
+                seq_raw: list[tuple[bounded_process.BoundedResult, float] | None] = [None] * len(selected_mutants)
+                seq_timed_out: list[int] = []
                 for idx, m in enumerate(selected_mutants):
                     cached_rec = cp_records.get(m.id)
                     if cached_rec is not None:
@@ -2406,7 +2621,7 @@ def execute_mutation_run(
                     m0 = clock()
                     try:
                         target_path.write_bytes(mut_bytes)
-                        m_res = bounded_process.run_bounded(m_argv, str(iso_dir), per_mutant_timeout, env=run_env, merge_stderr=True)
+                        m_res = bounded_process.run_bounded(m_argv, str(iso_dir), file_timeout[m.file], env=run_env, merge_stderr=True)
                     finally:
                         target_path.write_bytes(orig_bytes)
                         if _sha256_bytes(target_path.read_bytes()) != orig_shas[m.file]:
@@ -2433,9 +2648,13 @@ def execute_mutation_run(
                             cache=cache_meta_default,
                             checkpoint=cp_meta,
                         )
-                    rec = _mutant_record(m, m_res, m_elapsed, accept_map, unnecessary_accepted)
+                    seq_raw[idx] = (m_res, m_elapsed)
+                    if m_res.timed_out:
+                        seq_timed_out.append(idx)
+                    rec = _mutant_record(m, m_res, m_elapsed, accept_map, unnecessary_accepted, effective_timeout_sec=file_timeout[m.file])
                     records.append(rec)
-                    if resolved_cp_dir is not None and cp_key is not None:
+                    if resolved_cp_dir is not None and not m_res.timed_out:
+                        assert cp_key is not None
                         append_checkpoint_record(
                             resolved_cp_dir,
                             cp_key,
@@ -2444,6 +2663,21 @@ def execute_mutation_run(
                             mutated_sha256=cp_hashes[m.id][1],
                             record=rec,
                         )
+
+                seq_env_slow: dict[str, Any] | None = None
+                if seq_timed_out:
+                    seq_cf, seq_ct, seq_fb = [False] * len(selected_mutants), [None] * len(selected_mutants), [None] * len(selected_mutants)
+                    seq_env_slow, seq_cerr = _confirm_timed_out(iso_dir, seq_bt_dir, run_env, run_start, baseline_info, seq_timed_out, seq_raw, seq_cf, seq_ct, seq_fb, file_timeout, tuple_net, orig_shas)
+                    if seq_cerr is not None:
+                        return 2, seq_cerr
+                    unnecessary_accepted = []
+                    for ci, cm in enumerate(selected_mutants):
+                        cr = seq_raw[ci]
+                        if cr is None:
+                            if records[ci]["status"] in ("CAUGHT", "CAUGHT_TIMEOUT") and cm.id in accept_map:
+                                unnecessary_accepted.append(cm.id)
+                            continue
+                        records[ci] = _mutant_record(cm, cr[0], cr[1], accept_map, unnecessary_accepted, retried_single_threaded=seq_cf[ci], effective_timeout_sec=file_timeout[cm.file], timeout_confirmed=seq_cf[ci], confirm_timeout_sec=seq_ct[ci], fresh_baseline_sec=seq_fb[ci])
 
                 survived_cnt = sum(1 for r in records if r["status"] == "SURVIVED")
                 exit_code = 1 if survived_cnt > 0 else 0
@@ -2467,6 +2701,8 @@ def execute_mutation_run(
                     workers=resolved_workers,
                     cache=cache_meta_default,
                     checkpoint=cp_meta,
+                    timeout_policy=timeout_policy,
+                    env_slow=seq_env_slow,
                 )
                 if resolved_cache_dir is not None and cache_key is not None:
                     src_sha = _store_cache(resolved_cache_dir, cache_key, rep)
@@ -2513,18 +2749,8 @@ def execute_mutation_run(
 
             _make_slot(0)
             orig_shas = {rel: _sha256_bytes((work_dirs[0] / rel).read_bytes()) for rel in target_files_sorted}
-            base_argv_w0 = _inject_pytest_basetemp(base_argv, tmp_dirs[0] / "bt")
-            t0 = clock()
-            b_res = bounded_process.run_bounded(base_argv_w0, str(work_dirs[0]), baseline_timeout, env=slot_envs[0], merge_stderr=True)
-            b_elapsed = round(clock() - t0, 3)
-            baseline_info = {
-                "executed": True,
-                "rc": b_res.returncode,
-                "elapsed_sec": b_elapsed,
-                "timed_out": b_res.timed_out,
-                "cmd": base_argv,
-            }
-            if b_res.launch_error is not None or b_res.timed_out or b_res.returncode != 0:
+            baseline_info, file_timeout, tuple_net, base_err = _measure_baselines(work_dirs[0], tmp_dirs[0] / "bt", slot_envs[0], run_start)
+            if base_err is not None:
                 records = [_listed_record(m, accept_map, status="NOT_RUN") for m in selected_mutants]
                 return 2, _build_report(
                     tool_sha=tool_sha,
@@ -2539,15 +2765,18 @@ def execute_mutation_run(
                     out_of_scope_accepted=out_of_scope_accepted,
                     exit_code=2,
                     verdict="ERROR",
-                    reason="BASELINE_FAILED",
+                    reason=base_err,
                     full_run=full_run,
                     workers=resolved_workers,
                     cache=cache_meta_default,
                     checkpoint=cp_meta,
+                    timeout_policy=timeout_policy,
                 )
 
             raw_results: list[tuple[bounded_process.BoundedResult, float] | None] = [None] * len(selected_mutants)
             retried_flags: list[bool] = [False] * len(selected_mutants)
+            confirm_timeouts: list[float | None] = [None] * len(selected_mutants)
+            fresh_baselines: list[float | None] = [None] * len(selected_mutants)
             abort_errors: list[tuple[str, str]] = []
             abort_event = threading.Event()
 
@@ -2591,7 +2820,7 @@ def execute_mutation_run(
                         try:
                             target_path.write_bytes(mut_bytes)
                             m_res = bounded_process.run_bounded(
-                                m_argv, str(w_dir), per_mutant_timeout, env=slot_envs[slot_id], merge_stderr=True
+                                m_argv, str(w_dir), file_timeout[m.file], env=slot_envs[slot_id], merge_stderr=True
                             )
                         finally:
                             target_path.write_bytes(orig_bytes)
@@ -2612,7 +2841,7 @@ def execute_mutation_run(
                             raw_results[idx] = (m_res, m_elapsed)
                             if resolved_cp_dir is not None and cp_key is not None and not m_res.timed_out:
                                 dummy_unnec: list[str] = []
-                                rec_now = _mutant_record(m, m_res, m_elapsed, accept_map, dummy_unnec)
+                                rec_now = _mutant_record(m, m_res, m_elapsed, accept_map, dummy_unnec, effective_timeout_sec=file_timeout[m.file])
                                 append_checkpoint_record(
                                     resolved_cp_dir,
                                     cp_key,
@@ -2670,113 +2899,10 @@ def execute_mutation_run(
                     checkpoint=cp_meta,
                 )
 
-            # M2: Single-threaded recheck for any timed-out mutant after parallel pool exits
-            for idx in pending_indices:
-                m = selected_mutants[idx]
-                item = raw_results[idx]
-                assert item is not None
-                if not item[0].timed_out:
-                    continue
-                if (clock() - run_start) > total_timeout:
-                    re_records: list[dict[str, Any]] = []
-                    re_unnec: list[str] = []
-                    for j, mj in enumerate(selected_mutants):
-                        cached_j = cp_records.get(mj.id)
-                        if cached_j is not None:
-                            re_records.append(cached_j)
-                            if cached_j["status"] in ("CAUGHT", "CAUGHT_TIMEOUT") and mj.id in accept_map:
-                                re_unnec.append(mj.id)
-                            continue
-                        rj = raw_results[j]
-                        if j < idx and rj is not None:
-                            re_records.append(
-                                _mutant_record(mj, rj[0], rj[1], accept_map, re_unnec, retried_single_threaded=retried_flags[j])
-                            )
-                        else:
-                            re_records.append(_listed_record(mj, accept_map, status="NOT_RUN"))
-                    return 2, _build_report(
-                        tool_sha=tool_sha,
-                        mode="run",
-                        scope=scope_meta,
-                        baseline=baseline_info,
-                        mutants_records=re_records,
-                        skipped_nodes=skipped_nodes,
-                        invalid_count=0,
-                        stale_accepted=[],
-                        unnecessary_accepted=sorted(re_unnec),
-                        out_of_scope_accepted=out_of_scope_accepted,
-                        exit_code=2,
-                        verdict="ERROR",
-                        reason="TOTAL_TIMEOUT_EXCEEDED",
-                        full_run=full_run,
-                        workers=resolved_workers,
-                        cache=cache_meta_default,
-                        checkpoint=cp_meta,
-                    )
-
-                target_path = work_dirs[0] / m.file
-                orig_bytes = file_bytes[m.file]
-                mut_bytes = orig_bytes[:m.start_byte] + m.replacement_bytes + orig_bytes[m.end_byte:]
-                m_tests = file_tests[m.file] if test_map_path is not None else None
-                m_argv = _inject_pytest_basetemp(_build_cmd_argv(cmd_template, m_tests), tmp_dirs[0] / "bt")
-                r0 = clock()
-                try:
-                    target_path.write_bytes(mut_bytes)
-                    r_res = bounded_process.run_bounded(
-                        m_argv, str(work_dirs[0]), per_mutant_timeout, env=slot_envs[0], merge_stderr=True
-                    )
-                finally:
-                    target_path.write_bytes(orig_bytes)
-                    if _sha256_bytes(target_path.read_bytes()) != orig_shas[m.file]:
-                        raise ToolError("RESTORE_FAILED", f"failed to restore {m.file} during timeout recheck")
-                r_elapsed = round(clock() - r0, 3)
-                if r_res.launch_error is not None:
-                    err_recs: list[dict[str, Any]] = []
-                    err_unnec: list[str] = []
-                    for j, mj in enumerate(selected_mutants[:idx]):
-                        cached_j = cp_records.get(mj.id)
-                        if cached_j is not None:
-                            err_recs.append(cached_j)
-                            if cached_j["status"] in ("CAUGHT", "CAUGHT_TIMEOUT") and mj.id in accept_map:
-                                err_unnec.append(mj.id)
-                            continue
-                        rj = raw_results[j]
-                        if rj is not None:
-                            err_recs.append(
-                                _mutant_record(mj, rj[0], rj[1], accept_map, err_unnec, retried_single_threaded=retried_flags[j])
-                            )
-                    return 2, _build_report(
-                        tool_sha=tool_sha,
-                        mode="run",
-                        scope=scope_meta,
-                        baseline=baseline_info,
-                        mutants_records=err_recs,
-                        skipped_nodes=skipped_nodes,
-                        invalid_count=0,
-                        stale_accepted=[],
-                        unnecessary_accepted=sorted(err_unnec),
-                        out_of_scope_accepted=out_of_scope_accepted,
-                        exit_code=2,
-                        verdict="ERROR",
-                        reason="TEST_LAUNCH_ERROR",
-                        full_run=full_run,
-                        workers=resolved_workers,
-                        cache=cache_meta_default,
-                        checkpoint=cp_meta,
-                    )
-                raw_results[idx] = (r_res, r_elapsed)
-                retried_flags[idx] = True
-                if resolved_cp_dir is not None and cp_key is not None:
-                    dummy_unnec2: list[str] = []
-                    rec_m2 = _mutant_record(m, r_res, r_elapsed, accept_map, dummy_unnec2, retried_single_threaded=True)
-                    append_checkpoint_record(
-                        resolved_cp_dir,
-                        cp_key,
-                        mutant_id=m.id,
-                        original_sha256=cp_hashes[m.id][0],
-                        mutated_sha256=cp_hashes[m.id][1],
-                        record=rec_m2,
-                    )
+            # N1: Unified single-threaded timeout confirmation phase
+            pool_env_slow, pool_cerr = _confirm_timed_out(work_dirs[0], tmp_dirs[0] / "bt", slot_envs[0], run_start, baseline_info, pending_indices, raw_results, retried_flags, confirm_timeouts, fresh_baselines, file_timeout, tuple_net, orig_shas)
+            if pool_cerr is not None:
+                return 2, pool_cerr
 
             records = []
             unnecessary_accepted = []
@@ -2790,7 +2916,7 @@ def execute_mutation_run(
                 item = raw_results[idx]
                 assert item is not None
                 records.append(
-                    _mutant_record(m, item[0], item[1], accept_map, unnecessary_accepted, retried_single_threaded=retried_flags[idx])
+                    _mutant_record(m, item[0], item[1], accept_map, unnecessary_accepted, retried_single_threaded=retried_flags[idx], effective_timeout_sec=file_timeout[m.file], timeout_confirmed=retried_flags[idx], confirm_timeout_sec=confirm_timeouts[idx], fresh_baseline_sec=fresh_baselines[idx])
                 )
 
             survived_cnt = sum(1 for r in records if r["status"] == "SURVIVED")
@@ -2815,6 +2941,8 @@ def execute_mutation_run(
                 workers=resolved_workers,
                 cache=cache_meta_default,
                 checkpoint=cp_meta,
+                timeout_policy=timeout_policy,
+                env_slow=pool_env_slow,
             )
             if resolved_cache_dir is not None and cache_key is not None:
                 src_sha = _store_cache(resolved_cache_dir, cache_key, rep)
@@ -2849,6 +2977,10 @@ def _listed_record(
         "rc": None,
         "elapsed_sec": None,
         "retried_single_threaded": False,
+        "effective_timeout_sec": None,
+        "timeout_confirmed": False,
+        "confirm_timeout_sec": None,
+        "fresh_baseline_sec": None,
         "accept_reason": acc[0] if acc else None,
         "accept_batch": acc[1] if acc else None,
     }
@@ -2873,6 +3005,8 @@ def _build_report(
     workers: int = 1,
     cache: dict[str, Any] | None = None,
     checkpoint: dict[str, Any] | None = None,
+    timeout_policy: dict[str, Any] | None = None,
+    env_slow: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     caught = sum(1 for r in mutants_records if r["status"] == "CAUGHT")
     caught_timeout = sum(1 for r in mutants_records if r["status"] == "CAUGHT_TIMEOUT")
@@ -2902,6 +3036,12 @@ def _build_report(
         "workers": int(workers),
         "cache": cache_block,
         "checkpoint": cp_block,
+        "timeout_policy": timeout_policy if timeout_policy is not None else resolve_timeout_policy(),
+        "env_slow": env_slow if env_slow is not None else {
+            "detected": False,
+            "threshold": ENV_SLOW_RATIO_THRESHOLD,
+            "triggered_tuples": [],
+        },
         "scope": scope,
         "baseline": baseline,
         "summary": {
@@ -2945,6 +3085,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--accept", help="JSON file of accepted/exempt survived mutant IDs")
     ap.add_argument("--max-mutants", type=int, default=DEFAULT_MAX_MUTANTS, help="Fail-closed cap (default: 120)")
     ap.add_argument("--per-mutant-timeout", type=float, default=DEFAULT_PER_MUTANT_TIMEOUT)
+    ap.add_argument("--timeout-mode", default=DEFAULT_TIMEOUT_MODE, help="Per-mutant timeout mode: dynamic or fixed (default: dynamic)")
+    ap.add_argument("--timeout-factor", type=float, default=DEFAULT_TIMEOUT_FACTOR, help="Dynamic timeout multiplier on baseline net time (default: 1.5)")
+    ap.add_argument("--timeout-constant", type=float, default=DEFAULT_TIMEOUT_CONSTANT, help="Dynamic timeout additive constant seconds (default: 15.0)")
     ap.add_argument("--total-timeout", type=float, default=DEFAULT_TOTAL_TIMEOUT)
     ap.add_argument("--baseline-timeout", type=float, default=DEFAULT_BASELINE_TIMEOUT)
     ap.add_argument("--workers", default="1", help="Parallel worker count 1..8 or 'auto' (default: 1)")
@@ -2991,6 +3134,9 @@ def main(argv: list[str] | None = None) -> int:
             accept_path=Path(ns.accept).resolve() if ns.accept else None,
             max_mutants=ns.max_mutants,
             per_mutant_timeout=ns.per_mutant_timeout,
+            timeout_mode=ns.timeout_mode,
+            timeout_factor=ns.timeout_factor,
+            timeout_constant=ns.timeout_constant,
             total_timeout=ns.total_timeout,
             baseline_timeout=ns.baseline_timeout,
             work_parent=Path(ns.work_parent).resolve() if ns.work_parent else None,

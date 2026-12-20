@@ -14,6 +14,7 @@ import sys
 import zipfile
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 import pytest
 
@@ -43,6 +44,90 @@ class FakeClock:
 
 
 # --- Fast Unit Tests for TD-139 / 4a / M1 / M3 / M4 / S4 (placed first for -x) ---
+
+
+def test_td206_fast_unit_timeout_policy_validation_and_canonical_invariance(tmp_path: Path) -> None:
+    """Tests #8 & #17: invalid --mutate-timeout-* rejected; timeout/confirm/env_slow fields excluded from canonical hashes."""
+    assert dv.DEFAULT_STEP_TIMEOUTS["diff_ast_mutate_per_mutant"] == 300.0
+    for kw in (
+        {"mutate_timeout_mode": "bogus"},
+        {"mutate_timeout_mode": 42},
+        {"mutate_timeout_factor": True},
+        {"mutate_timeout_factor": "1.5"},
+        {"mutate_timeout_factor": 0.0},
+        {"mutate_timeout_factor": float("nan")},
+        {"mutate_timeout_constant": True},
+        {"mutate_timeout_constant": "0"},
+        {"mutate_timeout_constant": -0.1},
+        {"mutate_timeout_constant": float("inf")},
+    ):
+        rc_b, rep_b = dv.verify_pack(
+            repo=tmp_path,
+            pack_path=tmp_path / "missing.zip",
+            work_parent=tmp_path,
+            **kw,  # type: ignore[arg-type]
+        )
+        assert rc_b == dv.EXIT_INCOMPLETE and rep_b["checks"][0]["reason_code"] == "INVALID_ARGS", f"bad {kw}"
+
+    # constant=0.0 is valid (>= 0.0), so verify_pack proceeds past arg validation
+    _rc_z, rep_z = dv.verify_pack(
+        repo=tmp_path,
+        pack_path=tmp_path / "missing.zip",
+        work_parent=tmp_path,
+        mutate_timeout_constant=0.0,
+    )
+    assert rep_z["checks"][0]["reason_code"] != "INVALID_ARGS"
+
+    # #17: Differing effective/confirm/env_slow/timeout_policy fields leave BOTH canonical hashes unchanged
+    r1 = _sample_report()
+    r1["inputs"]["pack_sha256"] = "9" * 64
+    r1["mutation"]["timeout_policy"] = {"mode": "dynamic", "factor": 1.5, "constant": 15.0, "cap_sec": 300.0}
+    r1["mutation"]["env_slow"] = {"detected": False, "threshold": 2.5, "triggered_tuples": []}
+    r1["mutation"]["mutants"][0].update({
+        "effective_timeout_sec": 30.0,
+        "timeout_confirmed": False,
+        "confirm_timeout_sec": None,
+        "fresh_baseline_sec": None,
+    })
+
+    r2 = copy.deepcopy(r1)
+    r2["mutation"]["timeout_policy"] = {"mode": "fixed", "factor": 2.0, "constant": 0.0, "cap_sec": 120.0}
+    r2["mutation"]["env_slow"] = {"detected": True, "threshold": 2.5, "triggered_tuples": [{"tests": ["t.py"], "initial_sec": 10.0, "fresh_sec": 25.0, "ratio": 2.5}]}
+    r2["mutation"]["mutants"][0].update({
+        "effective_timeout_sec": 120.0,
+        "timeout_confirmed": True,
+        "confirm_timeout_sec": 240.0,
+        "fresh_baseline_sec": 25.0,
+    })
+    assert dv.compute_canonical_sha256(r1) == dv.compute_canonical_sha256(r2)
+    assert dv.compute_content_canonical_sha256(r1) == dv.compute_content_canonical_sha256(r2)
+
+
+def test_td206_verify_pack_forwards_timeout_policy_flags(tmp_path: Path) -> None:
+    """Verify dso_verify forwards --mutate-timeout-mode/factor/constant to diff_ast_mutate.py."""
+    repo, pack_zip, _base = _make_synthetic_pack(tmp_path)
+    with mock.patch.object(dv.bounded_process, "run_bounded", wraps=dv.bounded_process.run_bounded) as spy_rb:
+        rc, rep = dv.verify_pack(
+            repo=repo,
+            pack_path=pack_zip,
+            work_parent=tmp_path,
+            mutate_timeout_mode="fixed",
+            mutate_timeout_factor=2.0,
+            mutate_timeout_constant=5.0,
+        )
+    seen_cmds = [
+        list(c.args[0] if c.args else c.kwargs["cmd"])
+        for c in spy_rb.call_args_list
+        if any("diff_ast_mutate.py" in str(tok) for tok in (c.args[0] if c.args else c.kwargs["cmd"]))
+    ]
+    assert rc == dv.EXIT_VERIFIED, f"unexpected rc={rc}: {rep['checks']}"
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    assert "--timeout-mode" in cmd and cmd[cmd.index("--timeout-mode") + 1] == "fixed"
+    assert "--timeout-factor" in cmd and cmd[cmd.index("--timeout-factor") + 1] == "2.0"
+    assert "--timeout-constant" in cmd and cmd[cmd.index("--timeout-constant") + 1] == "5.0"
+    assert rep["mutation"]["timeout_policy"]["mode"] == "fixed"
+    assert rep["mutation"]["env_slow"]["detected"] is False
 
 
 def test_td144a_fast_unit_workers_cache_dir_and_content_canonical(tmp_path: Path) -> None:

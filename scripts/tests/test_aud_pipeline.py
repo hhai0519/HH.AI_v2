@@ -285,6 +285,412 @@ def _g1_ns(repo: Path, out_dir: Path, **over: Any) -> argparse.Namespace:
     return argparse.Namespace(**base)
 
 
+def test_fast_unit_repo_ast_guards_all_outcomes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests #9, #10, #11, #12, #18: exact nodeids, rc=4/rc=5/count mismatch/missing/timeout/violation."""
+    assert ap.DEFAULT_AST_GUARD_TIMEOUT == 120.0
+    assert len(ap.FULL_REPO_AST_GUARD_SPECS) == 4
+    labels = [sp[0] for sp in ap.FULL_REPO_AST_GUARD_SPECS]
+    assert labels == ["gate_runner_ast", "child_pytest_ast", "gov_literal_ast", "ps1_pure_ascii"]
+    for _lbl, _rel, nids in ap.FULL_REPO_AST_GUARD_SPECS:
+        assert nids and all("::" in nid for nid in nids)
+
+    # Direct _parse_pytest_passed_and_skipped checks (no summary / skipped-only summary)
+    assert ap._parse_pytest_passed_and_skipped("no summary here") == (0, 0)
+    assert ap._parse_pytest_passed_and_skipped("2 skipped in 0.10s\n") == (0, 2)
+
+    # Direct _list_base_present_files checks (GIT_* scrubbing, prompt=0, merge_stderr, failure -> set())
+    monkeypatch.setenv("GIT_DIR", "/bad_inherited_git_dir")
+    monkeypatch.setenv("KEEP_ME_KEY", "1")
+    seen_ls: list[dict[str, Any]] = []
+
+    def _ls_ok(cmd, cwd, timeout, env=None, merge_stderr=False):
+        seen_ls.append({"env": dict(env or {}), "merge_stderr": merge_stderr})
+        return ap.bounded_process.BoundedResult(0, False, None, b"a\\b.py\n\n", b"", "NOT_NEEDED")
+
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _ls_ok)
+    ls_res = ap._list_base_present_files(tmp_path, "a" * 40, ["a/b.py"])
+    assert ls_res == {"a/b.py"}
+    assert "GIT_DIR" not in seen_ls[0]["env"]
+    assert seen_ls[0]["env"].get("KEEP_ME_KEY") == "1"
+    assert seen_ls[0]["env"].get("GIT_TERMINAL_PROMPT") == "0"
+    assert seen_ls[0]["merge_stderr"] is True
+    for bad_rc, bad_to, bad_err in ((0, False, "ENOENT"), (0, True, None), (1, False, None)):
+        monkeypatch.setattr(
+            ap.bounded_process, "run_bounded",
+            lambda cmd, cwd, timeout, env=None, merge_stderr=False, _r=bad_rc, _t=bad_to, _e=bad_err: (
+                ap.bounded_process.BoundedResult(_r, _t, _e, b"x.py\n", b"", "NOT_NEEDED")
+            ),
+        )
+        bad_ls = ap._list_base_present_files(tmp_path, "a" * 40, ["x.py"])
+        assert isinstance(bad_ls, set) and bad_ls == set()
+
+    # Build minimal repo with all 4 guard files present
+    for _lbl, rel, _nids in ap.FULL_REPO_AST_GUARD_SPECS:
+        fp = tmp_path / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(b"def test_stub():\n    pass\n")
+
+    seen_cmds: list[list[str]] = []
+    seen_envs: list[dict[str, str]] = []
+
+    def _ok_rb(cmd, cwd, timeout, env=None, merge_stderr=False):
+        seen_cmds.append(list(cmd))
+        seen_envs.append(dict(env or {}))
+        nids_cnt = sum(1 for tok in cmd if "::" in tok)
+        assert "-k" not in cmd, "substring -k forbidden by N2"
+        assert float(timeout) == 120.0
+        assert merge_stderr is True
+        return ap.bounded_process.BoundedResult(0, False, None, f"{nids_cnt} passed in 0.12s\n".encode("utf-8"), b"", "NOT_NEEDED")
+
+    # Deterministic monotonic clock checks 3-decimal elapsed rounding on PASS
+    monkeypatch.setattr(ap.time, "monotonic", itertools.count(100.0, 0.12349).__next__)
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _ok_rb)
+    td_custom = tmp_path / "td_custom"
+    res_ok = ap.run_full_repo_ast_guards(tmp_path, temp_dir=td_custom)
+    assert res_ok["exit_code"] == ap.EXIT_PASS and len(res_ok["groups"]) == 4
+    assert res_ok["elapsed_sec"] == 1.111
+    for g, sp in zip(res_ok["groups"], ap.FULL_REPO_AST_GUARD_SPECS):
+        assert g["executed_nodeids_count"] == len(sp[2]) == g["expected_nodeids_count"]
+        assert g["elapsed_sec"] == 0.123
+    assert seen_envs[0].get("TEMP") == str(td_custom) and seen_envs[0].get("TMP") == str(td_custom)
+
+    # temp_dir=None preserves existing TEMP
+    seen_envs.clear()
+    monkeypatch.setenv("TEMP", "KEEP_ORIG_TEMP")
+    res_none_td = ap.run_full_repo_ast_guards(tmp_path, temp_dir=None)
+    assert res_none_td["exit_code"] == ap.EXIT_PASS
+    assert seen_envs[0].get("TEMP") == "KEEP_ORIG_TEMP"
+
+    # FAIL group 0 with 20 lines verifies tail[-15:], groups_out append, executed=0, elapsed_sec rounding
+    monkeypatch.setattr(ap.time, "monotonic", itertools.count(100.0, 0.12349).__next__)
+    twenty_lines = ("\n".join(f"L{i}" for i in range(20)) + "\n").encode("utf-8")
+    monkeypatch.setattr(
+        ap.bounded_process, "run_bounded",
+        lambda cmd, cwd, timeout, env=None, merge_stderr=False: (
+            ap.bounded_process.BoundedResult(1, False, None, twenty_lines, b"", "NOT_NEEDED")
+        ),
+    )
+    res_tail = ap.run_full_repo_ast_guards(tmp_path, temp_dir=tmp_path)
+    assert res_tail["exit_code"] == ap.EXIT_CHECK_FAIL and res_tail["reason_code"] == "AST_GUARD_VIOLATION"
+    assert res_tail["elapsed_sec"] == 0.37
+    assert len(res_tail["groups"]) == 1
+    assert res_tail["groups"][0]["elapsed_sec"] == 0.123
+    assert res_tail["groups"][0]["executed_nodeids_count"] == 0
+    assert len(res_tail["output_tail"]) == 15 and res_tail["output_tail"][0] == "L5"
+
+    # #9: child_pytest_ast violation & ps1_pure_ascii violation each independently fail
+    for bad_file in ("scripts/tests/test_child_pytest_helper.py", "scripts/tests/test_channel_gateway_core.py"):
+        def _viol_rb(cmd, cwd, timeout, env=None, merge_stderr=False, _bf=bad_file):
+            if any(str(tok).startswith(_bf + "::") for tok in cmd):
+                return ap.bounded_process.BoundedResult(1, False, None, b"1 failed in 0.10s\n", b"", "NOT_NEEDED")
+            nids_cnt = sum(1 for tok in cmd if "::" in tok)
+            return ap.bounded_process.BoundedResult(0, False, None, f"{nids_cnt} passed in 0.10s\n".encode("utf-8"), b"", "NOT_NEEDED")
+
+        monkeypatch.setattr(ap.bounded_process, "run_bounded", _viol_rb)
+        res_v = ap.run_full_repo_ast_guards(tmp_path, temp_dir=tmp_path)
+        assert res_v["exit_code"] == ap.EXIT_CHECK_FAIL and res_v["reason_code"] == "AST_GUARD_VIOLATION"
+
+    # #10: rc=5 -> AST_GUARD_EMPTY; #18: rc=4 -> AST_GUARD_MISSING; count mismatch & skipped -> AST_GUARD_COUNT_MISMATCH
+    for rc_code, out_b, want_reason in (
+        (5, b"no tests ran in 0.01s\n", "AST_GUARD_EMPTY"),
+        (4, b"ERROR: not found\n", "AST_GUARD_MISSING"),
+        (0, b"1 passed in 0.10s\n", "AST_GUARD_COUNT_MISMATCH"),
+        (0, b"4 passed, 1 skipped in 0.10s\n", "AST_GUARD_COUNT_MISMATCH"),
+    ):
+        monkeypatch.setattr(
+            ap.bounded_process, "run_bounded",
+            lambda cmd, cwd, timeout, env=None, merge_stderr=False, _rc=rc_code, _ob=out_b: (
+                ap.bounded_process.BoundedResult(_rc, False, None, _ob, b"", "NOT_NEEDED")
+            ),
+        )
+        res_e = ap.run_full_repo_ast_guards(tmp_path, temp_dir=tmp_path)
+        assert res_e["exit_code"] == ap.EXIT_CHECK_FAIL and res_e["reason_code"] == want_reason, f"got {res_e}"
+        assert len(res_e["groups"]) == 1 and res_e["groups"][0]["reason_code"] == want_reason
+
+    # #12: Timeout AND launch_error -> EXIT_INTERNAL AST_GUARD_TIMEOUT
+    for is_to, l_err in ((True, None), (False, "ENOENT")):
+        monkeypatch.setattr(
+            ap.bounded_process, "run_bounded",
+            lambda cmd, cwd, timeout, env=None, merge_stderr=False, _to=is_to, _le=l_err: (
+                ap.bounded_process.BoundedResult(None, _to, _le, b"", b"", "TREE_SIGNALLED")
+            ),
+        )
+        res_to = ap.run_full_repo_ast_guards(tmp_path, temp_dir=tmp_path)
+        assert res_to["exit_code"] == ap.EXIT_INTERNAL and res_to["reason_code"] == "AST_GUARD_TIMEOUT"
+
+    # #11: Guard file deleted when present in base_present_files -> AST_GUARD_MISSING
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _ok_rb)
+    (tmp_path / "scripts/tests/test_child_pytest_helper.py").unlink()
+    res_del = ap.run_full_repo_ast_guards(
+        tmp_path,
+        base_present_files={"scripts/tests/test_child_pytest_helper.py"},
+        temp_dir=tmp_path,
+    )
+    assert res_del["exit_code"] == ap.EXIT_CHECK_FAIL and res_del["reason_code"] == "AST_GUARD_MISSING"
+
+
+def test_fast_unit_dso_timeout_flag_passthrough_omits_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test #14 (passthrough): None flags omitted; explicit flags forwarded to host & docker dso_verify."""
+    parsed = ap.build_parser().parse_args([
+        "dso-pack", "--task-id", "T", "--stage-dir", "s", "--out-zip", "z",
+        "--ast-guard-timeout", "99",
+        "--mutate-timeout-mode", "fixed",
+        "--mutate-timeout-factor", "2.0",
+        "--mutate-timeout-constant", "5.0",
+        "--mutate-per-mutant-timeout", "180.0",
+    ])
+    assert parsed.ast_guard_timeout == 99.0
+    assert parsed.mutate_timeout_mode == "fixed"
+    assert parsed.mutate_timeout_factor == 2.0
+    assert parsed.mutate_timeout_constant == 5.0
+    assert parsed.mutate_per_mutant_timeout == 180.0
+
+    seen_host_cmds: list[list[str]] = []
+    monkeypatch.setattr(
+        ap.bounded_process, "run_bounded",
+        lambda cmd, cwd, timeout, env=None, merge_stderr=False: (
+            seen_host_cmds.append(list(cmd))
+            or ap.bounded_process.BoundedResult(0, False, None, b"", b"", "NOT_NEEDED")
+        ),
+    )
+    pack_p = tmp_path / "p.zip"
+    pack_p.write_bytes(b"z")
+    ap._run_host_dso_verify_unlocked(repo_p=tmp_path, out_zip=pack_p, dso_timeout=60.0)
+    assert "--mutate-timeout-mode" not in seen_host_cmds[-1]
+    assert "--mutate-timeout-factor" not in seen_host_cmds[-1]
+    assert "--mutate-timeout-constant" not in seen_host_cmds[-1]
+    assert "--mutate-per-mutant-timeout" not in seen_host_cmds[-1]
+
+    ap._run_host_dso_verify_unlocked(
+        repo_p=tmp_path, out_zip=pack_p, dso_timeout=60.0,
+        mutate_timeout_mode="fixed", mutate_timeout_factor=2.0,
+        mutate_timeout_constant=5.0, mutate_per_mutant_timeout=180.0,
+    )
+    hc = seen_host_cmds[-1]
+    assert hc[hc.index("--mutate-timeout-mode") + 1] == "fixed"
+    assert hc[hc.index("--mutate-timeout-factor") + 1] == "2.0"
+    assert hc[hc.index("--mutate-timeout-constant") + 1] == "5.0"
+    assert hc[hc.index("--mutate-per-mutant-timeout") + 1] == "180.0"
+
+    seen_sh: list[str] = []
+    monkeypatch.setattr(ap, "_run_git_bounded", lambda r, args, timeout=120.0: b"a" * 40 + b"\n")
+
+    def _fake_docker_run(**kw: Any) -> dict[str, Any]:
+        seen_sh.append(kw["sh_cmd"])
+        out_dest = kw["out_dir_dest"]
+        out_dest.mkdir(parents=True, exist_ok=True)
+        (out_dest / "dso_out.json").write_text(json.dumps({"overall_status": "VERIFIED", "exit_code": 0}), encoding="utf-8", newline="\n")
+        return {"rc": 0, "probe_metrics": {}}
+
+    monkeypatch.setattr(ap, "_docker_run_isolated", _fake_docker_run)
+    ap._run_docker_dso_verify(
+        repo_p=tmp_path, base_oid="a" * 40, out_zip=pack_p,
+        docker_info={"ref": "img@sha256:" + "0" * 64}, dso_timeout=60.0,
+    )
+    assert "--mutate-timeout-mode" not in seen_sh[-1]
+    ap._run_docker_dso_verify(
+        repo_p=tmp_path, base_oid="a" * 40, out_zip=pack_p,
+        docker_info={"ref": "img@sha256:" + "0" * 64}, dso_timeout=60.0,
+        mutate_timeout_mode="dynamic", mutate_timeout_factor=1.5,
+        mutate_timeout_constant=15.0, mutate_per_mutant_timeout=300.0,
+    )
+    assert "--mutate-timeout-mode dynamic" in seen_sh[-1]
+    assert "--mutate-per-mutant-timeout 300.0" in seen_sh[-1]
+
+
+def test_fast_unit_dso_pack_ast_guards_block_missing_nodeid_and_skip_docs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Tests #14 & #18 (end-to-end dso-pack): real pytest rc=4 blocks pack.zip; doc-only skips guards."""
+    repo = tmp_path / "repo_dp"
+    # Real guard file present in base, missing one expected nodeid -> real pytest rc=4 -> AST_GUARD_MISSING
+    base = _init_mini_repo(
+        repo,
+        {
+            "scripts/mod.py": b"def f(x):\n    return x + 1\n",
+            "scripts/tests/test_channel_gateway_core.py": b"def test_other_only():\n    assert True\n",
+            "docs/note.md": b"# note\n",
+        },
+    )
+    stage = tmp_path / "stage_dp"
+    stage.mkdir()
+    (stage / "hello.txt").write_bytes(b"ok\n")
+    out_zip_bad = tmp_path / "pack_bad.zip"
+    j_bad = tmp_path / "dp_bad.json"
+    monkeypatch.setattr(ap.time, "monotonic", itertools.count(500.0, 0.25).__next__)
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rc_bad = ap.main([
+            "dso-pack", "--repo", str(repo), "--base", base, "--task-id", "B117-T-R1-261220",
+            "--stage-dir", str(stage), "--out-zip", str(out_zip_bad),
+            "--changed-files", "scripts/mod.py",
+            "--spec-review-ref", "M-261220-1650-SO-1", "--spec-file-sha256", "a" * 64,
+            "--temp-dir", short_td, "--json-out", str(j_bad),
+        ])
+    assert rc_bad == ap.EXIT_CHECK_FAIL, f"expected CHECK_FAIL on rc=4, got {rc_bad}"
+    rep_bad = json.loads(j_bad.read_text(encoding="utf-8"))
+    assert rep_bad["overall_status"] == "AST_GUARD_MISSING"
+    assert rep_bad["elapsed_sec"] < 100.0
+    fg_bad = next(c for c in rep_bad["checks"] if c["name"] == "full_repo_ast_guards")
+    assert "output_tail" in fg_bad["details"] and fg_bad["details"]["output_tail"]
+    assert not out_zip_bad.exists(), "pack.zip MUST NOT be written when AST guard fails"
+
+    # .ps1-only change also triggers AST guards
+    out_zip_ps1 = tmp_path / "pack_ps1.zip"
+    j_ps1 = tmp_path / "dp_ps1.json"
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rc_ps1 = ap.main([
+            "dso-pack", "--repo", str(repo), "--base", base, "--task-id", "B117-T-R1-261220",
+            "--stage-dir", str(stage), "--out-zip", str(out_zip_ps1),
+            "--changed-files", "setup.ps1",
+            "--spec-review-ref", "M-261220-1650-SO-1", "--spec-file-sha256", "a" * 64,
+            "--temp-dir", short_td, "--json-out", str(j_ps1),
+        ])
+    assert rc_ps1 == ap.EXIT_CHECK_FAIL
+    assert json.loads(j_ps1.read_text(encoding="utf-8"))["overall_status"] == "AST_GUARD_MISSING"
+
+    # Docs-only change skips AST guards and records triggered=False in EVIDENCE_MANIFEST.json & checks
+    out_zip_doc = tmp_path / "pack_doc.zip"
+    j_doc = tmp_path / "dp_doc.json"
+    rc_doc = ap.main([
+        "dso-pack", "--repo", str(repo), "--base", base, "--task-id", "B117-T-R1-261220",
+        "--stage-dir", str(stage), "--out-zip", str(out_zip_doc),
+        "--changed-files", "docs/note.md", "--json-out", str(j_doc),
+    ])
+    assert rc_doc == ap.EXIT_PASS and out_zip_doc.is_file()
+    man = json.loads((stage / "EVIDENCE_MANIFEST.json").read_text(encoding="utf-8"))
+    assert man["full_repo_ast_guards"]["triggered"] is False
+    rep_doc = json.loads(j_doc.read_text(encoding="utf-8"))
+    assert any(c["name"] == "full_repo_ast_guards" and c["reason_code"] == "NO_SCRIPTS_OR_PS1_CHANGED" for c in rep_doc["checks"])
+
+    # Two-commit mini-repo with --patch (valid base_ok, broken HEAD -> exercises clone, checkout base_oid, empty & delete patch)
+    repo2 = tmp_path / "repo_dp2"
+    stub_dam = (
+        b"import json, pathlib, sys\n"
+        b"out = sys.argv[sys.argv.index('--json-out') + 1]\n"
+        b"pathlib.Path(out).write_bytes(json.dumps({'summary': {'total': 0}}).encode('utf-8'))\n"
+    )
+    base_ok = _init_mini_repo(
+        repo2,
+        {
+            "scripts/mod.py": b"def f(x):\n    return x + 1\n",
+            "scripts/diff_ast_mutate.py": stub_dam,
+            "scripts/tests/test_channel_gateway_core.py": b"def test_gateway_powershell_scripts_are_pure_ascii():\n    assert True\n",
+        },
+    )
+    (repo2 / "scripts/tests/test_channel_gateway_core.py").write_bytes(b"def test_other_only():\n    assert True\n")
+    subprocess.run(["git", "-C", str(repo2), "add", "scripts/tests/test_channel_gateway_core.py"], check=True)
+    subprocess.run(["git", "-C", str(repo2), "commit", "-qm", "break on head"], check=True)
+
+    empty_patch = tmp_path / "empty.patch"
+    empty_patch.write_bytes(b"   \n")
+    stage2 = tmp_path / "stage_dp2"
+    stage2.mkdir()
+    (stage2 / "hello.txt").write_bytes(b"ok\n")
+    out_zip_ep = tmp_path / "pack_ep.zip"
+    j_ep = tmp_path / "dp_ep.json"
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rc_ep = ap.main([
+            "dso-pack", "--repo", str(repo2), "--base", base_ok, "--task-id", "B117-T-R1-261220",
+            "--stage-dir", str(stage2), "--out-zip", str(out_zip_ep),
+            "--patch", str(empty_patch), "--changed-files", "scripts/mod.py",
+            "--spec-review-ref", "M-261220-1650-SO-1", "--spec-file-sha256", "a" * 64,
+            "--temp-dir", short_td, "--json-out", str(j_ep),
+        ])
+    assert rc_ep == ap.EXIT_PASS and out_zip_ep.is_file()
+    rep_ep = json.loads(j_ep.read_text(encoding="utf-8"))
+    fg_ep = next(c for c in rep_ep["checks"] if c["name"] == "full_repo_ast_guards")
+    assert fg_ep["status"] == "PASS" and "output_tail" not in fg_ep["details"]
+
+    del_patch = tmp_path / "del_guard.patch"
+    subprocess.run(["git", "-C", str(repo2), "checkout", "-q", base_ok], check=True)
+    (repo2 / "scripts/tests/test_channel_gateway_core.py").unlink()
+    del_patch.write_bytes(subprocess.check_output(["git", "-C", str(repo2), "diff", "-U3"]))
+    subprocess.run(["git", "-C", str(repo2), "checkout", "-q", "--", "scripts/tests/test_channel_gateway_core.py"], check=True)
+    out_zip_del = tmp_path / "pack_del.zip"
+    j_del = tmp_path / "dp_del.json"
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rc_del = ap.main([
+            "dso-pack", "--repo", str(repo2), "--base", base_ok, "--task-id", "B117-T-R1-261220",
+            "--stage-dir", str(stage2), "--out-zip", str(out_zip_del),
+            "--patch", str(del_patch), "--changed-files", "scripts/tests/test_channel_gateway_core.py",
+            "--spec-review-ref", "M-261220-1650-SO-1", "--spec-file-sha256", "a" * 64,
+            "--temp-dir", short_td, "--json-out", str(j_del),
+        ])
+    assert rc_del == ap.EXIT_CHECK_FAIL and not out_zip_del.exists()
+    assert json.loads(j_del.read_text(encoding="utf-8"))["overall_status"] == "AST_GUARD_MISSING"
+
+
+def test_fast_unit_preflight_lint_catches_child_pytest_violation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Test #13: preflight-lint keeps static_ast_guard name + 15-field envelope and catches child_pytest_ast."""
+    repo = tmp_path / "repo_pl13"
+    base = _init_mini_repo(
+        repo,
+        {
+            "scripts/tests/test_gate_runner.py": (
+                b"def test_g3_f_r3_tree_signal_deadline_guard(): pass\n"
+                b"def test_g3_f_r3_tree_signal_deadline_guard_mutations(): pass\n"
+                b"def test_g7_b3a2_encoded_exit_code_guard_catches_the_real_s1_writing_and_its_variants(): pass\n"
+                b"def test_g7_b3a2_encoded_wrapper_guard_covers_keyword_only_cmd_and_string_claims(): pass\n"
+            ),
+            "scripts/tests/test_child_pytest_helper.py": (
+                b"from pathlib import Path\n"
+                b"def test_fast_unit_ast_guards_reject_real_r2_patterns(): pass\n"
+                b"def test_fast_unit_ast_guard_no_new_direct_subprocess_m_pytest(): pass\n"
+                b"def test_fast_unit_ast_guard_no_new_bare_returncode_asserts():\n"
+                b"    assert 'BARE_RC' not in (Path(__file__).parent / 'test_t.py').read_text(encoding='utf-8')\n"
+            ),
+            "scripts/tests/test_t.py": b"def test_ok(): pass\n",
+        },
+    )
+    (repo / "scripts/tests/test_t.py").write_bytes(b"# BARE_RC\ndef test_ok(): pass\n")
+    patch_p = tmp_path / "c.patch"
+    patch_p.write_bytes(subprocess.check_output(["git", "-C", str(repo), "diff", "-U3"]))
+    subprocess.run(["git", "-C", str(repo), "checkout", "--", "scripts/tests/test_t.py"], check=True)
+    out_j = tmp_path / "pl13.json"
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rc = ap.main(["preflight-lint", "--repo", str(repo), "--base", base, "--patch", str(patch_p), "--temp-dir", short_td, "--max-rel-len", "40", "--json-out", str(out_j)])
+    assert rc == ap.EXIT_CHECK_FAIL
+    rep = json.loads(out_j.read_text(encoding="utf-8"))
+    assert len(rep) == 15
+    assert rep["checks"][-1]["name"] == "static_ast_guard"
+    assert rep["checks"][-1]["reason_code"] == "AST_GUARD_VIOLATION"
+    assert "output_tail" in rep["checks"][-1]["details"] and rep["checks"][-1]["details"]["output_tail"]
+
+    # Clean passing preflight-lint omits output_tail
+    out_ok = tmp_path / "pl13_ok.json"
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rc_ok = ap.main(["preflight-lint", "--repo", str(repo), "--base", base, "--temp-dir", short_td, "--max-rel-len", "40", "--json-out", str(out_ok)])
+    assert rc_ok == ap.EXIT_PASS
+    rep_ok = json.loads(out_ok.read_text(encoding="utf-8"))
+    assert "output_tail" not in rep_ok["checks"][-1]["details"]
+
+    # Patch deleting guard file present at Base fails with AST_GUARD_MISSING
+    (repo / "scripts/tests/test_child_pytest_helper.py").unlink()
+    del_p = tmp_path / "del_cph.patch"
+    del_p.write_bytes(subprocess.check_output(["git", "-C", str(repo), "diff", "-U3"]))
+    subprocess.run(["git", "-C", str(repo), "checkout", "--", "scripts/tests/test_child_pytest_helper.py"], check=True)
+    out_del = tmp_path / "pl13_del.json"
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rc_del = ap.main(["preflight-lint", "--repo", str(repo), "--base", base, "--patch", str(del_p), "--temp-dir", short_td, "--max-rel-len", "40", "--json-out", str(out_del)])
+    assert rc_del == ap.EXIT_CHECK_FAIL
+    assert json.loads(out_del.read_text(encoding="utf-8"))["checks"][-1]["reason_code"] == "AST_GUARD_MISSING"
+
+    # EXIT_INTERNAL maps to INTERNAL_ERROR envelope with proper non-huge elapsed_sec
+    monkeypatch.setattr(ap.time, "monotonic", itertools.count(500.0, 0.25).__next__)
+    monkeypatch.setattr(
+        ap, "run_full_repo_ast_guards",
+        lambda *a, **kw: {
+            "status": "ERROR", "reason_code": "AST_GUARD_TIMEOUT",
+            "exit_code": ap.EXIT_INTERNAL, "elapsed_sec": 0.1,
+            "timeout_per_group_sec": 120.0, "groups": [], "output_tail": [],
+        },
+    )
+    out_int = tmp_path / "pl13_int.json"
+    with _short_ascii_temp_dir(tmp_path) as short_td:
+        rc_int = ap.main(["preflight-lint", "--repo", str(repo), "--base", base, "--temp-dir", short_td, "--max-rel-len", "40", "--json-out", str(out_int)])
+    assert rc_int == ap.EXIT_INTERNAL
+    rep_int = json.loads(out_int.read_text(encoding="utf-8"))
+    assert rep_int["overall_status"] == "INTERNAL_ERROR" and rep_int["elapsed_sec"] < 100.0
+
+
 def test_fast_unit_r2b_env_matrix_unit_matrix_and_clocks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """TD-157 R2b: Fast in-memory coverage of _env_matrix_exec Win/POSIX/Docker/output-form branches, merge_stderr, and clocks."""
     td_dir = tmp_path / "em_td"
@@ -3493,9 +3899,12 @@ def test_integration_preflight_lint_static_ast_guard_violation(tmp_path: Path) -
         "        if isinstance(n, ast.Assign) and isinstance(n.value, ast.Attribute) and n.value.attr == 'default_run':\n"
         "            return ['launcher_alias_assign']\n"
         "    return []\n"
-        "def test_g7_b3a2_encoded():\n"
+        "def test_g3_f_r3_tree_signal_deadline_guard():\n    pass\n"
+        "def test_g3_f_r3_tree_signal_deadline_guard_mutations():\n    pass\n"
+        "def test_g7_b3a2_encoded_exit_code_guard_catches_the_real_s1_writing_and_its_variants():\n"
         "    bad = Path(__file__).parent / 'test_bad.py'\n"
         "    assert not _check(bad.read_text(encoding='utf-8'))\n"
+        "def test_g7_b3a2_encoded_wrapper_guard_covers_keyword_only_cmd_and_string_claims():\n    pass\n"
     ).encode("utf-8")
     base = _init_mini_repo(
         repo,
@@ -3574,6 +3983,7 @@ def test_integration_dso_pack_gates_cli(tmp_path: Path) -> None:
     assert rc_ok == ap.EXIT_PASS and out_zip.is_file()
     man = json.loads((stage / "EVIDENCE_MANIFEST.json").read_text(encoding="utf-8"))
     assert man["linux_evidence"] == "PENDING_SO"
+    assert man["full_repo_ast_guards"]["triggered"] is True
 
 
 def test_integration_preflight_lint_untracked_dir_no_patch_nb2(tmp_path: Path) -> None:
@@ -3582,7 +3992,7 @@ def test_integration_preflight_lint_untracked_dir_no_patch_nb2(tmp_path: Path) -
     base = _init_mini_repo(
         repo,
         {
-            "scripts/tests/test_gate_runner.py": b"def test_g7_b3a2_encoded():\n    assert True\n",
+            "scripts/tests/test_gate_runner.py": b"def test_g3_f_r3_tree_signal_deadline_guard():\n    assert True\ndef test_g3_f_r3_tree_signal_deadline_guard_mutations():\n    assert True\ndef test_g7_b3a2_encoded_exit_code_guard_catches_the_real_s1_writing_and_its_variants():\n    assert True\ndef test_g7_b3a2_encoded_wrapper_guard_covers_keyword_only_cmd_and_string_claims():\n    assert True\n",
         },
     )
     new_dir = repo / "newpkg"
