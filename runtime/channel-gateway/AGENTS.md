@@ -259,3 +259,19 @@ T6 階段正式採用 `busy_timeout = 5000`（5000ms），其基礎為 T1 Window
   - 現行 core 尚未於啟動期快取讀取 `gateway-local-api-hmac`；日後 Gateway 開始取用 HMAC 時，輪替 HMAC 後**必須重啟 Gateway** 始能生效。
 - **INC-2 保留邊界**：
   - 根目錄純 ASCII `setup-gateway.ps1`、UTF-8 繁中資源檔、明確 PS1 ASCII 靜態守衛、`docs/governance/secret-inventory.json` 狀態更新與 Windows live synthetic 整合測試歸屬 `SEC-03 INC-2`。
+
+## 20. SEC-03 一鍵互動入口、PS1 ASCII 守衛與剪貼簿契約 (Setup PS1 & Live Synthetic Contract — INC-2)
+
+- **repo 根目錄純 ASCII 一鍵入口（`setup-gateway.ps1`）**：
+  - 置於 repo 根目錄以保留 `runtime/channel-gateway/bin/*.ps1` 三檔封閉集合（`test_windows_gateway_powershell_bridges_have_no_external_cmdlets`）。
+  - 標準啟動方式固定為：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File <repo>\setup-gateway.ps1 [參數]`（`M-261220-0805-SO-1 N4`）。
+  - 全檔純 7-bit ASCII（`0x09`／`0x0A`／`0x0D`／`0x20–0x7E`）、零 UTF-8 BOM、零 `[char]0x` hex 拼字；所有繁體中文 UI 文案置於 UTF-8 no-BOM `runtime/channel-gateway/setup.zh-TW.json`（因 `batch_runner.py` 要求既有父目錄而置於 `runtime/channel-gateway/`，與原規格 `i18n/` 相比無行為／schema／安全變更），以 `UTF8Encoding($false, $true)`＋`JavaScriptSerializer` 嚴格解析，失敗即 fail-closed。
+- **零密鑰命令列、BOM 防護與無受管字串轉碼（`N1`–`N4`）**：
+  - `-Action` 採 `[ValidateSet]` 防止前綴誤綁；只要 `$RemainingArgs` 非空即零啟動 Node fail-closed `exit 2`（命中密鑰旗標或 Telegram token 形狀 `^\d{5,}:[A-Za-z0-9_-]{20,}$` 回 `SECRET_IN_ARGV_FORBIDDEN`＋`ROTATE_TOKEN_AND_CLEAR_PSREADLINE_HISTORY`，其餘回 `UNKNOWN_ARGUMENT`）。
+  - `SecureString` 一律透過 `SecureStringToBSTR`＋`Marshal.ReadInt16` 讀入 `char[]` 再轉 `byte[]`，`finally` 依序 `ZeroFreeBSTR`／`Array.Clear`；禁止 `PtrToStringBSTR`／`PtrToStringAuto`／`PtrToStringUni`／`NetworkCredential`／`ConvertFrom-SecureString`／`GetNetworkCredential`。
+  - `-ReadSecretFromStdin` 上限 `5122` B 並於啟動 Node 前攔截 `EF BB BF` UTF-8 BOM；啟動 Node 前將 `[Console]::InputEncoding` 設為 `UTF8Encoding($false)`（失敗即 `STDIN_ENCODING_UNSAFE` 零啟動 Node），僅以 `StandardInput.BaseStream` 寫入後 `Flush`／`Close` 並於 `finally` 還原。互動模式不改變主控台 code page（僅 `-JsonOutput` 或輸出重導向時暫設 `[Console]::OutputEncoding`，`finally` 還原）。
+- **選擇性剪貼簿與 WinRT 歷程清除**：
+  - `-ClearClipboard`（預設 `$false`）同意時以 Win32 `OpenClipboard`／`EmptyClipboard`／`CloseClipboard` 清空目前剪貼簿；`-ClearClipboardHistory`（預設 `$false`，互動模式二段式 `Y/N` 同意）嘗試 WinRT `Clipboard.ClearHistory()` 並誠實回報 `historyClearAttempted`／`historyClearResult`（`true`／`false`／`UNAVAILABLE`），且**一律**維持 `historyCleared: false` 與 `CLIPBOARD_HISTORY_MANUAL_CHECK_REQUIRED`。
+- **測試與守衛**：
+  - `scripts/tests/test_channel_gateway_core.py::test_gateway_powershell_scripts_are_pure_ascii` 跨平台（`0` skip）掃描 `setup-gateway.ps1` 與 `runtime/channel-gateway/bin/*.ps1` 之純 ASCII／無 BOM／禁 hex 拼字與禁受管字串 API。
+  - `test_sec03_setup_gateway_ps1_live_windows_synthetic` 僅於 Windows 執行且僅操作 `syn-<UUID>` 合成帳號（嚴禁觸碰真實 `gateway-local-api-hmac` 或真實帳號）；實機真實權杖配置仍待 USER 執行。

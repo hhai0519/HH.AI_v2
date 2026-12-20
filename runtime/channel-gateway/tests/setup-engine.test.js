@@ -624,3 +624,98 @@ test('SetupEngine #17 & #18: validatePathBudget applies to all 3 choices; custom
     (err) => err instanceof SetupEngineError && err.code === 'ARCHIVE_ROOT_SYNCED_FORBIDDEN'
   );
 });
+test('SetupEngine INC-2 i18n guard: setup.zh-TW.json has no BOM, valid keys, launch hint, and zero secrets', () => {
+  const i18nPath = path.resolve(__dirname, '..', 'setup.zh-TW.json');
+  assert.strictEqual(fs.existsSync(i18nPath), true);
+  const raw = fs.readFileSync(i18nPath);
+  assert.strictEqual(
+    raw.length >= 3 && raw[0] === 0xEF && raw[1] === 0xBB && raw[2] === 0xBF,
+    false,
+    'setup.zh-TW.json must not start with UTF-8 BOM'
+  );
+  const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+  const data = JSON.parse(text);
+  assert.strictEqual(data.schemaVersion, 1);
+  assert.strictEqual(data.locale, 'zh-TW');
+  for (const key of [
+    'title', 'launch_hint', 'menu_header', 'menu_1', 'menu_2', 'menu_3', 'menu_4',
+    'menu_5', 'menu_6', 'menu_7', 'menu_8', 'menu_9', 'menu_0',
+    'prompt_clear_clipboard', 'prompt_clear_history', 'clipboard_reminder',
+    'err_secret_in_argv', 'err_stdin_bom', 'err_i18n_load', 'winrt_unavailable',
+  ]) {
+    assert.strictEqual(typeof data[key], 'string', `Missing i18n key: ${key}`);
+    assert.ok(data[key].trim().length > 0, `Empty i18n key: ${key}`);
+  }
+  assert.ok(data.launch_hint.includes('powershell.exe -NoProfile -ExecutionPolicy Bypass -File'));
+  assert.strictEqual(/\d{5,}:[A-Za-z0-9_-]{20,}/.test(text), false);
+});
+
+test('SetupEngine N1 (J09): writeSetupConfigAtomic rejects any data root inside repoRoot with zero mkdir calls', () => {
+  const shortRoot = shortSyntheticRoot();
+  const repoRoot = path.join(shortRoot, 'r');
+  for (const key of ['archiveRoot', 'attachmentTempRoot', 'stateRoot', 'logsRoot']) {
+    const cfg = buildOrUpdateSetupConfig({
+      locations: {
+        archiveRoot: path.join(shortRoot, 'a'),
+        attachmentTempRoot: path.join(shortRoot, 't'),
+        stateRoot: path.join(shortRoot, 's'),
+        logsRoot: path.join(shortRoot, 'l'),
+        protectedRoots: [path.join(shortRoot, 'p')],
+      },
+    });
+    cfg.dataLocations[key] = path.join(repoRoot, 'i-' + key);
+    let mkdirCalls = 0;
+    const fsOps = {
+      ...fs,
+      realpathSync(p) {
+        return p;
+      },
+      mkdirSync() {
+        mkdirCalls++;
+      },
+      openSync() {
+        throw new Error('WRITE_MUST_NOT_RUN');
+      },
+    };
+    assert.throws(
+      () => writeSetupConfigAtomic({
+        configPath: path.join(shortRoot, `cfg-${key}.json`),
+        repoRoot,
+        config: cfg,
+        createDataRoots: true,
+        fsOps,
+      }),
+      (err) => err instanceof SetupEngineError && err.code === 'DATA_ROOT_IN_REPO',
+      `Expected DATA_ROOT_IN_REPO for ${key}`
+    );
+    assert.strictEqual(mkdirCalls, 0, `mkdir must not run when ${key} is inside repoRoot`);
+  }
+});
+
+test('SetupEngine N2 (J06): redactUserPath is case-insensitive on win32', () => {
+  const hints = {
+    userProfile: 'C:\\Users\\Alice',
+    localApplicationData: 'C:\\Users\\Alice\\AppData\\Local',
+  };
+  const r1 = redactUserPath('c:\\users\\alice\\AppData\\Local\\HH.AI_v2\\cfg.json', hints, 'win32');
+  assert.strictEqual(r1, '%LOCALAPPDATA%\\HH.AI_v2\\cfg.json');
+  assert.strictEqual(/alice/i.test(r1), false);
+  const r2 = redactUserPath('C:\\USERS\\ALICE\\Desktop\\note.txt', hints, 'win32');
+  assert.strictEqual(r2, '%USERPROFILE%\\Desktop\\note.txt');
+  assert.strictEqual(/alice/i.test(r2), false);
+});
+
+test('SetupEngine N3 (J11): clearCurrentClipboardIfConsented reports cleared=false when clearClipboardFn returns false', () => {
+  let called = 0;
+  const res = clearCurrentClipboardIfConsented({
+    clearClipboard: true,
+    clearClipboardFn: () => {
+      called++;
+      return false;
+    },
+  });
+  assert.strictEqual(called, 1);
+  assert.strictEqual(res.cleared, false);
+  assert.strictEqual(res.historyCleared, false);
+  assert.strictEqual(res.reminderCode, 'CLIPBOARD_HISTORY_MANUAL_CHECK_REQUIRED');
+});

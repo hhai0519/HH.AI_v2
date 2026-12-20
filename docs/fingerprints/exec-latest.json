@@ -1,5 +1,5 @@
 {
-  "base_head": "f45cfb0",
+  "base_head": "4847fa2",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -578,16 +578,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 484,
-      "sha256": "eff24e45fcc0644f39944ed99e60469605aacfe68f12c38119da3cfb70c0c0a7"
+      "lines": 485,
+      "sha256": "6e3dfcf7bbf1a23f7361acb1dbe706cce0e9f5168a740abaef021c6fba680285"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 454,
-      "sha256": "b34185467563dfc8c2470a16760f10ceb0c73a5a0fa5af2d8abc4652fac99f8f"
+      "lines": 455,
+      "sha256": "876c1ca0461e9a910ea22110914f00e0c9873a7006949e0efaf9dab7c091f032"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -630,7 +630,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "211fda97325ef2e34f6425577954066d7d6ab939ce77370afefbb8491c0b23a0"
+      "sha256": "4549e7904a953d08fd96e2a6d3b89582783523f2a39b9651143bac30c67d85df"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -1152,8 +1152,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6553,
-      "sha256": "ede3d46aaf6aa6743d4ff4b86f154589c74d922d9bbf02091f722776a927b04c"
+      "lines": 6554,
+      "sha256": "f90f9ea56e28a7da8fdfb2479cfcd88348388034058d2bb0d1a804fc04e616a6"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -1988,10 +1988,13 @@
         "# M. Native PowerShell timing budgets (B-107; runtime/channel-gateway/AGENTS.md F2-A)",
         "# ==========================================",
         "# Closed world: the only lines in NATIVE_TEST_FILES that may reference child_process.",
-        "# Exact lines that must appear once in every NATIVE_TEST_FILES entry (helper + runtime guard)."
+        "# Exact lines that must appear once in every NATIVE_TEST_FILES entry (helper + runtime guard).",
+        "# ==========================================",
+        "# N. SEC-03 INC-2 PowerShell Entry Point Guards & Live Synthetic E2E",
+        "# =========================================="
       ],
-      "lines": 1412,
-      "sha256": "942482485b235800664a48ae3ccca2c5b447e6439b0a9a65da8cd877e9edc059"
+      "lines": 1747,
+      "sha256": "f447d24feabab6cd0c4de310c68b61b8bf3767b4904d062d4c8198da3f5689cf"
     },
     "scripts/tests/test_check_17_18.py": {
       "fences": 0,
@@ -2945,7 +2948,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-19T14:17:24Z",
+  "generated_at": "2026-12-20T06:45:04Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

@@ -1410,3 +1410,338 @@ def test_native_powershell_budgets_match_production():
     assert find_native_budget_violations("const h = require('./helper');\n", "other.test.js")
     assert find_native_budget_violations("const m = require(name);\n", "other.test.js")
     assert find_native_budget_violations("// timeout: 5000\n", "other.test.js") == []
+# ==========================================
+# N. SEC-03 INC-2 PowerShell Entry Point Guards & Live Synthetic E2E
+# ==========================================
+
+EXPECTED_ALL_PS1_FILES = (
+    "setup-gateway.ps1",
+    "runtime/channel-gateway/bin/windows-credential-manager-access.ps1",
+    "runtime/channel-gateway/bin/windows-credential-manager-read.ps1",
+    "runtime/channel-gateway/bin/windows-known-folder-resolve.ps1",
+)
+PS1_HEX_CHAR_RE = re.compile(r"\[char\]\s*0x[0-9a-fA-F]+", re.IGNORECASE)
+FORBIDDEN_SECURESTRING_APIS = (
+    "PtrToStringBSTR",
+    "PtrToStringAuto",
+    "PtrToStringUni",
+    "NetworkCredential",
+    "ConvertFrom-SecureString",
+    "GetNetworkCredential",
+)
+
+
+def find_ps1_ascii_violations(raw_bytes: bytes, rel_path: str) -> list[str]:
+    """Fail-closed pure 7-bit ASCII, zero-BOM, zero-hex-concatenation guard for PowerShell scripts."""
+    hits: list[str] = []
+    if raw_bytes.startswith(b"\xef\xbb\xbf"):
+        hits.append(f"{rel_path}:1 UTF-8 BOM forbidden")
+    for idx, b in enumerate(raw_bytes):
+        if b > 0x7E:
+            hits.append(f"{rel_path}: byte {idx} non-ASCII 0x{b:02X}")
+            break
+        if b < 0x20 and b not in (0x09, 0x0A, 0x0D):
+            hits.append(f"{rel_path}: byte {idx} control char 0x{b:02X}")
+            break
+    text = raw_bytes.decode("ascii", errors="replace")
+    m = PS1_HEX_CHAR_RE.search(text)
+    if m:
+        hits.append(f"{rel_path}: hex char-code concatenation forbidden ({m.group(0)})")
+    return hits
+
+
+def find_ps1_forbidden_securestring_apis(text: str, rel_path: str) -> list[str]:
+    """N3 guard: forbid converting SecureString into managed immutable strings."""
+    lowered = text.lower()
+    return [f"{rel_path}: forbidden API {api}" for api in FORBIDDEN_SECURESTRING_APIS if api.lower() in lowered]
+
+
+def test_gateway_powershell_scripts_are_pure_ascii():
+    """Cross-platform (0 skip) explicit PS1 ASCII guard + N3 SecureString API guard + canaries."""
+    for rel in EXPECTED_ALL_PS1_FILES:
+        abs_path = os.path.join(REPO_ROOT, *rel.split("/"))
+        assert os.path.isfile(abs_path), f"Required PS1 file missing: {rel}"
+        with open(abs_path, "rb") as fh:
+            raw = fh.read()
+        ascii_hits = find_ps1_ascii_violations(raw, rel)
+        assert ascii_hits == [], f"PS1 ASCII violation(s): {ascii_hits}"
+        if rel == "setup-gateway.ps1":
+            api_hits = find_ps1_forbidden_securestring_apis(raw.decode("ascii"), rel)
+            assert api_hits == [], f"setup-gateway.ps1 forbidden SecureString API(s): {api_hits}"
+
+    # 5 deterministic ASCII/BOM/control/hex canaries (#1)
+    assert find_ps1_ascii_violations(b"Write-Host 'ok'\t\r\n", "ctl_ok.ps1") == []
+    assert any("UTF-8 BOM forbidden" in h for h in find_ps1_ascii_violations(b"\xef\xbb\xbfWrite-Host 'x'\n", "ctl_bom.ps1"))
+    assert find_ps1_ascii_violations("Write-Host '中文'\n".encode("utf-8"), "ctl_nonascii.ps1") != []
+    assert find_ps1_ascii_violations(b"Write-Host 'x\x07y'\n", "ctl_ctrl.ps1") != []
+    assert find_ps1_ascii_violations(b"$c = [char]0x4E2D\n", "ctl_hex.ps1") != []
+
+    # 6 deterministic forbidden SecureString API canaries (#16)
+    for api in FORBIDDEN_SECURESTRING_APIS:
+        assert find_ps1_forbidden_securestring_apis(f"$x = {api}($p)\n", "ctl_api.ps1") != [], (
+            f"Canary failed to catch forbidden API: {api}"
+        )
+    assert find_ps1_forbidden_securestring_apis("$x = [Marshal]::ReadInt16($bstr, 0)\n", "ctl_ok.ps1") == []
+
+
+def _win_ps51_path() -> str:
+    system_root = os.environ.get("SystemRoot", "C:\\Windows")
+    ps_path = os.path.join(system_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+    assert os.path.isfile(ps_path), f"Windows PowerShell 5.1 missing: {ps_path}"
+    return ps_path
+
+
+def _run_ps51_encoded(script_text: str) -> types.SimpleNamespace:
+    b64 = base64.b64encode(script_text.encode("utf-16le")).decode("ascii")
+    return run_bounded_text(
+        [_win_ps51_path(), "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", b64],
+        SHORT_COMMAND_TIMEOUT_SEC,
+    )
+
+
+def _ps_single_quote(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def test_sec03_setup_gateway_ps1_argv_and_stdin_guards(tmp_path):
+    """Windows-only guards: #3/#14/#15 (N2), #4/#5 (BOM/oversize), #8 (i18n), #9 (clipboard), #17 (N4)."""
+    if sys.platform != "win32":
+        pytest.skip("setup-gateway.ps1 execution requires Windows PowerShell 5.1")
+
+    ps_exe = _win_ps51_path()
+    entry = os.path.join(REPO_ROOT, "setup-gateway.ps1")
+    fake_tok = "123456:" + ("A" * 24)
+
+    # #3, #14, #15: N2 remaining args / positional token / unknown flag
+    for label, extra_args, exp_code, forbidden_vals in [
+        ("token_flag", ["-Action", "set-token", "-Token", "abc123"], "SECRET_IN_ARGV_FORBIDDEN", ["abc123"]),
+        ("secret_eq", ["-Action", "set-token", "--SECRET=xyz987"], "SECRET_IN_ARGV_FORBIDDEN", ["xyz987"]),
+        ("bottoken", ["-Action", "set-token", "-BotToken", "tok999"], "SECRET_IN_ARGV_FORBIDDEN", ["tok999"]),
+        ("pos_token", ["set-token", fake_tok], "SECRET_IN_ARGV_FORBIDDEN", ["123456:", "AAAA"]),
+        ("unknown_flag", ["-Action", "status", "-Foo", "bar"], "UNKNOWN_ARGUMENT", ["bar"]),
+    ]:
+        res = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, *extra_args],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res.returncode == 2, f"{label} expected rc=2, got {res.returncode}\nOUT={res.stdout}\nERR={res.stderr}"
+        payload = json.loads(res.stderr.strip().splitlines()[-1])
+        assert payload.get("ok") is False and payload.get("code") == exp_code, f"{label} bad payload: {payload}"
+        if exp_code == "SECRET_IN_ARGV_FORBIDDEN":
+            assert payload.get("guidance") == "ROTATE_TOKEN_AND_CLEAR_PSREADLINE_HISTORY", f"{label} missing guidance: {payload}"
+        combined = res.stdout + "\n" + res.stderr
+        for fv in forbidden_vals:
+            assert fv not in combined, f"{label} leaked forbidden arg value {fv!r}"
+
+    # #4 (EF BB BF BOM) & #5 (5123 B oversize) piped as raw bytes before launching Node
+    for label, hex_expr in [
+        ("bom", "[byte[]](0xEF,0xBB,0xBF,0x74,0x6F,0x6B)"),
+        ("oversize", "[System.Text.Encoding]::ASCII.GetBytes('A' * 5123)"),
+    ]:
+        driver = (
+            "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+            f"$psi = [System.Diagnostics.ProcessStartInfo]::new({_ps_single_quote(ps_exe)}, "
+            f"{_ps_single_quote('-NoProfile -ExecutionPolicy Bypass -File \"' + entry + '\" -Action set-token -AccountId syn-guard -ReadSecretFromStdin -JsonOutput')})\n"
+            "$psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; "
+            "$psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true\n"
+            "$p = [System.Diagnostics.Process]::Start($psi)\n"
+            f"$b = {hex_expr}\n"
+            "$p.StandardInput.BaseStream.Write($b, 0, $b.Length)\n"
+            "$p.StandardInput.BaseStream.Flush(); $p.StandardInput.Close()\n"
+            "$out = $p.StandardOutput.ReadToEnd(); $err = $p.StandardError.ReadToEnd(); $p.WaitForExit()\n"
+            "[Console]::Out.WriteLine('RC=' + $p.ExitCode)\n"
+            "[Console]::Out.WriteLine('ERR=' + $err.Trim())\n"
+        )
+        res = _run_ps51_encoded(driver)
+        assert res.returncode == 0, f"driver failed for {label}: rc={res.returncode}\nOUT={res.stdout}\nERR={res.stderr}"
+        m_rc = re.search(r"^RC=(\d+)$", res.stdout, re.MULTILINE)
+        m_err = re.search(r"^ERR=(.+)$", res.stdout, re.MULTILINE)
+        assert m_rc and int(m_rc.group(1)) == 2, f"{label} expected child rc=2: {res.stdout}"
+        assert m_err, f"{label} missing ERR json: {res.stdout}"
+        err_obj = json.loads(m_err.group(1))
+        assert err_obj.get("code") == "SECRET_ENCODING_INVALID", f"{label} bad code: {err_obj}"
+        assert err_obj.get("stage") == "PS1_STDIN_GUARD", f"{label} must reject in PS1 pre-Node guard: {err_obj}"
+
+    # #8: missing i18n file fails closed
+    missing_i18n = str(tmp_path / "does-not-exist.json")
+    res_i18n = run_bounded_text(
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, "-Action", "status", "-I18nPath", missing_i18n],
+        SHORT_COMMAND_TIMEOUT_SEC,
+    )
+    assert res_i18n.returncode == 1, f"missing i18n expected rc=1, got {res_i18n.returncode}\nOUT={res_i18n.stdout}\nERR={res_i18n.stderr}"
+    assert json.loads(res_i18n.stderr.strip().splitlines()[-1]).get("code") == "I18N_LOAD_FAILED"
+
+    # #9: clear-clipboard without -ClearClipboard performs zero clear calls and preserves reminder
+    res_clip = run_bounded_text(
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, "-Action", "clear-clipboard", "-JsonOutput"],
+        SHORT_COMMAND_TIMEOUT_SEC,
+    )
+    assert res_clip.returncode == 0, f"clear-clipboard expected rc=0, got {res_clip.returncode}\nOUT={res_clip.stdout}\nERR={res_clip.stderr}"
+    clip_obj = json.loads(res_clip.stdout.strip().splitlines()[-1])["result"]["clipboard"]
+    assert clip_obj["clipboardClearAttempted"] is False and clip_obj["cleared"] is False
+    assert clip_obj["historyClearAttempted"] is False and clip_obj["historyCleared"] is False
+    assert clip_obj["reminderCode"] == "CLIPBOARD_HISTORY_MANUAL_CHECK_REQUIRED"
+
+    # #17 (N4): OutputEncoding.CodePage preserved across status -JsonOutput (use 437 so removing restore fails)
+    driver_cp = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(437)\n"
+        "$before = [Console]::OutputEncoding.CodePage\n"
+        f"& {_ps_single_quote(entry)} -Action status -JsonOutput | Out-Null\n"
+        "$after = [Console]::OutputEncoding.CodePage\n"
+        "[Console]::Out.WriteLine('CP=' + $before + ':' + $after)\n"
+    )
+    res_cp = _run_ps51_encoded(driver_cp)
+    assert res_cp.returncode == 0, f"cp driver failed rc={res_cp.returncode}\nOUT={res_cp.stdout}\nERR={res_cp.stderr}"
+    m_cp = re.search(r"CP=(\d+):(\d+)", res_cp.stdout)
+    assert m_cp and m_cp.group(1) == m_cp.group(2) == "437", f"OutputEncoding CodePage changed: {res_cp.stdout!r}"
+
+
+def test_sec03_setup_gateway_ps1_live_windows_synthetic():
+    """Windows live synthetic E2E using ONLY syn-<UUID> (never touches real HMAC or real accounts)."""
+    if sys.platform != "win32":
+        pytest.skip("setup-gateway.ps1 live synthetic E2E requires Windows PowerShell 5.1")
+
+    import shutil
+    import tempfile
+    import uuid
+
+    ps_exe = _win_ps51_path()
+    entry = os.path.join(REPO_ROOT, "setup-gateway.ps1")
+
+    # Best-effort stale syn-<UUID> marker cleanup (SO non-blocking §4)
+    marker_path = os.path.join(tempfile.gettempdir(), "hhai_sec03_inc2_last_syn.txt")
+    if os.path.isfile(marker_path):
+        try:
+            stale_id = open(marker_path, "r", encoding="ascii").read().strip()
+            if re.fullmatch(r"syn-[0-9a-f-]{36}", stale_id):
+                run_bounded_text(
+                    [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry,
+                     "-Action", "remove-token", "-AccountId", stale_id, "-JsonOutput"],
+                    SHORT_COMMAND_TIMEOUT_SEC,
+                )
+        except OSError:
+            pass
+
+    syn_id = "syn-" + str(uuid.uuid4())
+    with open(marker_path, "w", encoding="ascii", newline="\n") as mf:
+        mf.write(syn_id)
+
+    short_base = tempfile.mkdtemp(prefix="s3e2-")
+    # Keep archiveRoot <= 70 chars (TD-205 / topic-manager.js::validatePathBudget)
+    use_root = short_base if len(os.path.join(short_base, "a")) <= 70 else "C:\\s3e2_" + syn_id[-6:]
+    os.makedirs(use_root, exist_ok=True)
+    cfg_path = os.path.join(use_root, "cfg.json")
+    launcher_path = os.path.join(use_root, "gw.cmd")
+    arch_path = os.path.join(use_root, "a")
+
+    try:
+        # #6: init with explicit short custom archive root (zero HMAC creation, zero real account mutation)
+        res_init = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry,
+             "-Action", "init", "-ConfigPath", cfg_path, "-AccountId", syn_id,
+             "-ArchiveRootChoice", "custom", "-CustomArchiveRoot", arch_path,
+             "-NoCreateDirs", "-JsonOutput"],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res_init.returncode == 0, f"init failed rc={res_init.returncode}\nOUT={res_init.stdout}\nERR={res_init.stderr}"
+        init_obj = json.loads(res_init.stdout.strip().splitlines()[-1])
+        assert init_obj.get("ok") is True, f"init not ok: {init_obj}"
+        assert os.path.isfile(cfg_path), "cfg.json must be created"
+        user_name = os.environ.get("USERNAME", "")
+        if user_name and use_root.lower().startswith(os.environ.get("USERPROFILE", "").lower()):
+            assert user_name.lower() not in res_init.stdout.lower(), "init output leaked username"
+
+        # status(absent)
+        res_st0 = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry,
+             "-Action", "status", "-ConfigPath", cfg_path, "-JsonOutput"],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res_st0.returncode == 0, f"status(absent) failed rc={res_st0.returncode}\nOUT={res_st0.stdout}\nERR={res_st0.stderr}"
+        accts0 = json.loads(res_st0.stdout.strip().splitlines()[-1])["result"]["telegramAccounts"]
+        assert any(a["accountId"] == syn_id and a["present"] is False for a in accts0), f"expected absent: {accts0}"
+
+        # #13 (N1): Outer driver sends raw NO-BOM bytes into inner PS; inner PS forces
+        # [Console]::InputEncoding = [Text.Encoding]::UTF8 (WITH BOM) before invoking setup-gateway.ps1,
+        # reproducing .NET 4.8 BOM injection on setup-gateway.ps1 -> node stdin (kills A11!).
+        inner_set_cmd = (
+            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; "
+            f"& {_ps_single_quote(entry)} -Action set-token -AccountId {syn_id} -ReadSecretFromStdin -JsonOutput"
+        )
+        driver_set = (
+            "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+            f"$psi = [System.Diagnostics.ProcessStartInfo]::new({_ps_single_quote(ps_exe)}, "
+            f"{_ps_single_quote('-NoProfile -ExecutionPolicy Bypass -Command \"' + inner_set_cmd.replace('\"', '\\\\\"') + '\"')})\n"
+            "$psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; "
+            "$psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true\n"
+            "$p = [System.Diagnostics.Process]::Start($psi)\n"
+            "$b = [System.Text.UTF8Encoding]::new($false).GetBytes('synthetic-sec03-inc2-tok-1')\n"
+            "$p.StandardInput.BaseStream.Write($b, 0, $b.Length)\n"
+            "$p.StandardInput.BaseStream.Flush(); $p.StandardInput.Close()\n"
+            "$out = $p.StandardOutput.ReadToEnd(); $err = $p.StandardError.ReadToEnd(); $p.WaitForExit()\n"
+            "[Console]::Out.WriteLine('RC=' + $p.ExitCode)\n"
+            "[Console]::Out.WriteLine('OUT=' + $out.Trim())\n"
+            "[Console]::Out.WriteLine('ERR=' + $err.Trim())\n"
+        )
+        res_set = _run_ps51_encoded(driver_set)
+        assert res_set.returncode == 0, f"set driver failed rc={res_set.returncode}\nOUT={res_set.stdout}\nERR={res_set.stderr}"
+        m_rc = re.search(r"^RC=(\d+)$", res_set.stdout, re.MULTILINE)
+        assert m_rc and int(m_rc.group(1)) == 0 and '"CREATED"' in res_set.stdout, (
+            f"N1 set-token under UTF8-BOM InputEncoding failed: {res_set.stdout}"
+        )
+
+        # status(present)
+        res_st1 = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry,
+             "-Action", "status", "-ConfigPath", cfg_path, "-JsonOutput"],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res_st1.returncode == 0, f"status(present) failed rc={res_st1.returncode}\nOUT={res_st1.stdout}\nERR={res_st1.stderr}"
+        accts1 = json.loads(res_st1.stdout.strip().splitlines()[-1])["result"]["telegramAccounts"]
+        assert any(a["accountId"] == syn_id and a["present"] is True for a in accts1), f"expected present: {accts1}"
+
+        # Duplicate set-token -> CREDENTIAL_ALREADY_EXISTS
+        driver_dup = driver_set.replace("synthetic-sec03-inc2-tok-1", "synthetic-sec03-inc2-tok-dup")
+        res_dup = _run_ps51_encoded(driver_dup)
+        assert res_dup.returncode == 0, f"dup driver failed rc={res_dup.returncode}\nOUT={res_dup.stdout}\nERR={res_dup.stderr}"
+        assert "CREDENTIAL_ALREADY_EXISTS" in res_dup.stdout, f"expected CREDENTIAL_ALREADY_EXISTS: {res_dup.stdout}"
+
+        # rotate-token
+        driver_rot = driver_set.replace("-Action set-token", "-Action rotate-token").replace("synthetic-sec03-inc2-tok-1", "synthetic-sec03-inc2-tok-2")
+        res_rot = _run_ps51_encoded(driver_rot)
+        assert res_rot.returncode == 0, f"rot driver failed rc={res_rot.returncode}\nOUT={res_rot.stdout}\nERR={res_rot.stderr}"
+        m_rot = re.search(r"^RC=(\d+)$", res_rot.stdout, re.MULTILINE)
+        assert m_rot and int(m_rot.group(1)) == 0 and '"ROTATED"' in res_rot.stdout, f"rotate-token failed: {res_rot.stdout}"
+
+        # write-launcher (.cmd pure ASCII + CRLF)
+        res_ln = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry,
+             "-Action", "write-launcher", "-ConfigPath", cfg_path, "-LauncherPath", launcher_path, "-JsonOutput"],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res_ln.returncode == 0, f"write-launcher failed rc={res_ln.returncode}\nOUT={res_ln.stdout}\nERR={res_ln.stderr}"
+        with open(launcher_path, "rb") as lf:
+            lbytes = lf.read()
+        assert b"\r\n" in lbytes and all(b <= 0x7E for b in lbytes), "launcher must be CRLF printable ASCII"
+    finally:
+        # Always remove synthetic credential and verify ABSENT
+        res_rm = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry,
+             "-Action", "remove-token", "-AccountId", syn_id, "-JsonOutput"],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res_rm.returncode == 0, f"cleanup remove-token failed rc={res_rm.returncode}\nOUT={res_rm.stdout}\nERR={res_rm.stderr}"
+        res_st2 = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry,
+             "-Action", "status", "-AccountId", syn_id, "-JsonOutput"],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res_st2.returncode == 0, f"cleanup status failed rc={res_st2.returncode}\nOUT={res_st2.stdout}\nERR={res_st2.stderr}"
+        accts2 = json.loads(res_st2.stdout.strip().splitlines()[-1])["result"]["telegramAccounts"]
+        assert any(a["accountId"] == syn_id and a["present"] is False for a in accts2), f"cleanup left syn credential: {accts2}"
+        try:
+            os.remove(marker_path)
+        except OSError:
+            pass
+        for d in {short_base, use_root}:
+            shutil.rmtree(d, ignore_errors=True)
