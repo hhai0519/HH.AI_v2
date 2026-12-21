@@ -1,5 +1,5 @@
 {
-  "base_head": "3cf95a5",
+  "base_head": "21ef7f4",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -578,16 +578,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 488,
-      "sha256": "7c157fa816bc46d91c7c4ed78fd8a3af230f823d99bcd088b7fe27e6586d985a"
+      "lines": 489,
+      "sha256": "cacce128a8890715a2d269c3620e8ed1a8e5250281d4bcf8b2df692441459625"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 458,
-      "sha256": "77d9cf9d4faa226da3e6b9c80305d56837ceebab6532c27fd709d9220b34a6dc"
+      "lines": 459,
+      "sha256": "6fbdf6c3aad602300be4b41c98210178d05666a0733a7a3732e0c55e6e57955d"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -630,7 +630,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "f0b52925fe122c1c62c29520f0bb546d68ce97063d4fff2f0f96fc23ee692ee0"
+      "sha256": "ce552435bdb74014fa4697b93a27f7272a6130aa29d0f9424b741ea20cb672df"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -1152,8 +1152,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6558,
-      "sha256": "da61b1913690b42cd3c57dc59494eb17fbfd40589d86d1d1a12e01f1fb5813c9"
+      "lines": 6560,
+      "sha256": "62527917d9dd660ce0cd8b2454c6d261500de7bb5c682ccf6efe3abdbfc4ebd4"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -2000,8 +2000,8 @@
         "# N. SEC-03 INC-2 PowerShell Entry Point Guards & Live Synthetic E2E",
         "# =========================================="
       ],
-      "lines": 1747,
-      "sha256": "f447d24feabab6cd0c4de310c68b61b8bf3767b4904d062d4c8198da3f5689cf"
+      "lines": 1952,
+      "sha256": "1a2e47ee2d952bae581ac835cd015d55f5ef7ac873ab0820638eaa7eb021109d"
     },
     "scripts/tests/test_check_17_18.py": {
       "fences": 0,
@@ -2955,7 +2955,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-21T09:39:17Z",
+  "generated_at": "2026-12-21T15:16:54Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

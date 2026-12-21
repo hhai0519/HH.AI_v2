@@ -1416,6 +1416,7 @@ def test_native_powershell_budgets_match_production():
 
 EXPECTED_ALL_PS1_FILES = (
     "setup-gateway.ps1",
+    "setup-mcp.ps1",
     "runtime/channel-gateway/bin/windows-credential-manager-access.ps1",
     "runtime/channel-gateway/bin/windows-credential-manager-read.ps1",
     "runtime/channel-gateway/bin/windows-known-folder-resolve.ps1",
@@ -1465,9 +1466,13 @@ def test_gateway_powershell_scripts_are_pure_ascii():
             raw = fh.read()
         ascii_hits = find_ps1_ascii_violations(raw, rel)
         assert ascii_hits == [], f"PS1 ASCII violation(s): {ascii_hits}"
-        if rel == "setup-gateway.ps1":
+        if rel in ("setup-gateway.ps1", "setup-mcp.ps1"):
             api_hits = find_ps1_forbidden_securestring_apis(raw.decode("ascii"), rel)
-            assert api_hits == [], f"setup-gateway.ps1 forbidden SecureString API(s): {api_hits}"
+            assert api_hits == [], f"{rel} forbidden SecureString API(s): {api_hits}"
+    discovered_root_ps1 = {f for f in os.listdir(REPO_ROOT) if f.lower().endswith(".ps1")}
+    assert discovered_root_ps1.issubset(set(EXPECTED_ALL_PS1_FILES)), (
+        f"Unguarded root PS1 file(s): {sorted(discovered_root_ps1 - set(EXPECTED_ALL_PS1_FILES))}"
+    )
 
     # 5 deterministic ASCII/BOM/control/hex canaries (#1)
     assert find_ps1_ascii_violations(b"Write-Host 'ok'\t\r\n", "ctl_ok.ps1") == []
@@ -1745,3 +1750,203 @@ def test_sec03_setup_gateway_ps1_live_windows_synthetic():
             pass
         for d in {short_base, use_root}:
             shutil.rmtree(d, ignore_errors=True)
+
+
+def test_sec04_setup_mcp_ps1_guards_and_prefix_live(tmp_path):
+    """Windows-only SEC-04 INC-2 guards + prefix-sliced Invoke-McpCli N1/TD-209 live tests (zero real secret/env touch)."""
+    if sys.platform != "win32":
+        pytest.skip("setup-mcp.ps1 execution requires Windows PowerShell 5.1")
+
+    ps_exe = _win_ps51_path()
+    entry = os.path.join(REPO_ROOT, "setup-mcp.ps1")
+    fake_notion = "ntn" + "_" + ("A" * 30)
+    fake_notion_path = "ntn" + "_" + ("B" * 30)
+
+    # 1. print-config has zero env blocks
+    res_pc = run_bounded_text(
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, "-Action", "print-config", "-JsonOutput"],
+        SHORT_COMMAND_TIMEOUT_SEC,
+    )
+    assert res_pc.returncode == 0, f"print-config failed rc={res_pc.returncode}\nOUT={res_pc.stdout}\nERR={res_pc.stderr}"
+    pc_obj = json.loads(res_pc.stdout.strip().splitlines()[-1])
+    assert pc_obj.get("ok") is True and '"env"' not in res_pc.stdout
+
+    # 2. doctor reports pinned npmBefore, @2.6.2, npxCache, and 3-scope presence (read-only)
+    res_doc = run_bounded_text(
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, "-Action", "doctor", "-JsonOutput"],
+        SHORT_COMMAND_TIMEOUT_SEC,
+    )
+    assert res_doc.returncode == 0, f"doctor failed rc={res_doc.returncode}\nOUT={res_doc.stdout}\nERR={res_doc.stderr}"
+    doc_res = json.loads(res_doc.stdout.strip().splitlines()[-1])["result"]
+    assert doc_res["pinned"]["notionPackage"] == "@notionhq/notion-mcp-server@2.6.2"
+    assert doc_res["pinned"]["npmBefore"] == "2026-12-14T00:00:00Z"
+    assert "npxCache" in doc_res and "dependencies" in doc_res["npxCache"]
+    assert set(doc_res["legacyEnvPresenceByScope"].keys()) == {"process", "user", "machine"}
+
+    # 3. cleanup-plan keeps GEMINI_API_KEY protected and exposes machinePresentNames
+    res_cp = run_bounded_text(
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, "-Action", "cleanup-plan", "-JsonOutput"],
+        SHORT_COMMAND_TIMEOUT_SEC,
+    )
+    assert res_cp.returncode == 0, f"cleanup-plan failed rc={res_cp.returncode}\nOUT={res_cp.stdout}\nERR={res_cp.stderr}"
+    cp_res = json.loads(res_cp.stdout.strip().splitlines()[-1])["result"]
+    gemini_item = next(i for i in cp_res["items"] if i["name"] == "GEMINI_API_KEY")
+    assert gemini_item["eligible"] is False and gemini_item["reason"] == "OWNER_SEC05_DEFERRED"
+    assert isinstance(cp_res.get("machinePresentNames"), list)
+
+    # 4. cleanup-env without -ConfirmCleanup fails closed BEFORE Load-I18nCatalog with exit 2 (kills A11 safely: zero env mutation)
+    res_cln = run_bounded_text(
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, "-Action", "cleanup-env", "-I18nPath", str(tmp_path / "missing_cleanup_guard.json"), "-JsonOutput"],
+        SHORT_COMMAND_TIMEOUT_SEC,
+    )
+    assert res_cln.returncode == 2, f"cleanup-env unconfirmed expected rc=2, got {res_cln.returncode}\nERR={res_cln.stderr}"
+    assert json.loads(res_cln.stderr.strip().splitlines()[-1]).get("code") == "CLEANUP_CONFIRMATION_REQUIRED"
+
+    # 5. Day-1 TD-208: remaining args + bound -I18nPath scanned BEFORE i18n or Node (kills A8)
+    for label, extra_args, exp_code, forbidden_vals in [
+        ("token_flag", ["-Action", "set-notion-token", "-Token", "abc123"], "SECRET_IN_ARGV_FORBIDDEN", ["abc123"]),
+        ("pos_notion_tok", ["doctor", fake_notion], "SECRET_IN_ARGV_FORBIDDEN", ["ntn_", "AAAA"]),
+        ("bound_i18n_secret", ["-Action", "doctor", "-I18nPath", str(tmp_path / fake_notion_path)], "SECRET_IN_ARGV_FORBIDDEN", ["ntn_", "BBBB"]),
+        ("unknown_flag", ["-Action", "doctor", "-Foo", "bar"], "UNKNOWN_ARGUMENT", ["bar"]),
+    ]:
+        res = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, *extra_args],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res.returncode == 2, f"{label} expected rc=2, got {res.returncode}\nOUT={res.stdout}\nERR={res.stderr}"
+        payload = json.loads(res.stderr.strip().splitlines()[-1])
+        assert payload.get("ok") is False and payload.get("code") == exp_code, f"{label} bad payload: {payload}"
+        if exp_code == "SECRET_IN_ARGV_FORBIDDEN":
+            assert payload.get("guidance") == "ROTATE_TOKEN_AND_CLEAR_PSREADLINE_HISTORY"
+        combined = res.stdout + "\n" + res.stderr
+        for fv in forbidden_vals:
+            assert fv not in combined, f"{label} leaked forbidden arg value {fv!r}"
+
+    # 6. Missing i18n fails closed
+    missing_i18n = str(tmp_path / "does-not-exist.json")
+    res_i18n = run_bounded_text(
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, "-Action", "doctor", "-I18nPath", missing_i18n],
+        SHORT_COMMAND_TIMEOUT_SEC,
+    )
+    assert res_i18n.returncode == 1, f"missing i18n expected rc=1, got {res_i18n.returncode}"
+    assert json.loads(res_i18n.stderr.strip().splitlines()[-1]).get("code") == "I18N_LOAD_FAILED"
+
+    # 7. BOM and oversize stdin rejected BEFORE Node (zero CredMan touch)
+    for label, hex_expr in [
+        ("bom", "[byte[]](0xEF,0xBB,0xBF,0x74,0x6F,0x6B)"),
+        ("oversize", "[System.Text.Encoding]::ASCII.GetBytes('A' * 5123)"),
+    ]:
+        driver = (
+            "[Console]::InputEncoding = [System.Text.UTF8Encoding]::new($false)\n"
+            f"$psi = [System.Diagnostics.ProcessStartInfo]::new({_ps_single_quote(ps_exe)}, "
+            f"{_ps_single_quote('-NoProfile -ExecutionPolicy Bypass -File "' + entry + '" -Action set-notion-token -ReadSecretFromStdin -JsonOutput')})\n"
+            "$psi.UseShellExecute = $false; $psi.RedirectStandardInput = $true; "
+            "$psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true; $psi.CreateNoWindow = $true\n"
+            "$p = [System.Diagnostics.Process]::Start($psi)\n"
+            f"$b = {hex_expr}\n"
+            "$p.StandardInput.BaseStream.Write($b, 0, $b.Length)\n"
+            "$p.StandardInput.BaseStream.Flush(); $p.StandardInput.Close()\n"
+            "$out = $p.StandardOutput.ReadToEnd(); $err = $p.StandardError.ReadToEnd(); $p.WaitForExit()\n"
+            "[Console]::Out.WriteLine('RC=' + $p.ExitCode)\n"
+            "[Console]::Out.WriteLine('ERR=' + $err.Trim())\n"
+        )
+        res = _run_ps51_encoded(driver)
+        assert res.returncode == 0, f"driver failed for {label}: rc={res.returncode}\nOUT={res.stdout}\nERR={res.stderr}"
+        m_rc = re.search(r"^RC=(\d+)$", res.stdout, re.MULTILINE)
+        m_err = re.search(r"^ERR=(.+)$", res.stdout, re.MULTILINE)
+        assert m_rc and int(m_rc.group(1)) == 2, f"{label} expected rc=2: {res.stdout}"
+        assert m_err, f"{label} missing ERR json: {res.stdout}"
+        err_obj = json.loads(m_err.group(1))
+        assert err_obj.get("code") == "SECRET_ENCODING_INVALID" and err_obj.get("stage") == "PS1_STDIN_GUARD"
+
+    # 8. clear-clipboard without -ClearClipboard keeps historyCleared=False
+    res_clip = run_bounded_text(
+        [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, "-Action", "clear-clipboard", "-JsonOutput"],
+        SHORT_COMMAND_TIMEOUT_SEC,
+    )
+    assert res_clip.returncode == 0, f"clear-clipboard failed rc={res_clip.returncode}"
+    clip_obj = json.loads(res_clip.stdout.strip().splitlines()[-1])["result"]["clipboard"]
+    assert clip_obj["clipboardClearAttempted"] is False and clip_obj["historyCleared"] is False
+    assert clip_obj["reminderCode"] == "CLIPBOARD_HISTORY_MANUAL_CHECK_REQUIRED"
+
+    # 9. OutputEncoding CodePage 437 preserved across -JsonOutput
+    driver_cp437 = (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::GetEncoding(437)\n"
+        "$before = [Console]::OutputEncoding.CodePage\n"
+        f"& {_ps_single_quote(entry)} -Action print-config -JsonOutput | Out-Null\n"
+        "$after = [Console]::OutputEncoding.CodePage\n"
+        "[Console]::Out.WriteLine('CP=' + $before + ':' + $after)\n"
+    )
+    res_cp437 = _run_ps51_encoded(driver_cp437)
+    assert res_cp437.returncode == 0, f"cp437 driver failed rc={res_cp437.returncode}"
+    m_cp = re.search(r"CP=(\d+):(\d+)", res_cp437.stdout)
+    assert m_cp and m_cp.group(1) == m_cp.group(2) == "437", f"CodePage changed: {res_cp437.stdout!r}"
+
+    # 10. Prefix-sliced Invoke-McpCli live tests (NO production backdoor flags!)
+    with open(entry, "r", encoding="ascii") as fh:
+        full_ps1 = fh.read()
+    marker = "# === ENTRYPOINT_MAIN ==="
+    assert full_ps1.count(marker) == 1, "setup-mcp.ps1 missing unique ENTRYPOINT_MAIN marker"
+    prefix_path = tmp_path / "setup_mcp_prefix.ps1"
+    prefix_path.write_text(full_ps1.split(marker, 1)[0], encoding="ascii", newline="\n")
+
+    # 10a. N1 BOM test (kills A10): force [Console]::InputEncoding = UTF8 (with BOM) before Invoke-McpCli
+    echo_js = tmp_path / "echo_hex.js"
+    echo_js.write_text(
+        "const chunks=[];process.stdin.on('data',c=>chunks.push(c));"
+        "process.stdin.on('end',()=>process.stdout.write(Buffer.concat(chunks).toString('hex')));\n",
+        encoding="ascii",
+        newline="\n",
+    )
+    n1_driver = (
+        f". {_ps_single_quote(str(prefix_path))}\n"
+        "[Console]::InputEncoding = [System.Text.Encoding]::UTF8\n"
+        "$beforePreamble = [Console]::InputEncoding.GetPreamble().Length\n"
+        "$secret = [System.Text.UTF8Encoding]::new($false).GetBytes('syn-n1-ok')\n"
+        f"$r = Invoke-McpCli {_ps_single_quote(str(echo_js))} @() $secret 10000\n"
+        "$afterPreamble = [Console]::InputEncoding.GetPreamble().Length\n"
+        "[Console]::Out.WriteLine('PRE=' + $beforePreamble + ':' + $afterPreamble)\n"
+        "[Console]::Out.WriteLine('RC=' + $r.exitCode)\n"
+        "[Console]::Out.WriteLine('HEX=' + $r.stdout.Trim())\n"
+    )
+    res_n1 = _run_ps51_encoded(n1_driver)
+    assert res_n1.returncode == 0, f"N1 prefix driver failed rc={res_n1.returncode}\nOUT={res_n1.stdout}\nERR={res_n1.stderr}"
+    m_pre = re.search(r"PRE=(\d+):(\d+)", res_n1.stdout)
+    m_hex = re.search(r"HEX=([0-9a-fA-F]*)", res_n1.stdout)
+    assert m_pre and int(m_pre.group(1)) == 3 and int(m_pre.group(2)) == 3, f"InputEncoding preamble not restored: {res_n1.stdout!r}"
+    assert m_hex and m_hex.group(1).lower() == b"syn-n1-ok".hex(), f"N1 BOM leaked or wrong bytes: {res_n1.stdout!r}"
+
+    # 10b. TD-209 bounded timeout test (kills A9): child sleeps 15s, TimeoutMs=1500 -> MCP_CLI_TIMEOUT & PID dead
+    sleep_js = tmp_path / "sleep_pid.js"
+    pid_file = tmp_path / "child_pid.txt"
+    sleep_js.write_text(
+        f"require('node:fs').writeFileSync({json.dumps(str(pid_file))}, String(process.pid));"
+        "setTimeout(()=>{}, 15000);\n",
+        encoding="ascii",
+        newline="\n",
+    )
+    tmo_driver = (
+        f". {_ps_single_quote(str(prefix_path))}\n"
+        "$sw = [System.Diagnostics.Stopwatch]::StartNew()\n"
+        f"$r = Invoke-McpCli {_ps_single_quote(str(sleep_js))} @() $null 1500\n"
+        "$sw.Stop()\n"
+        "[Console]::Out.WriteLine('TMO=' + $r.timedOut)\n"
+        "[Console]::Out.WriteLine('RC=' + $r.exitCode)\n"
+        "[Console]::Out.WriteLine('PID=' + $r.killedPid)\n"
+        "[Console]::Out.WriteLine('MS=' + [int]$sw.ElapsedMilliseconds)\n"
+        "[Console]::Out.WriteLine('ERR=' + $r.stderr.Trim())\n"
+    )
+    res_tmo = _run_ps51_encoded(tmo_driver)
+    assert res_tmo.returncode == 0, f"TD-209 driver failed rc={res_tmo.returncode}\nOUT={res_tmo.stdout}\nERR={res_tmo.stderr}"
+    assert "TMO=True" in res_tmo.stdout, f"Expected timeout: {res_tmo.stdout!r}"
+    m_err_tmo = re.search(r"^ERR=(.+)$", res_tmo.stdout, re.MULTILINE)
+    assert m_err_tmo and json.loads(m_err_tmo.group(1)).get("code") == "MCP_CLI_TIMEOUT"
+    m_ms = re.search(r"MS=(\d+)", res_tmo.stdout)
+    assert m_ms and int(m_ms.group(1)) < 10000, f"Timeout took too long: {res_tmo.stdout!r}"
+    m_pid = re.search(r"PID=(\d+)", res_tmo.stdout)
+    assert m_pid and int(m_pid.group(1)) > 0
+    alive_chk = _run_ps51_encoded(
+        f"$p = Get-Process -Id {m_pid.group(1)} -ErrorAction SilentlyContinue; "
+        "if ($null -eq $p) { 'DEAD' } else { 'ALIVE' }"
+    )
+    assert "DEAD" in alive_chk.stdout, f"Timed-out child PID {m_pid.group(1)} still alive: {alive_chk.stdout!r}"

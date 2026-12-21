@@ -13,7 +13,9 @@ const { EventEmitter } = require('node:events');
 const path = require('node:path');
 const {
   PINNED_NOTION_MCP_PACKAGE,
+  PINNED_NPM_BEFORE,
   PINNED_GITHUB_MCP_IMAGE,
+  GH_CMD_TIMEOUT_MS,
   ISOLATED_BASE_ENV_KEYS,
   FORWARDED_SIGNALS,
   assertAllowedServer,
@@ -326,7 +328,7 @@ test('McpLauncher - #11/#18 NB1 launch stdout pure, zeroizes secretBuf, forwards
     assert.strictEqual(proc.listenerCount(sig), 1, `Expected listener registered for ${sig}`);
     proc.emit(sig);
   }
-  assert.deepStrictEqual(childRef.killedSignals, [...FORWARDED_SIGNALS]);
+  assert.deepStrictEqual(childRef.killedSignals, ['SIGINT', 'SIGTERM', undefined]);
 
   childRef.emit('exit', 0, null);
   const res = await resPromise;
@@ -461,4 +463,299 @@ test('McpLauncher - #14/#15/#16 doctor redaction/presence-only, cleanup gates, a
   assert.strictEqual(cfgText.includes('"env"'), false);
   assert.strictEqual(cfg.mcpServers['notion-mcp-server'].args.includes('notion'), true);
   assert.strictEqual(cfg.mcpServers['github-mcp-server'].args.includes('github'), true);
+});
+
+test('McpLauncher - NB1 J17/J24/J23/J20/J21 spawnSync limits, stdout zeroization, literal signals, Windows case-insensitive env', async () => {
+  // J17/J24: resolveGithubToken & runMcpDoctor pass timeout=15000 and maxBuffer=65536
+  const tokenOpts = [];
+  const rawTokenBuf = Buffer.from('synthetic-j23-tok-001\n', 'utf8');
+  const got = resolveGithubToken({
+    ghPath: FAKE_GH,
+    fsOps: makeFs([FAKE_GH]),
+    spawnSync(_cmd, _args, opts) {
+      tokenOpts.push(opts);
+      return { status: 0, stdout: rawTokenBuf, stderr: Buffer.alloc(0) };
+    },
+  });
+  try {
+    assert.strictEqual(tokenOpts[0].timeout, GH_CMD_TIMEOUT_MS);
+    assert.strictEqual(tokenOpts[0].timeout, 15000);
+    assert.strictEqual(tokenOpts[0].maxBuffer, 65536);
+    assert.strictEqual(rawTokenBuf.every((b) => b === 0), true, 'J23 rawStdout must be zeroized on success');
+  } finally {
+    got.fill(0);
+  }
+
+  // J23 failure path zeroization
+  const rawFailBuf = Buffer.from('synthetic-j23-fail-secret', 'utf8');
+  assert.throws(
+    () => resolveGithubToken({
+      ghPath: FAKE_GH,
+      fsOps: makeFs([FAKE_GH]),
+      spawnSync: () => ({ status: 1, stdout: rawFailBuf, stderr: Buffer.alloc(0) }),
+    }),
+    { code: 'GH_AUTH_UNAVAILABLE' }
+  );
+  assert.strictEqual(rawFailBuf.every((b) => b === 0), true, 'J23 rawStdout must be zeroized on failure');
+
+  // J17/J24 on runMcpDoctor
+  let docOpts = null;
+  runMcpDoctor({
+    access: { isPresent: () => false },
+    ghPath: FAKE_GH,
+    dockerPath: FAKE_DOCKER,
+    nodeExecPath: FAKE_NODE,
+    npxCliPath: FAKE_NPX,
+    platform: 'win32',
+    fsOps: makeFs([FAKE_GH, FAKE_DOCKER, FAKE_NODE, FAKE_NPX]),
+    spawnSync(_cmd, _args, opts) {
+      docOpts = opts;
+      return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+    },
+  });
+  assert.strictEqual(docOpts.timeout, 15000);
+  assert.strictEqual(docOpts.maxBuffer, 65536);
+
+  // J20 literal signal names registered once each and removed on exit
+  const proc = new EventEmitter();
+  const sBuf = Buffer.from('synthetic-j20-tok', 'utf8');
+  let childRef = null;
+  const p = launchMcpServer({
+    server: 'notion',
+    provider: { getManagedSecret: () => sBuf },
+    nodeExecPath: FAKE_NODE,
+    npxCliPath: FAKE_NPX,
+    platform: 'win32',
+    fsOps: makeFs([FAKE_NODE, FAKE_NPX]),
+    proc,
+    spawn() {
+      const c = new EventEmitter();
+      c.kill = () => true;
+      childRef = c;
+      return c;
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
+    assert.strictEqual(proc.listenerCount(sig), 1, `J20 listener count mismatch for ${sig}`);
+  }
+  childRef.emit('exit', 0, null);
+  await p;
+  for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
+    assert.strictEqual(proc.listenerCount(sig), 0, `J20 listener leaked for ${sig}`);
+  }
+
+  // J21 mixed-case Windows keys kept cleanly and forbidden keys stripped
+  const mixedWinEnv = {
+    Path: 'C:\\Windows\\System32',
+    SYSTEMROOT: 'C:\\Windows',
+    appdata: 'C:\\Users\\syn\\AppData\\Roaming',
+    node_options: '--require evil',
+    Gh_Token: 'old-gh',
+  };
+  const isolated = buildIsolatedBaseEnv(mixedWinEnv, 'win32');
+  assert.strictEqual(isolated.PATH, 'C:\\Windows\\System32');
+  assert.strictEqual(isolated.SystemRoot, 'C:\\Windows');
+  assert.strictEqual(isolated.APPDATA, 'C:\\Users\\syn\\AppData\\Roaming');
+  assert.strictEqual('NODE_OPTIONS' in isolated, false);
+  assert.strictEqual('node_options' in isolated, false);
+  assert.strictEqual('GH_TOKEN' in isolated, false);
+  assert.strictEqual('Gh_Token' in isolated, false);
+});
+
+test('McpLauncher - NB2 linux keeps SIGBREAK arg and kill() error/false falls back to no-arg kill()', async () => {
+  // Linux keeps explicit SIGBREAK
+  const procLinux = new EventEmitter();
+  let childLinux = null;
+  const pLinux = launchMcpServer({
+    server: 'notion',
+    provider: { getManagedSecret: () => Buffer.from('syn-nb2-lnx', 'utf8') },
+    nodeExecPath: FAKE_NODE,
+    npxCliPath: FAKE_NPX,
+    platform: 'linux',
+    fsOps: makeFs([FAKE_NODE, FAKE_NPX]),
+    proc: procLinux,
+    spawn() {
+      const c = new EventEmitter();
+      c.killedSignals = [];
+      c.kill = (sig) => { c.killedSignals.push(sig); return true; };
+      childLinux = c;
+      return c;
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  procLinux.emit('SIGBREAK');
+  assert.deepStrictEqual(childLinux.killedSignals, ['SIGBREAK']);
+  childLinux.emit('exit', 0, null);
+  await pLinux;
+
+  // ENOSYS throw fallback and false return fallback
+  for (const mode of ['throw', 'false']) {
+    const proc = new EventEmitter();
+    let child = null;
+    const p = launchMcpServer({
+      server: 'notion',
+      provider: { getManagedSecret: () => Buffer.from('syn-nb2-fb', 'utf8') },
+      nodeExecPath: FAKE_NODE,
+      npxCliPath: FAKE_NPX,
+      platform: 'win32',
+      fsOps: makeFs([FAKE_NODE, FAKE_NPX]),
+      proc,
+      spawn() {
+        const c = new EventEmitter();
+        c.killedSignals = [];
+        c.kill = (sig) => {
+          c.killedSignals.push(sig);
+          if (sig !== undefined) {
+            if (mode === 'throw') {
+              throw Object.assign(new Error('ENOSYS'), { code: 'ENOSYS' });
+            }
+            return false;
+          }
+          return true;
+        };
+        child = c;
+        return c;
+      },
+    });
+    await new Promise((r) => setImmediate(r));
+    proc.emit('SIGTERM');
+    assert.deepStrictEqual(child.killedSignals, ['SIGTERM', undefined]);
+    child.emit('exit', 0, null);
+    await p;
+  }
+});
+
+test('McpLauncher - N1(a)/(b)/(d)/(f) & NB2 pinned 2.6.2 + npm_config_before + v2.3.0 + npxCache deps', () => {
+  assert.strictEqual(PINNED_NOTION_MCP_PACKAGE, '@notionhq/notion-mcp-server@2.6.2');
+  assert.strictEqual(PINNED_NPM_BEFORE, '2026-12-14T00:00:00Z');
+  assert.match(PINNED_NPM_BEFORE, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  assert.strictEqual(Number.isNaN(Date.parse(PINNED_NPM_BEFORE)), false);
+  assert.strictEqual(PINNED_GITHUB_MCP_IMAGE, 'ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6');
+
+  const spec = resolveNotionLaunchSpec({
+    provider: { getManagedSecret: () => Buffer.from('syn-n1-tok', 'utf8') },
+    nodeExecPath: FAKE_NODE,
+    npxCliPath: FAKE_NPX,
+    platform: 'win32',
+    fsOps: makeFs([FAKE_NODE, FAKE_NPX]),
+  });
+  try {
+    assert.strictEqual(spec.env.npm_config_ignore_scripts, 'true');
+    assert.strictEqual(spec.env.npm_config_before, PINNED_NPM_BEFORE);
+  } finally {
+    spec.secretBuf.fill(0);
+  }
+
+  // Mock npx _npx cache inspection (N1(f))
+  const fakeCache = path.join('C:', 'Users', 'RealAlice', 'AppData', 'Local', 'npm-cache', '_npx');
+  const hashDir = path.join(fakeCache, 'deadbeef');
+  const nm = path.join(hashDir, 'node_modules');
+  const files = new Map([
+    [path.normalize(path.join(nm, '@notionhq', 'notion-mcp-server', 'package.json')), JSON.stringify({ version: '2.6.2' })],
+    [path.normalize(path.join(nm, '@modelcontextprotocol', 'sdk', 'package.json')), JSON.stringify({ version: '1.12.0' })],
+    [path.normalize(path.join(nm, 'zod', 'package.json')), JSON.stringify({ version: '3.24.0' })],
+  ]);
+  const dirs = new Map([
+    [path.normalize(fakeCache), ['deadbeef']],
+    [path.normalize(nm), ['.bin', '@modelcontextprotocol', '@notionhq', 'zod']],
+    [path.normalize(path.join(nm, '@modelcontextprotocol')), ['sdk']],
+    [path.normalize(path.join(nm, '@notionhq')), ['notion-mcp-server']],
+  ]);
+  const mockFs = {
+    existsSync: (p) => {
+      const np = path.normalize(p);
+      return files.has(np) || dirs.has(np) || np === path.normalize(FAKE_NODE) || np === path.normalize(FAKE_NPX);
+    },
+    readdirSync: (p) => dirs.get(path.normalize(p)) || [],
+    readFileSync: (p) => files.get(path.normalize(p)),
+  };
+  const doc = runMcpDoctor({
+    access: { isPresent: () => true },
+    sourceEnv: { USERPROFILE: 'C:\\Users\\RealAlice', LOCALAPPDATA: 'C:\\Users\\RealAlice\\AppData\\Local' },
+    npxCacheDir: fakeCache,
+    nodeExecPath: FAKE_NODE,
+    npxCliPath: FAKE_NPX,
+    platform: 'win32',
+    fsOps: mockFs,
+  });
+  assert.strictEqual(doc.pinned.npmBefore, PINNED_NPM_BEFORE);
+  assert.strictEqual(doc.npxCache.installedInNpxCache, true);
+  assert.strictEqual(doc.npxCache.packageVersion, '2.6.2');
+  assert.strictEqual(doc.npxCache.cacheDir.includes('RealAlice'), false);
+  assert.deepStrictEqual(doc.npxCache.dependencies, {
+    '@modelcontextprotocol/sdk': '1.12.0',
+    '@notionhq/notion-mcp-server': '2.6.2',
+    zod: '3.24.0',
+  });
+
+  // Absent cache returns installedInNpxCache=false cleanly
+  const docEmpty = runMcpDoctor({
+    access: { isPresent: () => false },
+    npxCacheDir: path.join('C:', 'missing-npx'),
+    nodeExecPath: FAKE_NODE,
+    npxCliPath: FAKE_NPX,
+    platform: 'win32',
+    fsOps: makeFs([FAKE_NODE, FAKE_NPX]),
+  });
+  assert.deepStrictEqual(docEmpty.npxCache.dependencies, {});
+  assert.strictEqual(docEmpty.npxCache.installedInNpxCache, false);
+  assert.strictEqual(docEmpty.npxCache.packageVersion, null);
+});
+
+test('McpLauncher - NB1 3-scope presence reporting, User-vs-Machine cleanup plan, and CLI allowlist validation', async () => {
+  const doc = runMcpDoctor({
+    access: { isPresent: () => true },
+    sourceEnv: { NOTION_API_TOKEN: 'syn-proc-only', GITHUB_TOKEN: 'syn-gh-proc' },
+    userPresentKeys: ['NOTION_TOKEN', 'NOTION_API_TOKEN'],
+    machinePresentKeys: ['GITHUB_TOKEN'],
+    nodeExecPath: FAKE_NODE,
+    npxCliPath: FAKE_NPX,
+    ghPath: FAKE_GH,
+    dockerPath: FAKE_DOCKER,
+    platform: 'win32',
+    fsOps: makeFs([FAKE_NODE, FAKE_NPX, FAKE_GH, FAKE_DOCKER]),
+    spawnSync: () => ({ status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+  });
+  assert.strictEqual(doc.legacyEnvPresenceByScope.process.NOTION_API_TOKEN, 'PRESENT');
+  assert.strictEqual(doc.legacyEnvPresenceByScope.process.NOTION_TOKEN, 'ABSENT');
+  assert.strictEqual(doc.legacyEnvPresenceByScope.user.NOTION_TOKEN, 'PRESENT');
+  assert.strictEqual(doc.legacyEnvPresenceByScope.user.GITHUB_TOKEN, 'ABSENT');
+  assert.strictEqual(doc.legacyEnvPresenceByScope.machine.GITHUB_TOKEN, 'PRESENT');
+
+  const plan = evaluateLegacyEnvCleanupPlan(doc);
+  assert.deepStrictEqual(plan.eligibleNames, ['NOTION_API_TOKEN', 'NOTION_TOKEN']);
+  assert.deepStrictEqual(plan.machinePresentNames, ['GITHUB_TOKEN']);
+
+  // CLI doctor & cleanup-plan accept allowlisted keys
+  const stdout = makeStream();
+  const stderr = makeStream();
+  const cliOk = await runMcpLauncherCli({
+    argv: ['cleanup-plan', '--user-env-present=NOTION_TOKEN', '--machine-env-present=GITHUB_TOKEN'],
+    stdout,
+    stderr,
+    access: { isPresent: () => true },
+    sourceEnv: {},
+    nodeExecPath: FAKE_NODE,
+    npxCliPath: FAKE_NPX,
+    ghPath: FAKE_GH,
+    dockerPath: FAKE_DOCKER,
+    platform: 'win32',
+    fsOps: makeFs([FAKE_NODE, FAKE_NPX, FAKE_GH, FAKE_DOCKER]),
+    spawnSync: () => ({ status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }),
+  });
+  assert.strictEqual(cliOk.exitCode, 0);
+  assert.deepStrictEqual(cliOk.result.eligibleNames, ['NOTION_TOKEN']);
+  assert.deepStrictEqual(cliOk.result.machinePresentNames, ['GITHUB_TOKEN']);
+
+  // CLI rejects unknown/non-allowlisted key name without echoing it
+  const errStream = makeStream();
+  const cliBad = await runMcpLauncherCli({
+    argv: ['doctor', '--user-env-present=NOT_A_LEGACY_SECRET_NAME'],
+    stdout: makeStream(),
+    stderr: errStream,
+  });
+  assert.strictEqual(cliBad.exitCode, 1);
+  assert.strictEqual(cliBad.code, 'INVALID_ARGUMENT');
+  assert.strictEqual(errStream.text().includes('NOT_A_LEGACY_SECRET_NAME'), false);
 });

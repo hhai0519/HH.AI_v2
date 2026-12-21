@@ -289,7 +289,25 @@ T6 階段正式採用 `busy_timeout = 5000`（5000ms），其基礎為 T1 Window
 - **Notion 單鍵注入與固定上游版本（`N1`／`N3`）**：
   - Notion 啟動**僅注入 `NOTION_TOKEN`**（不組裝 `OPENAPI_MCP_HEADERS`、不注入 `NOTION_API_TOKEN`、無 `notionVersion` 參數／旗標），改以 `node <npx-cli.js>` `shell: false` 啟動。
   - GitHub 啟動以 `docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN <image>`（僅變數名進 argv、`shell: false`）。
-  - 單一固定常數：`PINNED_NOTION_MCP_PACKAGE = '@notionhq/notion-mcp-server@2.7.0'`、`PINNED_GITHUB_MCP_IMAGE = 'ghcr.io/github/github-mcp-server:v2.4.1@sha256:7eae7f2c66ead4304e5695676cdcb17469fbf3eaa557c1fcb664adb934af7bf6'`（升級必走正常審計批次）。
+  - 單一固定常數（已於 `INC-2` 依 `M-261221-1941-SO-1` `N1`／`NB2` 收斂滿足 `>= 7` 天規則）：`PINNED_NOTION_MCP_PACKAGE = '@notionhq/notion-mcp-server@2.6.2'`、`PINNED_NPM_BEFORE = '2026-12-14T00:00:00Z'`、`PINNED_GITHUB_MCP_IMAGE = 'ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6'`（升級必走正常審計批次）。
 - **傳輸純淨性、訊號轉送與 `INC-2`／`INC-3` 邊界（`D-M6`–`D-M12`／`NB1`）**：
-  - `bin/mcp-launcher-cli.js` 之 `launch` 對 `stdout` 零輸出，失敗僅寫單行脫敏 JSON 至 `stderr`；轉送 `SIGINT`、`SIGTERM`、`SIGBREAK` 並於結束時單次移除監聽；`spec.secretBuf` 於 `spawn()` 後立即 `finally` 歸零。
-  - `GEMINI_API_KEY` 無現行 runtime consumer 且永不自動清理（`OWNER_SEC05_DEFERRED`）；`INC-2` 將新增根目錄純 ASCII `setup-mcp.ps1`（併納 `TD-208`／`TD-209`）並更新 `secret-inventory.json`；`INC-3` 待 USER 本機確認後改寫 6 過渡區塊、移除 6 個 `CHECK 27` 例外並結案 `SEC-04`。
+  - `bin/mcp-launcher-cli.js` 之 `launch` 對 `stdout` 零輸出，失敗僅寫單行脫敏 JSON 至 `stderr`；轉送 `SIGINT`、`SIGTERM`、`SIGBREAK` 並於結束時單次移除監聽（Windows 上 `win32 && SIGBREAK` 採無參 `child.kill()`，其餘失敗／回傳 `false` 時 fallback 無參 `child.kill()`，對直接子程序屬 `TerminateProcess` 強制終止而非 POSIX 優雅關閉）；`spec.secretBuf` 於 `spawn()` 後立即 `finally` 歸零。
+  - `GEMINI_API_KEY` 無現行 runtime consumer 且永不自動清理（`OWNER_SEC05_DEFERRED`）；`INC-2` 已新增根目錄純 ASCII `setup-mcp.ps1` 與 `mcp-setup.zh-TW.json`（見 §22）；`INC-3` 待 USER 本機確認後改寫 6 過渡區塊、移除 6 個 `CHECK 27` 例外並結案 `SEC-04`。
+
+## 22. SEC-04 INC-2 MCP 互動入口、`npm_config_before`、`NB1` 三層級偵測與 `TD-208`／`TD-209` 首日防護契約
+
+- **依賴樹釘時與 7 天規則（`M-261221-1941-SO-1` `N1`／`NB2`）**：
+  - `runtime/channel-gateway/package.json` 與 `package-lock.json` 維持零第三方依賴。
+  - `core/mcp-launcher.js` `resolveNotionLaunchSpec` 一律同時注入 `npm_config_ignore_scripts = 'true'` 與 `npm_config_before = PINNED_NPM_BEFORE`（`'2026-12-14T00:00:00Z'`）；`PINNED_NOTION_MCP_PACKAGE` 採滿 11 天之 `'@notionhq/notion-mcp-server@2.6.2'`；`PINNED_GITHUB_MCP_IMAGE` 採滿 27 天之 `'ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6'`。
+  - 升級 Notion MCP 必須遵守 `新版本發布日 <= PINNED_NPM_BEFORE <= 升級當日減 7 天`，且兩常數於同批一起更新。
+  - `runMcpDoctor` 新增唯讀 `npxCache` 檢測（`inspectNpxCacheForNotion`，回報已安裝之主套件與遞移依賴版本並遮蔽路徑；既有 `_npx` 舊快取須由 USER 手動刪除後重裝）。
+- **三層級環境變數偵測與 `cleanup-env`（`NB1`）**：
+  - `runMcpDoctor` 保留 `legacyEnvPresence`（`process`）並新增 `legacyEnvPresenceByScope`（`process`／`user`／`machine`，值僅為 `'PRESENT' | 'ABSENT' | 'UNKNOWN'`）。
+  - `bin/mcp-launcher-cli.js` 於 `doctor` 與 `cleanup-plan` 僅接受白名單 `--user-env-present`／`--machine-env-present`（只含 `ALL_LEGACY_ENV_NAMES` 或 `NONE`，未知鍵回 `INVALID_ARGUMENT` 且零回顯）。
+  - `setup-mcp.ps1` `cleanup-env` 無 `-ConfirmCleanup` 一律 `exit 2`／`CLEANUP_CONFIRMATION_REQUIRED`；僅清除 `User` 層級（排除 `GEMINI_API_KEY`），回報 `machinePresentNames`（須由 USER 以系統管理員身分手動處理）與 `restartNotice: 'RESTART_IDE_AND_TERMINALS_REQUIRED'`。
+- **repo 根目錄純 ASCII `setup-mcp.ps1` 與首日防護（`TD-208`／`TD-209`）**：
+  - 純 7-bit ASCII、零 BOM、零 `[char]0x`、零禁用 SecureString API；繁中 UI 置於 UTF-8 no-BOM `runtime/channel-gateway/mcp-setup.zh-TW.json`。
+  - `TD-208`：載入 i18n 與啟動 Node 前同時掃描 `$RemainingArgs` 與已綁定字串參數（如 `-I18nPath`）是否含密鑰旗標或 token 形狀。
+  - `TD-209`：`Invoke-McpCli` 採有界 `WaitForExit($TimeoutMs)`（預設 `30000` ms，允許範圍 `1000..120000` ms），逾時執行單次 `taskkill.exe /PID <id> /T /F`（fallback `$proc.Kill()`）並 `Dispose()`，回 `MCP_CLI_TIMEOUT`。
+  - `scripts/tests/test_channel_gateway_core.py`：`EXPECTED_ALL_PS1_FILES` 擴充至 5 檔（雙入口皆受禁用 SecureString API 守衛）；新增 Windows 專用 `test_sec04_setup_mcp_ps1_guards_and_prefix_live`（零接觸真實 `notion/api-token` 與真實 User／Machine env，含 prefix-sliced `Invoke-McpCli` `N1` BOM 與 `TD-209` 逾時實測）。
+  - `setup-gateway.ps1` 不於本批順帶修改（`TD-208`／`TD-209` 維持開放）。

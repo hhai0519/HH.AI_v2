@@ -31,6 +31,7 @@ const {
   stripSingleTrailingNewline,
 } = require('./setup-cli');
 const {
+  ALL_LEGACY_ENV_NAMES,
   McpLauncherError,
   normalizeSafeErrorCode,
   launchMcpServer,
@@ -45,12 +46,12 @@ const {
 const BOOLEAN_FLAGS = new Set(['clear-clipboard', 'confirm-jules-retired']);
 const ALLOWED_FLAGS_BY_CMD = Object.freeze({
   launch: new Set(['server']),
-  doctor: new Set([]),
+  doctor: new Set(['user-env-present', 'machine-env-present']),
   'set-notion-token': new Set(['clear-clipboard']),
   'rotate-notion-token': new Set(['clear-clipboard']),
   'remove-notion-token': new Set([]),
   'print-config': new Set([]),
-  'cleanup-plan': new Set(['confirm-jules-retired']),
+  'cleanup-plan': new Set(['confirm-jules-retired', 'user-env-present', 'machine-env-present']),
 });
 
 function parseLauncherFlags(subcommand, restArgs) {
@@ -87,6 +88,30 @@ function parseLauncherFlags(subcommand, restArgs) {
     flags[key] = val;
   }
   return flags;
+}
+
+const ALLOWED_LEGACY_KEY_SET = new Set(ALL_LEGACY_ENV_NAMES);
+
+function parseAllowlistedLegacyKeyList(raw) {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (typeof raw !== 'string') {
+    throw new McpLauncherError('Invalid legacy env key list', 'INVALID_ARGUMENT');
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === 'NONE') {
+    return [];
+  }
+  const out = [];
+  for (const part of trimmed.split(',')) {
+    const key = part.trim();
+    if (!key || !ALLOWED_LEGACY_KEY_SET.has(key)) {
+      throw new McpLauncherError('Invalid legacy env key name', 'INVALID_ARGUMENT');
+    }
+    out.push(key);
+  }
+  return out;
 }
 
 function writeJsonLine(stream, obj) {
@@ -157,6 +182,8 @@ async function runMcpLauncherCli(options = {}) {
 
     let result;
     if (subcommand === 'doctor') {
+      const flagUserKeys = parseAllowlistedLegacyKeyList(flags['user-env-present']);
+      const flagMachineKeys = parseAllowlistedLegacyKeyList(flags['machine-env-present']);
       let access = options.access;
       if (!access && platform === 'win32') {
         access = new WindowsCredentialManagerAccess();
@@ -164,6 +191,11 @@ async function runMcpLauncherCli(options = {}) {
       result = runMcpDoctor({
         access,
         sourceEnv,
+        userEnv: options.userEnv,
+        machineEnv: options.machineEnv,
+        userPresentKeys: flagUserKeys !== undefined ? flagUserKeys : options.userPresentKeys,
+        machinePresentKeys: flagMachineKeys !== undefined ? flagMachineKeys : options.machinePresentKeys,
+        npxCacheDir: options.npxCacheDir,
         spawnSync: options.spawnSync,
         nodeExecPath: options.nodeExecPath,
         npxCliPath: options.npxCliPath,
@@ -208,6 +240,8 @@ async function runMcpLauncherCli(options = {}) {
         nodeCommand: options.nodeCommand || 'node',
       });
     } else if (subcommand === 'cleanup-plan') {
+      const flagUserKeys = parseAllowlistedLegacyKeyList(flags['user-env-present']);
+      const flagMachineKeys = parseAllowlistedLegacyKeyList(flags['machine-env-present']);
       let access = options.access;
       if (!access && platform === 'win32') {
         access = new WindowsCredentialManagerAccess();
@@ -215,6 +249,11 @@ async function runMcpLauncherCli(options = {}) {
       const doctorRes = runMcpDoctor({
         access,
         sourceEnv,
+        userEnv: options.userEnv,
+        machineEnv: options.machineEnv,
+        userPresentKeys: flagUserKeys !== undefined ? flagUserKeys : options.userPresentKeys,
+        machinePresentKeys: flagMachineKeys !== undefined ? flagMachineKeys : options.machinePresentKeys,
+        npxCacheDir: options.npxCacheDir,
         spawnSync: options.spawnSync,
         nodeExecPath: options.nodeExecPath,
         npxCliPath: options.npxCliPath,

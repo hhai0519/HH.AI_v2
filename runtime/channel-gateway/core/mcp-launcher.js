@@ -1,7 +1,7 @@
 /**
  * runtime/channel-gateway/core/mcp-launcher.js
  *
- * SEC-04 INC-1: Isolated MCP Secret Launcher Core (N1-N3, NB1-NB2).
+ * SEC-04 INC-1 + INC-2: Isolated MCP Secret Launcher Core (N1-N3, NB1-NB2, M-261221-1941-SO-1).
  *
  * Invariants:
  * - Zero third-party dependencies (Node.js built-ins + core modules only).
@@ -29,8 +29,9 @@ const {
   redactUserPath,
 } = require('./setup-engine');
 
-const PINNED_NOTION_MCP_PACKAGE = '@notionhq/notion-mcp-server@2.7.0';
-const PINNED_GITHUB_MCP_IMAGE = 'ghcr.io/github/github-mcp-server:v2.4.1@sha256:7eae7f2c66ead4304e5695676cdcb17469fbf3eaa557c1fcb664adb934af7bf6';
+const PINNED_NOTION_MCP_PACKAGE = '@notionhq/notion-mcp-server@2.6.2';
+const PINNED_NPM_BEFORE = '2026-12-14T00:00:00Z';
+const PINNED_GITHUB_MCP_IMAGE = 'ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6';
 
 const ALLOWED_MCP_SERVERS = Object.freeze(['notion', 'github']);
 const RETIRED_MCP_SERVERS = Object.freeze(['jules', 'google-jules']);
@@ -407,6 +408,8 @@ function resolveNotionLaunchSpec(options = {}) {
     validateEphemeralSecretBuffer(tokenBuf);
     const childEnv = buildIsolatedBaseEnv(sourceEnv, platform);
     childEnv.NOTION_TOKEN = tokenBuf.toString('utf8');
+    childEnv.npm_config_ignore_scripts = 'true';
+    childEnv.npm_config_before = PINNED_NPM_BEFORE;
     return {
       command: nodeExecPath,
       args: [npxCli, '-y', PINNED_NOTION_MCP_PACKAGE],
@@ -478,6 +481,7 @@ function resolveGithubLaunchSpec(options = {}) {
  */
 function launchMcpServer(options = {}) {
   const server = assertAllowedServer(options.server);
+  const platform = options.platform || process.platform;
   const spawnFn = options.spawn || child_process.spawn;
   const proc = options.proc || process;
 
@@ -521,7 +525,19 @@ function launchMcpServer(options = {}) {
         const handler = () => {
           try {
             if (child && typeof child.kill === 'function') {
-              child.kill(sig);
+              if (platform === 'win32' && sig === 'SIGBREAK') {
+                child.kill();
+              } else {
+                let ok = false;
+                try {
+                  ok = Boolean(child.kill(sig));
+                } catch {
+                  ok = false;
+                }
+                if (!ok) {
+                  child.kill();
+                }
+              }
             }
           } catch {
             // Child may already have exited; ignore forwarding errors.
@@ -625,6 +641,174 @@ function inspectLegacyEnvPresence(sourceEnv = process.env) {
   return out;
 }
 
+function defaultNpxCacheDir(sourceEnv = process.env, platform = process.platform) {
+  if (!sourceEnv || typeof sourceEnv !== 'object') return null;
+  if (platform === 'win32') {
+    if (typeof sourceEnv.LOCALAPPDATA === 'string' && sourceEnv.LOCALAPPDATA.length > 0) {
+      return path.join(sourceEnv.LOCALAPPDATA, 'npm-cache', '_npx');
+    }
+    const winHome = sourceEnv.HOME || sourceEnv.USERPROFILE || '';
+    return winHome ? path.join(winHome, '.npm', '_npx') : null;
+  }
+  const posixHome = sourceEnv.HOME || '';
+  return posixHome ? path.join(posixHome, '.npm', '_npx') : null;
+}
+
+/**
+ * Read-only inspection of npx _npx cache for @notionhq/notion-mcp-server and its installed deps (N1(f)).
+ * Never writes, executes, or accesses the network; redacts user paths.
+ *
+ * @param {object} [options={}]
+ * @returns {{ cacheDir: string|null, installedInNpxCache: boolean, packageVersion: string|null, dependencies: object }}
+ */
+function normalizeRedactionHints(envHints, sourceEnv) {
+  const h = envHints && typeof envHints === 'object' ? envHints : {};
+  const s = sourceEnv && typeof sourceEnv === 'object' ? sourceEnv : {};
+  return {
+    ...h,
+    localApplicationData: h.localApplicationData || h.LOCALAPPDATA || s.LOCALAPPDATA || '',
+    userProfile: h.userProfile || h.USERPROFILE || s.USERPROFILE || '',
+  };
+}
+
+function inspectNpxCacheForNotion(options = {}) {
+  const fsOps = options.fsOps || fs;
+  const platform = options.platform || process.platform;
+  const sourceEnv = options.sourceEnv || process.env;
+  const envHints = normalizeRedactionHints(options.envHints, sourceEnv);
+  const cacheDirRaw = options.npxCacheDir || defaultNpxCacheDir(sourceEnv, platform);
+  const redactedDir = cacheDirRaw ? redactUserPath(cacheDirRaw, envHints, platform) : null;
+  const empty = {
+    cacheDir: redactedDir,
+    installedInNpxCache: false,
+    packageVersion: null,
+    dependencies: {},
+  };
+  if (!cacheDirRaw || typeof fsOps.readdirSync !== 'function' || typeof fsOps.readFileSync !== 'function') {
+    return empty;
+  }
+  try {
+    if (!fsOps.existsSync(cacheDirRaw)) {
+      return empty;
+    }
+    const subdirs = fsOps.readdirSync(cacheDirRaw);
+    for (const sub of subdirs) {
+      if (typeof sub !== 'string' || !sub || sub.startsWith('.')) continue;
+      const nmDir = path.join(cacheDirRaw, sub, 'node_modules');
+      const targetPkgJson = path.join(nmDir, '@notionhq', 'notion-mcp-server', 'package.json');
+      if (!fsOps.existsSync(targetPkgJson)) continue;
+      let pkgVersion = null;
+      try {
+        const parsed = JSON.parse(String(fsOps.readFileSync(targetPkgJson, 'utf8')));
+        if (parsed && typeof parsed.version === 'string') {
+          pkgVersion = parsed.version;
+        }
+      } catch {
+        pkgVersion = null;
+      }
+      const depEntries = [];
+      try {
+        const topEntries = fsOps.readdirSync(nmDir);
+        for (const entry of topEntries) {
+          if (depEntries.length >= 500) break;
+          if (typeof entry !== 'string' || !entry || entry.startsWith('.')) continue;
+          if (entry.startsWith('@')) {
+            const scopeDir = path.join(nmDir, entry);
+            try {
+              const scopedEntries = fsOps.readdirSync(scopeDir);
+              for (const sc of scopedEntries) {
+                if (depEntries.length >= 500) break;
+                if (typeof sc !== 'string' || !sc || sc.startsWith('.')) continue;
+                const pkgPath = path.join(scopeDir, sc, 'package.json');
+                if (!fsOps.existsSync(pkgPath)) continue;
+                try {
+                  const sp = JSON.parse(String(fsOps.readFileSync(pkgPath, 'utf8')));
+                  if (sp && typeof sp.version === 'string') {
+                    depEntries.push([`${entry}/${sc}`, sp.version]);
+                  }
+                } catch {
+                  // Ignore unreadable dependency metadata.
+                }
+              }
+            } catch {
+              // Ignore unreadable scope directory.
+            }
+          } else {
+            const pkgPath = path.join(nmDir, entry, 'package.json');
+            if (!fsOps.existsSync(pkgPath)) continue;
+            try {
+              const dp = JSON.parse(String(fsOps.readFileSync(pkgPath, 'utf8')));
+              if (dp && typeof dp.version === 'string') {
+                depEntries.push([entry, dp.version]);
+              }
+            } catch {
+              // Ignore unreadable dependency metadata.
+            }
+          }
+        }
+      } catch {
+        // Return target package version even if dependency enumeration fails.
+      }
+      depEntries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+      const dependencies = {};
+      for (const [k, v] of depEntries) {
+        dependencies[k] = v;
+      }
+      return {
+        cacheDir: redactedDir,
+        installedInNpxCache: true,
+        packageVersion: pkgVersion,
+        dependencies,
+      };
+    }
+  } catch {
+    return empty;
+  }
+  return empty;
+}
+
+function buildScopePresenceMap(envObj, presentKeys) {
+  if (envObj && typeof envObj === 'object') {
+    return inspectLegacyEnvPresence(envObj);
+  }
+  if (Array.isArray(presentKeys) || presentKeys instanceof Set) {
+    const allowed = new Set(ALL_LEGACY_ENV_NAMES);
+    const presentSet = new Set();
+    for (const k of presentKeys) {
+      if (typeof k === 'string' && allowed.has(k)) {
+        presentSet.add(k);
+      }
+    }
+    const out = {};
+    for (const name of ALL_LEGACY_ENV_NAMES) {
+      out[name] = presentSet.has(name) ? 'PRESENT' : 'ABSENT';
+    }
+    return out;
+  }
+  const unknown = {};
+  for (const name of ALL_LEGACY_ENV_NAMES) {
+    unknown[name] = 'UNKNOWN';
+  }
+  return unknown;
+}
+
+/**
+ * Reports presence-only legacy env var status across Process, User, and Machine scopes (NB1).
+ * Never stores, logs, or returns values.
+ *
+ * @param {object} [options={}]
+ * @returns {{ process: object, user: object, machine: object }}
+ */
+function inspectLegacyEnvPresenceByScope(options = {}) {
+  const processEnv = options.processEnv || process.env;
+  return {
+    process: inspectLegacyEnvPresence(processEnv),
+    user: buildScopePresenceMap(options.userEnv, options.userPresentKeys),
+    machine: buildScopePresenceMap(options.machineEnv, options.machinePresentKeys),
+  };
+}
+
+
 /**
  * Read-only diagnostic report for MCP launcher readiness. Never returns secret values, lengths, hashes, or fragments.
  *
@@ -697,13 +881,29 @@ function runMcpDoctor(options = {}) {
     }
   }
 
-  const redact = (p) => (p ? redactUserPath(p, envHints, platform) : null);
+  const redact = (p) => (p ? redactUserPath(p, normalizeRedactionHints(envHints, sourceEnv), platform) : null);
+  const npxCache = inspectNpxCacheForNotion({
+    npxCacheDir: options.npxCacheDir,
+    sourceEnv,
+    envHints,
+    platform,
+    fsOps,
+  });
+  const legacyEnvPresenceByScope = inspectLegacyEnvPresenceByScope({
+    processEnv: sourceEnv,
+    userEnv: options.userEnv,
+    machineEnv: options.machineEnv,
+    userPresentKeys: options.userPresentKeys,
+    machinePresentKeys: options.machinePresentKeys,
+  });
 
   return {
     pinned: {
       notionPackage: PINNED_NOTION_MCP_PACKAGE,
+      npmBefore: PINNED_NPM_BEFORE,
       githubImage: PINNED_GITHUB_MCP_IMAGE,
     },
+    npxCache,
     binaries: {
       node: { available: Boolean(nodeExecPath && fsOps.existsSync(nodeExecPath)), path: redact(nodeExecPath) },
       npxCli: { available: Boolean(npxPath), path: redact(npxPath) },
@@ -721,7 +921,8 @@ function runMcpDoctor(options = {}) {
       dockerAvailable: Boolean(dockerExe),
       ready: Boolean(ghExe && ghAuthReady && dockerExe),
     },
-    legacyEnvPresence: inspectLegacyEnvPresence(sourceEnv),
+    legacyEnvPresence: legacyEnvPresenceByScope.process,
+    legacyEnvPresenceByScope,
   };
 }
 
@@ -736,6 +937,10 @@ function runMcpDoctor(options = {}) {
 function evaluateLegacyEnvCleanupPlan(doctorResult, options = {}) {
   const confirmJulesRetired = options && options.confirmJulesRetired === true;
   const presence = (doctorResult && doctorResult.legacyEnvPresence) || {};
+  const byScope = (doctorResult && doctorResult.legacyEnvPresenceByScope) || null;
+  const procScope = (byScope && byScope.process) || presence;
+  const userScope = (byScope && byScope.user) || {};
+  const machineScope = (byScope && byScope.machine) || {};
   const notionReady = Boolean(doctorResult && doctorResult.notion && doctorResult.notion.credentialPresent === true);
   const githubReady = Boolean(
     doctorResult &&
@@ -744,12 +949,24 @@ function evaluateLegacyEnvCleanupPlan(doctorResult, options = {}) {
     doctorResult.github.dockerAvailable === true
   );
 
+  const scopeFor = (name) => ({
+    process: procScope[name] || 'ABSENT',
+    user: userScope[name] || 'UNKNOWN',
+    machine: machineScope[name] || 'UNKNOWN',
+  });
+  const isTargetPresent = (item) => {
+    if (item.scopePresence.user === 'PRESENT') return true;
+    if (item.scopePresence.user === 'ABSENT') return false;
+    return item.presence === 'PRESENT';
+  };
+
   const items = [];
   for (const name of LEGACY_ENV_VARS.notion) {
     items.push({
       name,
       group: 'notion',
       presence: presence[name] || 'ABSENT',
+      scopePresence: scopeFor(name),
       eligible: notionReady,
       reason: notionReady ? 'READY' : 'NOTION_CREDENTIAL_ABSENT',
     });
@@ -759,6 +976,7 @@ function evaluateLegacyEnvCleanupPlan(doctorResult, options = {}) {
       name,
       group: 'github',
       presence: presence[name] || 'ABSENT',
+      scopePresence: scopeFor(name),
       eligible: githubReady,
       reason: githubReady ? 'READY' : 'GITHUB_PREREQ_NOT_READY',
     });
@@ -768,6 +986,7 @@ function evaluateLegacyEnvCleanupPlan(doctorResult, options = {}) {
       name,
       group: 'jules',
       presence: presence[name] || 'ABSENT',
+      scopePresence: scopeFor(name),
       eligible: confirmJulesRetired,
       reason: confirmJulesRetired ? 'RETIRED_CONFIRMED' : 'JULES_RETIREMENT_CONFIRMATION_REQUIRED',
     });
@@ -777,6 +996,7 @@ function evaluateLegacyEnvCleanupPlan(doctorResult, options = {}) {
       name,
       group: 'gemini',
       presence: presence[name] || 'ABSENT',
+      scopePresence: scopeFor(name),
       eligible: false,
       reason: 'OWNER_SEC05_DEFERRED',
     });
@@ -784,7 +1004,8 @@ function evaluateLegacyEnvCleanupPlan(doctorResult, options = {}) {
 
   return {
     items,
-    eligibleNames: items.filter((i) => i.eligible && i.presence === 'PRESENT').map((i) => i.name),
+    eligibleNames: items.filter((i) => i.eligible && isTargetPresent(i)).map((i) => i.name),
+    machinePresentNames: items.filter((i) => i.scopePresence.machine === 'PRESENT').map((i) => i.name),
   };
 }
 
@@ -843,6 +1064,7 @@ function buildNonSecretMcpConfigSnippet(options = {}) {
 
 module.exports = {
   PINNED_NOTION_MCP_PACKAGE,
+  PINNED_NPM_BEFORE,
   PINNED_GITHUB_MCP_IMAGE,
   ALLOWED_MCP_SERVERS,
   RETIRED_MCP_SERVERS,
@@ -866,6 +1088,8 @@ module.exports = {
   rotateNotionToken,
   removeNotionToken,
   inspectLegacyEnvPresence,
+  inspectLegacyEnvPresenceByScope,
+  inspectNpxCacheForNotion,
   runMcpDoctor,
   evaluateLegacyEnvCleanupPlan,
   executeLegacyEnvCleanup,
