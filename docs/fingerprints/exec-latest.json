@@ -1,5 +1,5 @@
 {
-  "base_head": "b7be180",
+  "base_head": "55f01b2",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -578,16 +578,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 486,
-      "sha256": "2dd8246889e4bace7a33ee1752c41a382fc8cac10e1ccbabe9acd282e896c1b4"
+      "lines": 487,
+      "sha256": "49e80841f830528da7c888ff468b1b89991a931901e22ab2210eeb7cea8f9a5b"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 456,
-      "sha256": "fb4a72fcaf20ad4985b8da1ad6acaaee45a11ee38746ffe77b4bc333a4c784ee"
+      "lines": 457,
+      "sha256": "2026ac8c4b0d597a9cab09e95853bfe4273943c7a501cd504a75721e02ce028b"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -630,7 +630,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "3fab025981fc6f6bd0e459bad361555f552e71012cb08ae120551ef1fa2a11af"
+      "sha256": "107114c13eb5b585510470422945ab7277a2f70ced53bfbcb29c270a40f1dd33"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -642,8 +642,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 269,
-      "sha256": "7626464fd5e532031e5cf267bbd191a9e53aa5aa0274c6f315ddf06484b3b0c0"
+      "lines": 272,
+      "sha256": "bbadf0a40f2812e6f5a2e9bd3208c2b7832be754d127773c78594491ccf0db81"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1152,8 +1152,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6555,
-      "sha256": "670edfd99324c10e05b0d0c7d0f3b2f4f5c93ade80d077af652491019ff6667c"
+      "lines": 6556,
+      "sha256": "e68ee107048e49461c965a137a1294047514bdea79c518f1623f9650f886a895"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -1255,14 +1255,20 @@
         "# POSIX process table through /proc",
         "# ---------------------------------------------------------------------------",
         "# ---------------------------------------------------------------------------",
+        "# Win32 Toolhelp32 process table (legacy/fallback tree verification)",
+        "# ---------------------------------------------------------------------------",
+        "# ---------------------------------------------------------------------------",
+        "# Win32 Job Object helpers (fixed-width ctypes ABI per M-261221-0928-SO-1 N1)",
+        "# ---------------------------------------------------------------------------",
+        "# ---------------------------------------------------------------------------",
         "# Bounded execution",
         "# ---------------------------------------------------------------------------",
         "# ---------------------------------------------------------------------------",
         "# Liveness probe for tests and evidence",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 477,
-      "sha256": "1e414ce929b285cebb9ba287b74b83f96a2dc35df4c493e61f23aa006f64f546"
+      "lines": 847,
+      "sha256": "6c3da514e6a996c0e87ce4e9a685d2fb07cc30c75fe044b28c926612174b67de"
     },
     "scripts/build_prompt_evidence.py": {
       "fences": 0,
@@ -1768,8 +1774,8 @@
         "# --- Fast In-Memory / Local Unit Tests (placed first per TD-153 (1)) ---",
         "# --- Slower Git / CLI / Subprocess Integration Tests ---"
       ],
-      "lines": 4033,
-      "sha256": "b9c29d72d48d091a1937dde9d36c38d5a55c8d9111256f4faae8b9813446ff0d"
+      "lines": 4071,
+      "sha256": "4372a94d7640a1495b34e926eba5c19512f7c1e39a9e70a9b6093f6a64bd9d77"
     },
     "scripts/tests/test_audit_packet.py": {
       "fences": 0,
@@ -1894,10 +1900,11 @@
         "# A child that starts a long-lived grandchild, records its PID and keeps running.",
         "# A child that runs a long-lived worker through a nested run_bounded call (its own group or session),",
         "# as gate_runner -> verify_all -> pytest -> gateway referee does; the worker records its PID.",
+        "# ---- G6: Windows Job Object helpers & lifecycle (deterministic, 0-skip; M-261221-0928-SO-1 N1/N3/N5/N6) ----",
         "# ---- S1C-030: Windows kill_tree post-kill verification & kill_returncode diagnostics (deterministic, 0-skip) ----"
       ],
-      "lines": 954,
-      "sha256": "7d85e308b66fab9364f812f1bfaedea230f7cf940e24d35c49a49ad345a5ff07"
+      "lines": 1725,
+      "sha256": "d1af6864a7a0390022c18554416e0e68f8a46dc7bcbdf8d67472bf1ff1febd74"
     },
     "scripts/tests/test_build_prompt_evidence.py": {
       "fences": 0,
@@ -2948,7 +2955,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-20T23:25:05Z",
+  "generated_at": "2026-12-21T05:23:47Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

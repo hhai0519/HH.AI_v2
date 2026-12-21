@@ -1899,6 +1899,22 @@
      "unit_bytes": 2365
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0064.md",
+   "batch": "B117-G6-WIN32-JOB-OBJECT-R1-261221",
+   "checkpoint_oid": "55f01b2699bd8f7b613a42540b518ecadf1938b0",
+   "file_sha256": "82f38d51d7e0f05c02181ad9f599e716e9a2fa0e930ca97e036baf9688cecefe",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-AUD261217-TAKEOVER-STATE-R1-261217",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "e34e0b4d560e1633b52e99e3fd881fd343901a9b9be374135314b2348373549e",
+     "unit_bytes": 2085
+    }
+   ]
   }
  ]
 }

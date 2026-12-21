@@ -781,7 +781,7 @@ def test_fast_unit_r2b_env_matrix_unit_matrix_and_clocks(tmp_path: Path, monkeyp
                 return ap.bounded_process.BoundedResult(0, False, None, b"", b"", "OK")
             if of_mode["kind"] == "par_to":
                 return ap.bounded_process.BoundedResult(0, True, None, b"", b"", "TIMEOUT")
-            if any("par_" in str(a) for a in cmd):
+            if any(Path(str(a).split("=", 1)[1]).name.startswith("par_") for a in cmd if str(a).startswith("--basetemp=")):
                 return ap.bounded_process.BoundedResult(1, False, None, b"", b"", "FAIL")
             return ap.bounded_process.BoundedResult(0, True, None, b"", b"", "TIMEOUT")
 
@@ -804,6 +804,44 @@ def test_fast_unit_r2b_env_matrix_unit_matrix_and_clocks(tmp_path: Path, monkeyp
         assert rep_seq_to["exit_code"] == 3 and rep_seq_to["checks"][0]["name"] == "output_form_sequential"
         assert rep_seq_to["checks"][0]["elapsed_sec"] == 1.123
 
+
+
+def test_fast_unit_td210_output_form_par_ctl_outer_dir_does_not_mask_seq(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """TD-210 / M-261221-0928-SO-1 N4: outer directory named par_ctl must not trigger par_ predicate on seq_ legs."""
+    outer = tmp_path / "par_ctl"
+    outer.mkdir()
+    td_dir = outer / "em_td"
+    td_dir.mkdir()
+    monkeypatch.setattr(ap, "_run_git_bounded", lambda r, a, timeout=120.0: b"a" * 40 + b"\n")
+    monkeypatch.setattr(ap, "ensure_safe_temp_dir", lambda td, forb, max_rel_len=60, label="--temp-dir": (td_dir, {"outer_len": 40}))
+    monkeypatch.setattr(ap, "compute_tested_tree_oid", lambda *a, **kw: ("b" * 40, "c" * 40))
+    monkeypatch.setattr(ap, "_prepare_local_env_matrix_exec_dir", lambda *a, **kw: contextlib.nullcontext((outer, "c" * 40, False)))
+
+    def _run_with_pred(pred):
+        def _fake(cmd, cwd, to, env=None, merge_stderr=False):
+            if pred(cmd):
+                return ap.bounded_process.BoundedResult(1, False, None, b"", b"", "FAIL")
+            return ap.bounded_process.BoundedResult(0, True, None, b"", b"", "TIMEOUT")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(ap.bounded_process, "run_bounded", _fake)
+            ns = argparse.Namespace(
+                repo=str(outer), base="HEAD", pytest_timeout=10.0, docker_timeout=10.0,
+                patch=None, temp_dir=str(td_dir), tests=["t.py"], mode="output-form",
+                docker_image=None, prepare_deps_volume=False, deps_volume=None,
+                allow_not_run_platform=False, require_linux=False, docker_artifact_json_out=None,
+            )
+            return ap._env_matrix_exec(ns)
+
+    # Negative control: old substring predicate mistakenly matches outer par_ctl on seq_ legs -> exit_code 1
+    rep_old = _run_with_pred(lambda cmd: any("par_" in str(a) for a in cmd))
+    assert rep_old["exit_code"] == 1
+
+    # New leaf-name predicate matches only --basetemp leaf starting with par_ -> sequential timeout exit_code 3
+    rep_new = _run_with_pred(
+        lambda cmd: any(Path(str(a).split("=", 1)[1]).name.startswith("par_") for a in cmd if str(a).startswith("--basetemp="))
+    )
+    assert rep_new["exit_code"] == 3 and rep_new["checks"][0]["name"] == "output_form_sequential"
 
 def test_fast_unit_r2b_dso_helpers_and_parser_boundaries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """TD-157 R2b: Fast unit assertions for _extract_survived_ids, _format_dso_result, _run_host_dso_verify, _dso_pack_exec clock, _gate1_chk, _resolve_gate1_plan, _check_linux_skips, and gate1 parser."""
