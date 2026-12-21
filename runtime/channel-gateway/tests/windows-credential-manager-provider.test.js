@@ -1115,3 +1115,112 @@ test('WindowsCredManProvider - native runs are locked to the production timeout 
     { file: 'probe.exe', args: ['-a'], options: { encoding: 'utf8', timeout: NATIVE_SPAWN_TIMEOUT_MS, windowsHide: true } },
   ]);
 });
+
+test('WindowsCredManProvider - X. read.ps1 allows exact Notion MCP target and rejects retired Jules / malformed (SEC-04 INC-1 / #4)', () => {
+  const scriptPath = path.resolve(__dirname, '..', 'bin', 'windows-credential-manager-read.ps1');
+  const content = fs.readFileSync(scriptPath, 'utf8');
+  const m = content.match(/^\$canonicalTargetPattern\s*=\s*'([^']+)'/m);
+  assert.strictEqual(Boolean(m), true, 'read.ps1 must define single-quoted $canonicalTargetPattern');
+  const re = new RegExp(m[1]);
+  assert.strictEqual(re.test('HH.AI_v2/mcp-launcher/v1/notion/api-token'), true);
+  assert.strictEqual(re.test('HH.AI_v2/channel-gateway/v1/local-api/hmac'), true);
+  assert.strictEqual(re.test('HH.AI_v2/channel-gateway/v1/telegram/syn-test/bot-token'), true);
+  assert.strictEqual(re.test('HH.AI_v2/mcp-launcher/v1/jules/api-key'), false);
+  assert.strictEqual(re.test('HH.AI_v2/mcp-launcher/v1/notion/api-token/'), false);
+  assert.strictEqual(re.test('HH.AI_v2/mcp-launcher/v1/gemini/api-key'), false);
+});
+
+test('WindowsCredManProvider - Y. getManagedSecret mocked Notion target and NB2 default closed rejection (#3)', () => {
+  let spawnCalls = 0;
+  let lastTarget = null;
+  const mockSpawn = (_cmd, args) => {
+    spawnCalls++;
+    lastTarget = args[args.length - 1];
+    return {
+      status: 0,
+      stdout: Buffer.from('synthetic-notion-tok-001', 'utf16le'),
+      stderr: Buffer.alloc(0),
+    };
+  };
+  const provider = new WindowsCredentialManagerSecretProvider({
+    platform: 'win32',
+    powershellPath: process.execPath,
+    scriptPath: __filename,
+    spawnSync: mockSpawn,
+  });
+
+  const got = provider.getManagedSecret({ inventoryId: 'mcp-notion-api-token' });
+  try {
+    assert.strictEqual(spawnCalls, 1);
+    assert.strictEqual(lastTarget, 'HH.AI_v2/mcp-launcher/v1/notion/api-token');
+    assert.strictEqual(got.toString('utf8'), 'synthetic-notion-tok-001');
+  } finally {
+    got.fill(0);
+  }
+
+  // NB2: default resolver strictly rejects non-inventory, retired, or extra fields with zero bridge calls.
+  const badRefs = [
+    { inventoryId: 'syn-00000000-0000-0000-0000-000000000001' },
+    { inventoryId: 'mcp-notion-api-token', accountId: 'syn-1' },
+    { inventoryId: 'mcp-jules-api-key' },
+    { inventoryId: 'mcp-notion-api-token', targetName: 'HH.AI_v2/mcp-launcher/v1/notion/api-token' },
+    { inventoryId: 'gemini-api-key' },
+  ];
+  for (const bad of badRefs) {
+    assert.throws(
+      () => provider.getManagedSecret(bad),
+      { name: 'SecretProviderError', code: 'INVALID_SECRET_REFERENCE' }
+    );
+  }
+  assert.strictEqual(spawnCalls, 1, 'Rejected managed references must never invoke bridge');
+});
+
+test('WindowsCredManProvider - Z. live Windows syn-<UUID> getManagedSecret roundtrip and retired Jules reject (SEC-04 INC-1 / NB2)', () => {
+  if (process.platform !== 'win32') {
+    return;
+  }
+  const crypto = require('node:crypto');
+  const { WindowsCredentialManagerAccess } = require('../core/windows-credential-manager-access');
+
+  // Never touch real singleton HH.AI_v2/mcp-launcher/v1/notion/api-token.
+  const synAccountId = 'syn-' + crypto.randomUUID();
+  const synRef = { inventoryId: 'gateway-telegram-bot-token', accountId: synAccountId };
+  const secretText = 'synthetic-sec04-inc1-' + crypto.randomUUID();
+  const utf16Blob = Buffer.from(secretText, 'utf16le');
+
+  const access = new WindowsCredentialManagerAccess();
+  const provider = new WindowsCredentialManagerSecretProvider();
+  let readBuf = null;
+  try {
+    assert.strictEqual(access.isPresent(synRef), false);
+    assert.strictEqual(access.createNew(synRef, utf16Blob), true);
+    readBuf = provider.getManagedSecret(synRef);
+    assert.strictEqual(readBuf.toString('utf8'), secretText);
+
+    // Default provider instance rejects synthetic non-inventory ID with zero bridge execution.
+    assert.throws(
+      () => provider.getManagedSecret({ inventoryId: synAccountId }),
+      { name: 'SecretProviderError', code: 'INVALID_SECRET_REFERENCE' }
+    );
+  } finally {
+    if (readBuf) readBuf.fill(0);
+    utf16Blob.fill(0);
+    access.deleteExact(synRef);
+    assert.strictEqual(access.isPresent(synRef), false);
+  }
+
+  // Live bridge rejection of retired Jules target before CredReadW.
+  const systemRoot = process.env.SystemRoot || 'C:\\Windows';
+  const powershellPath = path.join(systemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const readScriptPath = path.resolve(__dirname, '..', 'bin', 'windows-credential-manager-read.ps1');
+  const julesRes = runNativeBridge(powershellPath, [
+    '-NoLogo',
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy', 'Bypass',
+    '-File', readScriptPath,
+    'HH.AI_v2/mcp-launcher/v1/jules/api-key',
+  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.strictEqual(julesRes.status, 1, 'read.ps1 must reject retired Jules target with exit 1');
+  assert.strictEqual((julesRes.stdout || Buffer.alloc(0)).length, 0, 'read.ps1 stdout must be empty on rejection');
+});

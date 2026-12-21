@@ -30,6 +30,7 @@ const {
   SecretProviderError,
   assertCanonicalTargetGrammar,
 } = require('./secret-provider');
+const { resolveManagedTarget } = require('./managed-credential-target');
 
 const DEFAULT_TIMEOUT_MS = 60000;
 const MAX_TIMEOUT_MS = 60000;
@@ -192,7 +193,44 @@ class WindowsCredentialManagerSecretProvider extends SecretProvider {
     SecretProvider.validateSecretRef(secretRef);
     const targetName = SecretRef.deriveCanonicalTarget(secretRef);
     assertCanonicalTargetGrammar(targetName);
+    return this._readTargetBytes(targetName);
+  }
 
+  /**
+   * Retrieves secret material for a closed managed inventory reference from Windows Credential Manager.
+   * SEC-04 INC-1 / NB2: resolves exclusively through resolveManagedTarget(ref) with no TargetName override.
+   *
+   * @param {object} ref - Managed credential reference ({ inventoryId, accountId? })
+   * @returns {Buffer} Raw UTF-8 secret buffer
+   */
+  getManagedSecret(ref) {
+    if (this.platform !== 'win32') {
+      throw new SecretProviderError(
+        `WindowsCredentialManagerSecretProvider requires win32 platform (current: '${this.platform}')`,
+        'UNSUPPORTED_PLATFORM'
+      );
+    }
+
+    let targetName;
+    try {
+      targetName = resolveManagedTarget(ref);
+    } catch {
+      throw new SecretProviderError(
+        'Invalid managed credential reference',
+        'INVALID_SECRET_REFERENCE'
+      );
+    }
+    return this._readTargetBytes(targetName);
+  }
+
+  /**
+   * Internal single-target exact lookup bridge invocation.
+   *
+   * @private
+   * @param {string} targetName
+   * @returns {Buffer}
+   */
+  _readTargetBytes(targetName) {
     const systemRoot = process.env.SystemRoot || 'C:\\Windows';
     const childEnv = {
       SystemRoot: systemRoot,

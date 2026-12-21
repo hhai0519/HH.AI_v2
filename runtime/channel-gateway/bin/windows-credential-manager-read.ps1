@@ -39,7 +39,7 @@ if ([string]::IsNullOrWhiteSpace($TargetName)) {
 }
 
 # Canonical HH.AI_v2 TargetName grammar assertion (Defense-in-Depth)
-$canonicalTargetPattern = '^HH\.AI_v2/channel-gateway/v1/(?:telegram/(?:[A-Za-z0-9_.~!*()-]|%[0-9A-Fa-f]{2})+/bot-token|line/(?:[A-Za-z0-9_.~!*()-]|%[0-9A-Fa-f]{2})+/(?:channel-access-token|channel-secret)|local-api/hmac)$'
+$canonicalTargetPattern = '^HH\.AI_v2/(?:channel-gateway/v1/(?:telegram/(?:[A-Za-z0-9_.~!*()-]|%[0-9A-Fa-f]{2})+/bot-token|line/(?:[A-Za-z0-9_.~!*()-]|%[0-9A-Fa-f]{2})+/(?:channel-access-token|channel-secret)|local-api/hmac)|mcp-launcher/v1/notion/api-token)$'
 
 if ($TargetName -notmatch $canonicalTargetPattern) {
     exit 1

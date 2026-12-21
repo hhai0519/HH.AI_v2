@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-G6-WIN32-JOB-OBJECT-R1-261221",
-  "base_oid": "55f01b2699bd8f7b613a42540b518ecadf1938b0",
+  "task_id": "B117-SEC04-INC1-MCP-LAUNCHER-CORE-R1-261221",
+  "base_oid": "3cf95a5e3e7de6f509c4831ae7a75382d001f91e",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
@@ -10,13 +10,18 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0064.md",
+      "docs/archive/TASKBOARD-RECORDS-0065.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
+      "docs/ops/mcp-launcher.md",
       "docs/refactor-backlog.md",
-      "scripts/bounded_process.py",
-      "scripts/tests/test_aud_pipeline.py",
-      "scripts/tests/test_bounded_process.py"
+      "runtime/channel-gateway/AGENTS.md",
+      "runtime/channel-gateway/bin/mcp-launcher-cli.js",
+      "runtime/channel-gateway/bin/windows-credential-manager-read.ps1",
+      "runtime/channel-gateway/core/mcp-launcher.js",
+      "runtime/channel-gateway/core/windows-credential-manager-provider.js",
+      "runtime/channel-gateway/tests/mcp-launcher.test.js",
+      "runtime/channel-gateway/tests/windows-credential-manager-provider.test.js"
     ],
     "required_paths": [
       "docs/AUDIT-LOG.md",
@@ -24,13 +29,18 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0064.md",
+      "docs/archive/TASKBOARD-RECORDS-0065.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
+      "docs/ops/mcp-launcher.md",
       "docs/refactor-backlog.md",
-      "scripts/bounded_process.py",
-      "scripts/tests/test_aud_pipeline.py",
-      "scripts/tests/test_bounded_process.py"
+      "runtime/channel-gateway/AGENTS.md",
+      "runtime/channel-gateway/bin/mcp-launcher-cli.js",
+      "runtime/channel-gateway/bin/windows-credential-manager-read.ps1",
+      "runtime/channel-gateway/core/mcp-launcher.js",
+      "runtime/channel-gateway/core/windows-credential-manager-provider.js",
+      "runtime/channel-gateway/tests/mcp-launcher.test.js",
+      "runtime/channel-gateway/tests/windows-credential-manager-provider.test.js"
     ],
     "max_plan_revisions": 3,
     "revision_count": 0,
@@ -43,13 +53,18 @@
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0064.md",
+      "docs/archive/TASKBOARD-RECORDS-0065.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
+      "docs/ops/mcp-launcher.md",
       "docs/refactor-backlog.md",
-      "scripts/bounded_process.py",
-      "scripts/tests/test_aud_pipeline.py",
-      "scripts/tests/test_bounded_process.py"
+      "runtime/channel-gateway/AGENTS.md",
+      "runtime/channel-gateway/bin/mcp-launcher-cli.js",
+      "runtime/channel-gateway/bin/windows-credential-manager-read.ps1",
+      "runtime/channel-gateway/core/mcp-launcher.js",
+      "runtime/channel-gateway/core/windows-credential-manager-provider.js",
+      "runtime/channel-gateway/tests/mcp-launcher.test.js",
+      "runtime/channel-gateway/tests/windows-credential-manager-provider.test.js"
     ]
   },
   "evidence": [

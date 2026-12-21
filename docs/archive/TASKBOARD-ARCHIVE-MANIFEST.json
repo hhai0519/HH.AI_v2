@@ -1915,6 +1915,22 @@
      "unit_bytes": 2085
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0065.md",
+   "batch": "B117-SEC04-INC1-MCP-LAUNCHER-CORE-R1-261221",
+   "checkpoint_oid": "3cf95a5e3e7de6f509c4831ae7a75382d001f91e",
+   "file_sha256": "b160eb1ddc3975bae2e74c57a9b3bb88ada2b9d0028366c33bd78661b494c569",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-S1C030-BOUNDED-KILL-GATE4-SLOW-R1-261218",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "31993821e3cad1eaa5f2908ee5c997070977ff219540356034909a6db645e7fa",
+     "unit_bytes": 2053
+    }
+   ]
   }
  ]
 }

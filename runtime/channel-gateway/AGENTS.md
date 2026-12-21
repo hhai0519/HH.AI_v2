@@ -275,3 +275,21 @@ T6 階段正式採用 `busy_timeout = 5000`（5000ms），其基礎為 T1 Window
 - **測試與守衛**：
   - `scripts/tests/test_channel_gateway_core.py::test_gateway_powershell_scripts_are_pure_ascii` 跨平台（`0` skip）掃描 `setup-gateway.ps1` 與 `runtime/channel-gateway/bin/*.ps1` 之純 ASCII／無 BOM／禁 hex 拼字與禁受管字串 API。
   - `test_sec03_setup_gateway_ps1_live_windows_synthetic` 僅於 Windows 執行且僅操作 `syn-<UUID>` 合成帳號（嚴禁觸碰真實 `gateway-local-api-hmac` 或真實帳號）；實機真實權杖配置仍待 USER 執行。
+
+
+## 21. SEC-04 INC-1 MCP 金鑰啟動隔離核心與讀取橋接契約 (MCP Launcher Core — `N1`–`N3`、`NB1`–`NB2`)
+
+- **讀取橋接擴充精確 Notion target（`D-M1`／`NB2`）**：
+  - `bin/windows-credential-manager-read.ps1` L42 `$canonicalTargetPattern` 擴充允許精確字面 `HH.AI_v2/mcp-launcher/v1/notion/api-token`（維持拒絕退役 `jules/api-key`、零外部 cmdlet、單一 `CredFree`、純 7-bit ASCII、無 BOM）。
+  - `core/windows-credential-manager-provider.js` 抽出共用 `_readTargetBytes(targetName)` 並新增 `getManagedSecret(ref)`，僅透過封閉 `resolveManagedTarget(ref)` 解析（無 TargetName 覆寫後門；非白名單／退役／多餘欄位一律回 `SecretProviderError('INVALID_SECRET_REFERENCE')` 且零呼叫 bridge）。
+- **封閉白名單與最小權限環境隔離（`D-M2`／`D-M3`／`N2`）**：
+  - `core/mcp-launcher.js` 僅允許 `['notion', 'github']`；`'jules'`／`'google-jules'` 一律 fail-closed 回 `RETIRED_SERVER_FORBIDDEN`。
+  - 子程序環境嚴格取自封閉 31 鍵 `ISOLATED_BASE_ENV_KEYS`（顯式排除 `NODE_OPTIONS`、`GH_*`、`GITHUB_*`、`XDG_CONFIG_HOME` 及所有受管機密鍵）。
+  - `gh auth token --hostname github.com` 與 `gh auth status --hostname github.com` 以 `ISOLATED_BASE_ENV_KEYS` 為底僅加 `GH_PROMPT_DISABLED=1` 與 `NO_COLOR=1`（禁止「父環境減 4 鍵」）。
+- **Notion 單鍵注入與固定上游版本（`N1`／`N3`）**：
+  - Notion 啟動**僅注入 `NOTION_TOKEN`**（不組裝 `OPENAPI_MCP_HEADERS`、不注入 `NOTION_API_TOKEN`、無 `notionVersion` 參數／旗標），改以 `node <npx-cli.js>` `shell: false` 啟動。
+  - GitHub 啟動以 `docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN <image>`（僅變數名進 argv、`shell: false`）。
+  - 單一固定常數：`PINNED_NOTION_MCP_PACKAGE = '@notionhq/notion-mcp-server@2.7.0'`、`PINNED_GITHUB_MCP_IMAGE = 'ghcr.io/github/github-mcp-server:v2.4.1@sha256:7eae7f2c66ead4304e5695676cdcb17469fbf3eaa557c1fcb664adb934af7bf6'`（升級必走正常審計批次）。
+- **傳輸純淨性、訊號轉送與 `INC-2`／`INC-3` 邊界（`D-M6`–`D-M12`／`NB1`）**：
+  - `bin/mcp-launcher-cli.js` 之 `launch` 對 `stdout` 零輸出，失敗僅寫單行脫敏 JSON 至 `stderr`；轉送 `SIGINT`、`SIGTERM`、`SIGBREAK` 並於結束時單次移除監聽；`spec.secretBuf` 於 `spawn()` 後立即 `finally` 歸零。
+  - `GEMINI_API_KEY` 無現行 runtime consumer 且永不自動清理（`OWNER_SEC05_DEFERRED`）；`INC-2` 將新增根目錄純 ASCII `setup-mcp.ps1`（併納 `TD-208`／`TD-209`）並更新 `secret-inventory.json`；`INC-3` 待 USER 本機確認後改寫 6 過渡區塊、移除 6 個 `CHECK 27` 例外並結案 `SEC-04`。
