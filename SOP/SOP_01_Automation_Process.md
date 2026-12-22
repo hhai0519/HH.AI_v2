@@ -77,7 +77,7 @@ UPDATE session_quota_state
 ## 3. 操作流程 (Operational Flow)
 
 ### 3.1 任務初始化 (Initialization)
-1. **Notion 任務獲取**：從 Notion 的 Command Center 資料庫獲取任務票卡 (Ticket)，並標記 `Agent_Lock` 為處理中，防止衝突。
+1. **Notion 任務獲取**：［目前暫停 — 依 USER 2026-12-22 決定 `notion-mcp-server` 處於 `SUSPENDED`，恢復步驟見 `docs/governance/mcp-registry.json`］原流程為從 Notion 的 Command Center 資料庫獲取任務票卡 (Ticket)，並標記 `Agent_Lock` 為處理中，防止衝突。
 2. 建立任務工件：`implementation_plan.md` 與 `task.md`。
 3. 確認授權關鍵字 `$$自動化$$` 已取得。
 4. 確認配額監控工具與 Watchdog Hook 就緒。

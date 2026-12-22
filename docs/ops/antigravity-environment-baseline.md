@@ -70,9 +70,10 @@ B. **MCP permanent Allow 收斂**：
 - `chrome-devtools-mcp/evaluate_script` 已移除 permanent Allow；
 - 此類設定：`USER_PROVIDED` restart-persistent observed。
 
-C. **Manage MCP Servers → GitHub**：
-- 18 write-capable tools disabled，24 / 42 enabled；
-- restart-persistent observed。
+C. **Manage MCP Servers → 全部 5 個 MCP Server（USER 2026-12-22 核准變更）**：
+- `chrome-devtools-mcp`、`docker`、`github-mcp-server`、`notebooklm`、`notion-mcp-server` **五個全數停用（`SUSPENDED`，`disabled=true`）**；`google-jules` 維持 `RETIRED`（單一來源見 `docs/governance/mcp-registry.json`）。
+- `github-mcp-server` 現況保留 **19 個停用工具**（基準 18 個＋`update_issue_comment`），工具總數由 42 變為 **47**；恢復前須重新逐項審查全部 47 個工具，不得沿用 24/42（原 18 個為最低要求）。
+- Antigravity App 目前已由 USER 使用（2026-12-22）；本基準現行內容只涵蓋 IDE 2.6.0，App 與 IDE 獨立檢查表及 App GitHub plugin 權限審查列於 `B-114`。
 
 D. **Advanced Command Access → Terminal Commands**：
 - 14 entries 全部設為 **Deny**（包含 12 條 Git 相關條目及 `gh`、`gh.exe`）；
@@ -206,9 +207,9 @@ gh.exe
 
 其餘既有 non-GitHub MCP entries 不因本文件隨意增刪。
 
-### 4.5 Manage MCP Servers → GitHub
-進入 Manage MCP Servers → GitHub，核對 tool 狀態：
-- **Target**：**24 / 42 enabled**（18 disabled exact set）。
+### 4.5 Manage MCP Servers（USER 2026-12-22：全部 5 個 SUSPENDED）
+依 USER 2026-12-22 決定，全部 5 個 MCP server（`chrome-devtools-mcp`、`docker`、`github-mcp-server`、`notebooklm`、`notion-mcp-server`）目前皆為 **Disabled（`SUSPENDED`）**；`github-mcp-server` 保留現況 **19 個 disabled**（下方 18 項為恢復時之最低要求，另有 `update_issue_comment`）。
+- **歷史基準（已停用前）**：24 / 42 enabled；**2026-12-22 實測總數已變為 47**，恢復前須重新逐項審查全部 47 個工具，不得沿用 24/42（見 `docs/governance/mcp-registry.json`）。
 
 **Exact 18 Disabled Set**：
 1. `add_comment_to_pending_review`
@@ -296,8 +297,8 @@ Executor 永遠嚴格遵守：
 - [ ] 5. `git switch -c` **不存在**於 Deny
 - [ ] 6. Advanced File Access 已移除舊 repo `.env.local` write、Desktop broad read、obsolete skills read
 - [ ] 7. MCP permanent Allow 已移除 GitHub write 工具與 `evaluate_script`
-- [ ] 8. GitHub MCP Server 共有 18 個 write 工具 disabled
-- [ ] 9. GitHub MCP Server 狀態為 **24 / 42 enabled**
+- [ ] 8. GitHub MCP Server 保留停用工具清單（現況 19 個 disabled，最低要求為原 18 個 write 工具；總數 47 恢復前須重審）
+- [ ] 9. 全部 5 個 MCP Server（`chrome-devtools-mcp`、`docker`、`github-mcp-server`、`notebooklm`、`notion-mcp-server`）依 USER 2026-12-22 決定維持 `SUSPENDED`（`disabled=true`）；恢復時依 `docs/governance/mcp-registry.json`
 - [ ] 10. Advanced Web Access Execute URLs 包含 `localhost` = Allow
 - [ ] 11. Advanced Web Access Execute URLs 包含 `github.com` = Deny（保留 entry 設 Deny）
 - [ ] 12. Read URLs 包含 `github.com`、`raw.githubusercontent.com`、`sinotrade.github.io`
@@ -316,7 +317,7 @@ Executor 永遠嚴格遵守：
    - `github.com` Execute URL Deny 仍在；
    - Advanced File Access 減量保持；
    - MCP permanent Allow 減量保持；
-   - GitHub MCP 18 disabled（24 / 42）保持。
+   - 5 個 MCP Server 維持 `SUSPENDED`（`github-mcp-server` 19 disabled 保留，總數 47 不沿用舊 24/42；停用屬 USER 2026-12-22 核准變更，不觸發 STOP production）。
 3. **異常處置**：若上述任何一項重啟後遺失或漂移，**立即 STOP production**，交由 External Macro Auditor 重新評估。
 4. **日常免責**：普通 production batch **不需要每批重啟 IDE**，信任實測之持久性。
 
@@ -343,7 +344,7 @@ Executor 永遠嚴格遵守：
    - explicit Deny entry persistence（尤其是 Terminal Commands）；
    - Execute URL `github.com` Deny persistence；
    - Rules UI 視圖狀態（確認 Project AGENTS.md 仍為 OBSERVED_VISIBLE）；
-   - Manage MCP servers 態勢（GitHub 24/42 保持，Jules 保持 Disabled）；
+   - Manage MCP servers 態勢（5 個維持 `SUSPENDED`、`github-mcp-server` 19 disabled 保留、Jules 維持 `RETIRED`）；
    - Runtime Kernel Canary 驗證程序（以 fresh session + no tools 重新核驗）。
 2. **Matcher semantics 警告**：新版本的 matcher semantics（exact match、prefix、argument handling 等）在未重新實測前視為 **UNKNOWN**。
 3. **不得推論**：不得自動假設 2.5.5 的實測結論直接適用於新版。

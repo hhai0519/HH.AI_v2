@@ -470,4 +470,127 @@ def test_t13_run_checks_wiring_and_real_repo_pass(monkeypatch, capsys):
     # Real repo returns zero failures
     real_fails, real_infos = check_27_secret_guidance_guard()
     assert len(real_fails) == 0
-    assert any("列管例外 6 筆" in info for info in real_infos)
+    assert any("命中 0 個區塊" in info and "列管例外 0 筆" in info for info in real_infos)
+
+
+# T14 owner 狀態為「可封存」→ 失敗訊息含「可封存」；狀態為「待辦」仍通過
+def test_t14_owner_archivable_status_fails(tmp_repo):
+    guide_file = tmp_repo / "docs" / "mcp-environment-guide.md"
+    guide_text = "# Archivable Block\n請將金鑰存於 User 層級環境變數。\n"
+    guide_file.write_text(guide_text, encoding="utf-8", newline="\n")
+    _, heading, unit_text = c27_split_units(guide_text)[0]
+    digest = hashlib.sha256(unit_text.encode("utf-8")).hexdigest()
+
+    taskboard = tmp_repo / "docs" / "TASKBOARD.md"
+    board_orig = taskboard.read_text(encoding="utf-8")
+    taskboard.write_text(board_orig + "| SEC-ARCH | 可封存 | Archivable task |\n| SEC-TODO | 待辦 | Active task |\n", encoding="utf-8", newline="\n")
+
+    exc_file = tmp_repo / "docs" / "governance" / "secret-guidance-exceptions.json"
+    exc_doc = {
+        "schema_version": 1,
+        "exceptions": [{
+            "path": "docs/mcp-environment-guide.md",
+            "heading": heading,
+            "unit_sha256": digest,
+            "kind": "TRANSITIONAL_GUIDANCE",
+            "owner": "SEC-ARCH",
+            "reason": "test archivable owner",
+            "removal_condition": "when closed",
+        }],
+    }
+    exc_file.write_text(json.dumps(exc_doc, indent=2), encoding="utf-8", newline="\n")
+    git_add_all(tmp_repo)
+
+    fails, _ = check_27_secret_guidance_guard(str(tmp_repo))
+    assert any("可封存" in f for f in fails), f"Expected 可封存 failure, got {fails}"
+
+    exc_doc["exceptions"][0]["owner"] = "SEC-TODO"
+    exc_file.write_text(json.dumps(exc_doc, indent=2), encoding="utf-8", newline="\n")
+    git_add_all(tmp_repo)
+    fails_ok, _ = check_27_secret_guidance_guard(str(tmp_repo))
+    assert fails_ok == [], f"Expected active owner to pass, got {fails_ok}"
+
+
+# T15 例外對應零區塊（檔案不存在／雜湊不符）→ 皆須失敗且含「找不到相符區塊」
+def test_t15_exception_matching_zero_blocks_fails(tmp_repo):
+    exc_file = tmp_repo / "docs" / "governance" / "secret-guidance-exceptions.json"
+    base_exc = {
+        "heading": "## Ghost",
+        "unit_sha256": "0" * 64,
+        "kind": "TRANSITIONAL_GUIDANCE",
+        "owner": "SEC-04",
+        "reason": "zero block test",
+        "removal_condition": "remove",
+    }
+
+    # Case 1: nonexistent file path
+    exc_file.write_text(json.dumps({
+        "schema_version": 1,
+        "exceptions": [{**base_exc, "path": "docs/does-not-exist.md"}],
+    }, indent=2), encoding="utf-8", newline="\n")
+    git_add_all(tmp_repo)
+    fails_missing, _ = check_27_secret_guidance_guard(str(tmp_repo))
+    assert any("找不到相符區塊" in f for f in fails_missing), f"Expected zero-block fail, got {fails_missing}"
+
+    # Case 2: existing file, unmatched unit hash
+    exc_file.write_text(json.dumps({
+        "schema_version": 1,
+        "exceptions": [{**base_exc, "path": "docs/mcp-environment-guide.md"}],
+    }, indent=2), encoding="utf-8", newline="\n")
+    git_add_all(tmp_repo)
+    fails_hash, _ = check_27_secret_guidance_guard(str(tmp_repo))
+    assert any("找不到相符區塊" in f for f in fails_hash), f"Expected unmatched-hash fail, got {fails_hash}"
+
+
+# T16 NB1 中文 Machine/電腦/機器/系統 層級與英文持久存放措辭正例 + set-notion-token 誤報反例
+def test_t16_nb1_chinese_machine_and_english_wording_positive_and_negative(tmp_repo):
+    skill_file = tmp_repo / "skills" / "sample-skill" / "SKILL.md"
+    positives = [
+        ("Machine 層級", "請將金鑰放在 Machine 層級環境變數。"),
+        ("電腦層級", "請將金鑰放在電腦層級環境變數。"),
+        ("機器層級", "請將金鑰放在機器層級環境變數。"),
+        ("系統層級", "請將金鑰放在系統層級環境變數。"),
+        ("user-level environment variable", "Save MOCK_LEGACY_NAME in a user-level environment variable."),
+        ("user scope env var", "Keep the token in a user scope env var."),
+        ("machine-level env vars", "Place API key in machine-level env vars."),
+        ("system scope environment variables", "Write secrets to system scope environment variables."),
+        ("PERSISTENT ENV VAR case-insensitive", "Use a PERSISTENT ENV VAR for OLD_ENV_TOKEN."),
+        ("storing in .env", "Avoid storing the token in .env."),
+        ("Add to .env", "Add MOCK_LEGACY_NAME to your .env file."),
+        ("store/save/put/set/write/persist/keep/place/configure", "Configure the secret in .env.local."),
+    ]
+    for verb in (
+        "store", "stored", "storing", "save", "saved", "saving",
+        "put", "putting", "set", "setting", "write", "written", "writing",
+        "persist", "persisted", "persisting", "keep", "keeping",
+        "place", "placed", "placing", "configure", "configured", "configuring",
+        "add", "added", "adding",
+    ):
+        positives.append((f"verb-{verb}", f"Please {verb} the token in .env."))
+
+    for label, line in positives:
+        skill_file.write_text(f"# Case {label}\n{line}\n", encoding="utf-8", newline="\n")
+        git_add_all(tmp_repo)
+        fails, _ = check_27_secret_guidance_guard(str(tmp_repo))
+        assert any("未列管" in f for f in fails), f"Expected hit for {label}: {line!r}, got {fails}"
+
+    # Negative false-positive guard: set-notion-token alongside .env.local must NOT flag
+    skill_file.write_text(
+        "# Setup Action\nRun setup-mcp.ps1 -Action set-notion-token; legacy .env.local is deprecated.\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    git_add_all(tmp_repo)
+    fails_fp, _ = check_27_secret_guidance_guard(str(tmp_repo))
+    assert fails_fp == [], f"False positive on set-notion-token: {fails_fp}"
+
+    # Negative: English runtime-only injection & CredMan storage
+    skill_file.write_text(
+        "# Runtime Only\nInject MOCK_LEGACY_NAME transiently into child process environment variable at runtime.\n"
+        "# CredMan\nStore the API key in Windows Credential Manager Generic Credential.\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    git_add_all(tmp_repo)
+    fails_neg, _ = check_27_secret_guidance_guard(str(tmp_repo))
+    assert fails_neg == [], f"False positive on English negative cases: {fails_neg}"

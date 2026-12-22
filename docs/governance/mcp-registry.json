@@ -1,0 +1,185 @@
+{
+  "schema_version": 1,
+  "description": "Single authoritative registry of all HH.AI_v2 MCP servers (direct and docker-gateway), their states, credential bindings, tool restrictions, and reactivation contracts. Non-secret metadata only.",
+  "last_updated": "2026-12-22",
+  "new_mcp_governance_rule": "Any MCP server (including servers added dynamically via docker mcp gateway) must be registered in docs/governance/mcp-registry.json with complete required fields and reviewed before being enabled.",
+  "recovery_common_steps": [
+    "1. Create a fixed execution copy: separate full clone detached at a POST-MAIN VERIFIED full commit SHA (never point args or launch paths at Executor workspace W2, so unreviewed candidate code cannot access real credentials).",
+    "2. Re-verify the pinned upstream version/digest and the >=7-day release cooling rule before launch.",
+    "3. Have the USER enter fresh credentials directly into Windows Credential Manager (never commit values, never store in mcp_config.json or persistent env vars).",
+    "4. Edit only the target server's command and args in mcp_config.json; preserve disabledTools and all unrelated entries.",
+    "5. Perform any initial package download or container pull in a terminal first, then enable the server inside IDE/App.",
+    "6. Run the server's read-only health check and record the verified date.",
+    "7. Backup & rollback rule: immediately before editing mcp_config.json during a reactivation attempt, create a secret-free backup for that attempt; if health check or startup fails, disable the server immediately and restore that attempt's backup."
+  ],
+  "servers": [
+    {
+      "id": "chrome-devtools-mcp",
+      "layer": "direct",
+      "state": "SUSPENDED",
+      "launcher_aliases": [],
+      "purpose": "Browser automation, UI inspection, and DevTools debugging via Chrome.",
+      "launch_command": "npx -y chrome-devtools-mcp@latest (to be pinned via TD-216 before reactivation)",
+      "pinned_version": null,
+      "unpinned_reason": "Currently tracked as @latest from initial IDE setup; pinning tracked in TD-216 as a mandatory reactivation prerequisite.",
+      "credential_ref": "NONE",
+      "tool_restrictions": "evaluate_script is excluded from permanent Allow (see docs/ops/antigravity-environment-baseline.md §2.1 B).",
+      "recovery_prerequisites": [
+        "Complete TD-216: select and pin an exact version >=7 days old and update this registry entry.",
+        "Confirm USER explicitly approves reactivation (currently suspended per 2026-12-22 observed state)."
+      ],
+      "recovery_steps": [
+        "Follow recovery_common_steps 1-7; pin the exact approved version in args instead of @latest.",
+        "Pre-download the pinned package in a terminal with npm_config_ignore_scripts=true before enabling in IDE/App.",
+        "Confirm evaluate_script remains excluded from permanent Allow after enabling."
+      ],
+      "readonly_health_check": "Open a harmless local or public test page via list_pages/new_page and confirm read-only snapshot succeeds without permanent Allow expansion.",
+      "last_verified": "2026-12-22 (USER_PROVIDED: disabled=true in IDE and App prior to N2)"
+    },
+    {
+      "id": "docker",
+      "layer": "docker-gateway",
+      "state": "SUSPENDED",
+      "launcher_aliases": [],
+      "purpose": "Docker MCP Toolkit dynamic gateway (docker mcp gateway run).",
+      "launch_command": "docker mcp gateway run",
+      "pinned_version": null,
+      "unpinned_reason": "Bundled with Docker Desktop MCP Toolkit; dynamic gateway server list has not yet been inventoried (deferred as reactivation prerequisite per M-261222-0936-SO-1 N1).",
+      "credential_ref": "NONE",
+      "tool_restrictions": "Any server loaded dynamically inside docker-gateway must be separately registered and reviewed in this registry before enabling.",
+      "recovery_prerequisites": [
+        "Run read-only docker mcp profile list --format json and docker mcp profile server ls --format json to inventory all profile/server names (names only, zero secret output).",
+        "Register and review every discovered dynamic server in this registry before enabling the gateway."
+      ],
+      "recovery_steps": [
+        "Follow recovery_common_steps 1-7; verify Docker Desktop is running.",
+        "Confirm every server present in the gateway profile is explicitly registered and approved here.",
+        "Enable docker in Manage MCP Servers after completing the inventory and review."
+      ],
+      "readonly_health_check": "Run docker mcp profile list and confirm only approved, registered servers appear via read-only gateway listing.",
+      "last_verified": "2026-12-22 (USER_PROVIDED: disabled=true in IDE and App prior to N2; dynamic server inventory pending reactivation)"
+    },
+    {
+      "id": "github-mcp-server",
+      "layer": "direct",
+      "state": "SUSPENDED",
+      "launcher_aliases": [
+        "github"
+      ],
+      "purpose": "Read-only GitHub repository, PR, and Actions inspection MCP server.",
+      "launch_command": "docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6 (future reactivation via mcp-launcher after TD-215)",
+      "pinned_version": "ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6",
+      "unpinned_reason": null,
+      "credential_ref": "github-delegated-token",
+      "tool_restrictions": {
+        "total_tools_observed": 47,
+        "previous_baseline_total_tools": 42,
+        "disabled_tools_count_observed": 19,
+        "minimum_disabled_tools_required": 18,
+        "baseline_note": "Total tool count changed from 42 to 47 (USER_PROVIDED 2026-12-22). Never reuse 24/42; full 47-tool audit required before reactivation. Keep all 19 currently disabled tools (baseline 18 + update_issue_comment).",
+        "disabled_tools": [
+          "add_comment_to_pending_review",
+          "add_issue_comment",
+          "add_reply_to_pull_request_comment",
+          "assign_copilot_to_issue",
+          "create_branch",
+          "create_or_update_file",
+          "create_pull_request",
+          "create_repository",
+          "delete_file",
+          "fork_repository",
+          "issue_write",
+          "merge_pull_request",
+          "pull_request_review_write",
+          "push_files",
+          "request_copilot_review",
+          "sub_issue_write",
+          "update_issue_comment",
+          "update_pull_request",
+          "update_pull_request_branch"
+        ]
+      },
+      "recovery_prerequisites": [
+        "Complete TD-215: implement CredMan fine-grained read-only PAT target HH.AI_v2/mcp-launcher/v1/github/ro-pat, set/rotate/remove actions, read.ps1 allowlist, launcher CredMan read (no gh CLI), GITHUB_READ_ONLY=1, and v2.3.0 live test.",
+        "Perform full tool-by-tool audit of all 47 (or current total) tools before enabling; preserve all 19 currently disabled tools (minimum 18 write tools).",
+        "Ensure no residual GITHUB_PERSONAL_ACCESS_TOKEN field remains in mcp_config.json (tracked under B-114)."
+      ],
+      "recovery_steps": [
+        "Follow recovery_common_steps 1-7 using a detached POST-MAIN VERIFIED clone (never W2).",
+        "Pull the pinned digest image in a terminal first and confirm digest matches pinned_version.",
+        "Verify USER entered a repo-scoped read-only fine-grained PAT with expiration into CredMan via TD-215 tooling.",
+        "Confirm all write tools across the full current tool set are disabled before enabling in IDE/App."
+      ],
+      "readonly_health_check": "Call get_me and get_commit (read-only) against HH.AI_v2 and confirm write tools remain disabled.",
+      "last_verified": "2026-12-22 (USER_PROVIDED: disabled=true, disabledTools=19, total=47; User/Machine legacy env ABSENT; classic PAT deleted; residual env field in old mcp_config.json tracked in B-114)"
+    },
+    {
+      "id": "notion-mcp-server",
+      "layer": "direct",
+      "state": "SUSPENDED",
+      "launcher_aliases": [
+        "notion"
+      ],
+      "purpose": "Notion workspace search and read/write integration via mcp-launcher.",
+      "launch_command": "node <detached-verified-clone>/runtime/channel-gateway/bin/mcp-launcher-cli.js launch --server notion",
+      "pinned_version": "@notionhq/notion-mcp-server@2.6.2",
+      "unpinned_reason": null,
+      "credential_ref": "mcp-notion-api-token",
+      "tool_restrictions": "Injects ONLY NOTION_TOKEN transiently into child process with npm_config_ignore_scripts=true and npm_config_before=2026-12-14T00:00:00Z; never constructs OPENAPI_MCP_HEADERS or NOTION_API_TOKEN.",
+      "recovery_prerequisites": [
+        "Complete Notion Integration Refresh on old integration (tracked in B-114) and verify page permissions after Refresh (UNKNOWN until tested).",
+        "Clear any stale non-pinned 2.7.0 _npx cache subdir if present so npx installs pinned 2.6.2 under npm_config_before.",
+        "Complete first-ever real-token end-to-end verification using a detached POST-MAIN VERIFIED clone (never W2)."
+      ],
+      "recovery_steps": [
+        "Follow recovery_common_steps 1-7; run setup-mcp.ps1 -Action set-notion-token to store a fresh token in CredMan.",
+        "Run setup-mcp.ps1 -Action doctor -JsonOutput from the detached verified clone and verify credentialPresent=true and npxCache entries.",
+        "Generate command/args from setup-mcp.ps1 -Action print-config -JsonOutput inside the detached verified clone, pre-warm npx cache in a terminal, then enable in IDE/App."
+      ],
+      "readonly_health_check": "Perform one read-only Notion search call (API-post-search) and verify expected page access.",
+      "last_verified": "2026-12-22 (USER_PROVIDED: disabled=true; User/Machine legacy env ABSENT; launcher delivered & verified synthetically in INC-1/INC-2; Refresh pending B-114)"
+    },
+    {
+      "id": "notebooklm",
+      "layer": "direct",
+      "state": "SUSPENDED",
+      "launcher_aliases": [],
+      "purpose": "NotebookLM research and source query MCP server (notebooklm-mcp.exe).",
+      "launch_command": "C:\\Users\\<USER>\\AppData\\Local\\Python\\pythoncore-3.14-64\\Scripts\\notebooklm-mcp.exe",
+      "pinned_version": "notebooklm-mcp-cli@0.10.0",
+      "unpinned_reason": null,
+      "credential_ref": "NONE",
+      "tool_restrictions": "Uses external tool profile authentication (~/.notebooklm-mcp-cli/profiles/<name>/auth.json); NLM_USER_AGENT is non-secret. Absolute Python path must be re-verified on Python minor upgrades.",
+      "recovery_prerequisites": [
+        "Verify the Python 3.14 Scripts executable path exists on the target machine (update if Python upgraded).",
+        "Complete nlm login with all Chromium browsers closed if auth.json is missing or expired."
+      ],
+      "recovery_steps": [
+        "Follow recovery_common_steps 1-7 (external auth; skip CredMan step).",
+        "Close all Chromium processes and run nlm login manually in a terminal if needed.",
+        "Confirm non-secret NLM_USER_AGENT config only, then enable in IDE/App."
+      ],
+      "readonly_health_check": "Run nlm login --check and invoke read-only server_info to confirm active version and notebook count.",
+      "last_verified": "2026-12-22 (USER_PROVIDED: disabled=true in IDE and App; deferred until core architecture complete)"
+    },
+    {
+      "id": "google-jules",
+      "layer": "direct",
+      "state": "RETIRED",
+      "launcher_aliases": [
+        "jules",
+        "google-jules"
+      ],
+      "purpose": "RETIRED / HISTORICAL ONLY: Google Jules cloud delegation MCP (ADR-0028, B-127).",
+      "launch_command": "RETIRED_FORBIDDEN (mcp-launcher fails closed with RETIRED_SERVER_FORBIDDEN)",
+      "pinned_version": null,
+      "unpinned_reason": "Retired permanently per USER 2026-11-01 decision and ADR-0028; must never be installed, enabled, or reactivated.",
+      "credential_ref": "mcp-jules-api-key",
+      "tool_restrictions": "All execution, delegation, credential access, and reactivation strictly forbidden.",
+      "recovery_prerequisites": [],
+      "recovery_steps": [],
+      "readonly_health_check": "Confirm google-jules is absent from mcp_config.json and launcher returns RETIRED_SERVER_FORBIDDEN.",
+      "last_verified": "2026-12-22 (USER_PROVIDED: absent from mcp_config.json; retired per ADR-0028)"
+    }
+  ]
+}

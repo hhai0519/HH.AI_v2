@@ -311,3 +311,9 @@ T6 階段正式採用 `busy_timeout = 5000`（5000ms），其基礎為 T1 Window
   - `TD-209`：`Invoke-McpCli` 採有界 `WaitForExit($TimeoutMs)`（預設 `30000` ms，允許範圍 `1000..120000` ms），逾時執行單次 `taskkill.exe /PID <id> /T /F`（fallback `$proc.Kill()`）並 `Dispose()`，回 `MCP_CLI_TIMEOUT`。
   - `scripts/tests/test_channel_gateway_core.py`：`EXPECTED_ALL_PS1_FILES` 擴充至 5 檔（雙入口皆受禁用 SecureString API 守衛）；新增 Windows 專用 `test_sec04_setup_mcp_ps1_guards_and_prefix_live`（零接觸真實 `notion/api-token` 與真實 User／Machine env，含 prefix-sliced `Invoke-McpCli` `N1` BOM 與 `TD-209` 逾時實測）。
   - `setup-gateway.ps1` 不於本批順帶修改（`TD-208`／`TD-209` 維持開放）。
+
+## 23. SEC-04 INC-3 MCP 總表對齊、`NB1` 快取診斷與結案契約
+
+- **單一權威總表（`N3`）**：`docs/governance/mcp-registry.json` 為全部 MCP server 之唯一狀態與恢復來源（`chrome-devtools-mcp`、`docker`、`github-mcp-server`、`notebooklm`、`notion-mcp-server` 皆為 `SUSPENDED`；`google-jules` 為 `RETIRED`），由 `scripts/tests/test_mcp_registry.py` 驗證必填欄位、不重複 `id`、`credential_ref` 存在性、`ALLOWED_MCP_SERVERS`/`RETIRED_MCP_SERVERS` 對齊與零金鑰形狀。
+- **`NB1` 多子目錄診斷（`M-261221-2032-SO-1`）**：`core/mcp-launcher.js` 匯出 `PINNED_NOTION_MCP_VERSION`；`inspectNpxCacheForNotion` 掃描全部 `_npx` 子目錄回報 `entries`（含 `isActivePinnedVersion`），頂層欄位僅反映固定版本項目。
+- **固定執行副本紀律（`N3`／`TD-217`）**：未來恢復任一 MCP 或執行 `TG-MVP-15` live E2E 時，一律從 detached `POST-MAIN VERIFIED` 完整 SHA 獨立副本啟動，嚴禁指向 Executor 工作區 W2。

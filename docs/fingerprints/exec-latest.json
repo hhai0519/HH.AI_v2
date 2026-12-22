@@ -1,5 +1,5 @@
 {
-  "base_head": "21ef7f4",
+  "base_head": "f25f254",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -359,7 +359,7 @@
         "### 6.3 合規要求"
       ],
       "lines": 165,
-      "sha256": "055c1bc6a26c7d1cd7783e736e0707035ed047c86d921a060ac91141c7355b6c"
+      "sha256": "d5fe859e0b339a30965d7770b09e4a02be98bbe3bacc26ab1f19abe14b084815"
     },
     "SOP/SOP_02_Security_Guidelines.md": {
       "fences": 0,
@@ -578,16 +578,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 489,
-      "sha256": "cacce128a8890715a2d269c3620e8ed1a8e5250281d4bcf8b2df692441459625"
+      "lines": 490,
+      "sha256": "dcda5d5cc4dfdc35409c31e9c4ba8688092147e802d2d1cce6509ba41059493e"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 459,
-      "sha256": "6fbdf6c3aad602300be4b41c98210178d05666a0733a7a3732e0c55e6e57955d"
+      "lines": 460,
+      "sha256": "8cdaa4713c1d010245a655f513192da304642f7e4a7b574ed6fd4b2ec5a6adcb"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -630,7 +630,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "ce552435bdb74014fa4697b93a27f7272a6130aa29d0f9424b741ea20cb672df"
+      "sha256": "9917ef3e158a3b5040cda1f74333f3f5b275daeace1d0667fcb0a2ffab4be19f"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -642,8 +642,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 273,
-      "sha256": "05fda1566d30fc3fc166711374b66a0477e537d273e1376837ea7efe5570a7e5"
+      "lines": 277,
+      "sha256": "295906dd4bbc4628a3ff8f1b0f53b242d0b6110c0cc534a7e7af323f2552a202"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1070,10 +1070,11 @@
         "## 附錄 A：人類可讀對照（非機密）",
         "## 2026-10-05 補充（SEC-01 INC-2）：偵測覆蓋矩陣",
         "## 2026-10-05 補充（SEC-01 INC-3）：受管金鑰持久存放指引守衛",
-        "## 2026-10-06 補充（B-113）：scanner 失效關閉與 placeholder 豁免收斂"
+        "## 2026-10-06 補充（B-113）：scanner 失效關閉與 placeholder 豁免收斂",
+        "## 2026-12-22 補充（SEC-04 INC-3／USER 2026-12-22 決定）：D-SEC-4 修訂與停用 MCP 清理例外"
       ],
-      "lines": 118,
-      "sha256": "c9fe7372fb66c155636d60981ed64e331514e7920b5140523932614866b8c919"
+      "lines": 126,
+      "sha256": "92218bca0d1c916501e705352396511f5bc9d6b66635562bc5a016b04a1cd53a"
     },
     "docs/adr/0028-jules-retirement.md": {
       "fences": 0,
@@ -1092,17 +1093,17 @@
         "# MCP 環境設定與重建指南",
         "## 設定檔位置",
         "## 架構：兩層 MCP",
-        "## 六個 MCP Server 的重建方式",
-        "## 金鑰存放方式（2026-08-29 起）",
+        "## MCP Server 狀態與重建方式（單一權威總表）",
+        "## 金鑰存放方式（`SEC-04` 起）",
         "## 已知風險與待改善項目",
-        "### 1. 憑證雙處存放，且命名不一致（高風險）",
+        "### 1. 歷史雙處存放與命名差異（已由 `SEC-04` 政策取代）",
         "### 2. notebooklm 的絕對路徑含 Python 版本號（中風險）",
         "### 認證重建：`nlm login` 的正確流程",
         "### 3. Gateway 動態載入的 server 無紀錄（中風險）",
         "## 環境重建檢查清單"
       ],
-      "lines": 173,
-      "sha256": "7cf975c5e9d85978fd40c4f4f8315d6642f2f6babda58baa468ad900f62e2fe6"
+      "lines": 126,
+      "sha256": "258723ce57471dd894f2e71967123a65b2cab68d2525d664741cf7427fb56412"
     },
     "docs/migration-kickoff-prompt.md": {
       "fences": 12,
@@ -1152,8 +1153,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6560,
-      "sha256": "62527917d9dd660ce0cd8b2454c6d261500de7bb5c682ccf6efe3abdbfc4ebd4"
+      "lines": 6562,
+      "sha256": "90868110a79d473bb290c586ba0538e9108b9d689a1ed23a4169c8a482ce854f"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -1355,7 +1356,7 @@
         "# ---------------------------------------------------------------------------"
       ],
       "lines": 4136,
-      "sha256": "bc90db2a9fca4e208083e2406a6ce0595237065a73b633f081520eeff39bc4e4"
+      "sha256": "f25503edb6dadf3cfdad8ef3e53198a296aaa58c637ac2ddc6c53c9c80310c75"
     },
     "scripts/delivery_pack.py": {
       "fences": 0,
@@ -2027,10 +2028,13 @@
         "# T10 例外缺欄位、kind 不合法、unit_sha256 非 64 位小寫 hex → 各自失敗",
         "# T11 fail-closed（每項各自失敗且不得無失敗）：inventory 缺失；inventory 畸形 JSON；例外檔缺失；例外檔畸形 JSON；TASKBOARD 缺失；目錄不是 Git repo（git ls-files 失敗）；範圍內 .md 為非 UTF-8 位元組",
         "# T12 不命中：只寫執行期需含舊名稱之環境變數（無持久存放指示）；skills/deprecated/ 下之違規文字；描述存入 Windows Credential Manager → 皆無失敗",
-        "# T13 接線：以 monkeypatch 使 check_27_secret_guidance_guard 回傳一筆失敗時，run_checks([]) 以 SystemExit 結束且 code == 1，輸出含「CHECK 27」；對真實 repo 呼叫 check_27_secret_guidance_guard() 回傳零失敗"
+        "# T13 接線：以 monkeypatch 使 check_27_secret_guidance_guard 回傳一筆失敗時，run_checks([]) 以 SystemExit 結束且 code == 1，輸出含「CHECK 27」；對真實 repo 呼叫 check_27_secret_guidance_guard() 回傳零失敗",
+        "# T14 owner 狀態為「可封存」→ 失敗訊息含「可封存」；狀態為「待辦」仍通過",
+        "# T15 例外對應零區塊（檔案不存在／雜湊不符）→ 皆須失敗且含「找不到相符區塊」",
+        "# T16 NB1 中文 Machine/電腦/機器/系統 層級與英文持久存放措辭正例 + set-notion-token 誤報反例"
       ],
-      "lines": 473,
-      "sha256": "e4420af172b497b1ddbf545487677138ed43ba5cbf9e84a77ccfcb3d22a25676"
+      "lines": 596,
+      "sha256": "4dc2c08b372ae665f601c1ed1d916b9502f954aad434b59aff9fdbe3faf7a76a"
     },
     "scripts/tests/test_check_consistency.py": {
       "fences": 0,
@@ -2411,6 +2415,12 @@
       ],
       "lines": 829,
       "sha256": "c6f35ec65a70964b4dac5fb56c71cfdf4510b1c551a5afe06e1d5f4097bf4579"
+    },
+    "scripts/tests/test_mcp_registry.py": {
+      "fences": 0,
+      "headings": [],
+      "lines": 246,
+      "sha256": "8c52d703a544b2f088829f1fb397685bfa132bf1e9cdfb8f481dc57bb581d48f"
     },
     "scripts/tests/test_native_preview.py": {
       "fences": 0,
@@ -2955,7 +2965,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-21T15:16:54Z",
+  "generated_at": "2026-12-22T04:20:56Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

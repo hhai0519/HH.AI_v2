@@ -30,6 +30,7 @@ const {
 } = require('./setup-engine');
 
 const PINNED_NOTION_MCP_PACKAGE = '@notionhq/notion-mcp-server@2.6.2';
+const PINNED_NOTION_MCP_VERSION = PINNED_NOTION_MCP_PACKAGE.slice(PINNED_NOTION_MCP_PACKAGE.lastIndexOf('@') + 1);
 const PINNED_NPM_BEFORE = '2026-12-14T00:00:00Z';
 const PINNED_GITHUB_MCP_IMAGE = 'ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6';
 
@@ -683,6 +684,7 @@ function inspectNpxCacheForNotion(options = {}) {
     installedInNpxCache: false,
     packageVersion: null,
     dependencies: {},
+    entries: [],
   };
   if (!cacheDirRaw || typeof fsOps.readdirSync !== 'function' || typeof fsOps.readFileSync !== 'function') {
     return empty;
@@ -691,9 +693,11 @@ function inspectNpxCacheForNotion(options = {}) {
     if (!fsOps.existsSync(cacheDirRaw)) {
       return empty;
     }
-    const subdirs = fsOps.readdirSync(cacheDirRaw);
+    const subdirs = [...fsOps.readdirSync(cacheDirRaw)]
+      .filter((sub) => typeof sub === 'string' && sub && !sub.startsWith('.'))
+      .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const foundEntries = [];
     for (const sub of subdirs) {
-      if (typeof sub !== 'string' || !sub || sub.startsWith('.')) continue;
       const nmDir = path.join(cacheDirRaw, sub, 'node_modules');
       const targetPkgJson = path.join(nmDir, '@notionhq', 'notion-mcp-server', 'package.json');
       if (!fsOps.existsSync(targetPkgJson)) continue;
@@ -754,17 +758,39 @@ function inspectNpxCacheForNotion(options = {}) {
       for (const [k, v] of depEntries) {
         dependencies[k] = v;
       }
-      return {
-        cacheDir: redactedDir,
-        installedInNpxCache: true,
+      foundEntries.push({
         packageVersion: pkgVersion,
+        isActivePinnedVersion: pkgVersion === PINNED_NOTION_MCP_VERSION,
         dependencies,
-      };
+      });
     }
+    if (foundEntries.length === 0) {
+      return empty;
+    }
+    foundEntries.sort((a, b) => {
+      if (a.isActivePinnedVersion !== b.isActivePinnedVersion) {
+        return a.isActivePinnedVersion ? -1 : 1;
+      }
+      const va = a.packageVersion || '';
+      const vb = b.packageVersion || '';
+      if (va !== vb) {
+        return va < vb ? -1 : 1;
+      }
+      const da = JSON.stringify(a.dependencies);
+      const db = JSON.stringify(b.dependencies);
+      return da < db ? -1 : da > db ? 1 : 0;
+    });
+    const active = foundEntries.find((e) => e.isActivePinnedVersion === true) || null;
+    return {
+      cacheDir: redactedDir,
+      installedInNpxCache: active !== null,
+      packageVersion: active ? active.packageVersion : null,
+      dependencies: active ? active.dependencies : {},
+      entries: foundEntries,
+    };
   } catch {
     return empty;
   }
-  return empty;
 }
 
 function buildScopePresenceMap(envObj, presentKeys) {
@@ -1064,6 +1090,7 @@ function buildNonSecretMcpConfigSnippet(options = {}) {
 
 module.exports = {
   PINNED_NOTION_MCP_PACKAGE,
+  PINNED_NOTION_MCP_VERSION,
   PINNED_NPM_BEFORE,
   PINNED_GITHUB_MCP_IMAGE,
   ALLOWED_MCP_SERVERS,

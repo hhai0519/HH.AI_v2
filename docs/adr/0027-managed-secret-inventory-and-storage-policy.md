@@ -116,3 +116,11 @@ SEC-01 → SEC-02 → SEC-03 → SEC-04 → 有界 Gateway 行為修正 → TG-M
 ## 2026-10-06 補充（B-113）：scanner 失效關閉與 placeholder 豁免收斂
 
 本節依歷史更正慣例新增，上方原文保留不改。`scripts/secret_scan.py` 於 tracked 或 staged 模式遇應掃描而無法讀取之內容（含 index 項目缺失、未合併或 blob 讀取失敗）一律以 SCAN_READ_ERROR 判定失敗；僅工作樹已刪除之檔案、gitlink 與暫存區刪除不屬掃描對象。placeholder 字樣僅在值中以非英數字元或首尾為界之獨立片段出現時豁免，夾於 token 英數主體中之字樣不再豁免，亦不再依同行其他位置之標記豁免。2026-10-05 SEC-01 INC-2 補充所載之 B-113 限制自此解除；含獨立 placeholder 片段之 token 仍不在覆蓋結論內。
+
+## 2026-12-22 補充（SEC-04 INC-3／USER 2026-12-22 決定）：D-SEC-4 修訂與停用 MCP 清理例外
+
+本節依歷史更正慣例新增，上方原文保留不改。
+
+1. **修訂第 6 節（`D-SEC-4` GitHub 授權模式）**：確認維持 `docs/ops/antigravity-environment-baseline.md` 之 USER 決定——**不安裝 `gh` CLI**（取代原 `gh auth login` 路線）。GitHub MCP 目前停用（`SUSPENDED`）；日後若決定恢復，改採僅限本 repo 且設定到期日之 fine-grained 唯讀 PAT，存入 Windows Credential Manager 專用目標 `HH.AI_v2/mcp-launcher/v1/github/ro-pat`（由 `TD-215` 於恢復前實作）。
+2. **遷移條件例外（已停用之 MCP server）**：上方「三態區分 → 遷移條件」要求唯讀 `doctor` 通過前不得清理舊環境變數；依 USER 2026-12-22 決定，**對於已確認於 IDE 停用（`SUSPENDED`）之 MCP server**，得以一次性明確鍵名指令清除其對應舊持久環境變數（不讀值、不印值）。
+3. **`SEC-04` 結案口徑**：`SEC-04` 結案依據為「launcher 已交付並通過驗證；使用受管金鑰之 MCP 全數停用；舊持久環境變數已清除；恢復時再切換至 launcher」。舊 `mcp_config.json` 殘留 classic 權杖欄位、Notion Refresh 與無備份檔三項殘留由 `B-114` 承接。

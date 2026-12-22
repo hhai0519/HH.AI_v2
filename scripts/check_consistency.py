@@ -3753,10 +3753,10 @@ C27_PERSIST_PATTERNS = (
     re.compile(r"SetEnvironmentVariable\s*\(", re.IGNORECASE),
     re.compile(r"(?<![A-Za-z0-9_])setx(?![A-Za-z0-9_])", re.IGNORECASE),
 )
-C27_LEVEL_RE = re.compile(r"(User|使用者)\s*層級")
-C27_ENVWORD_RE = re.compile(r"環境變數|environment variable", re.IGNORECASE)
+C27_LEVEL_RE = re.compile(r"(?:(?:User|Machine|使用者|電腦|機器|系統)\s*層級|(?<![\w-])(?:user|machine|system)[-\s]+(?:level|scope)(?![\w-])|(?<![\w-])persistent(?![\w-]))", re.IGNORECASE)
+C27_ENVWORD_RE = re.compile(r"(?:環境變數|(?<![\w-])environment\s+variables?(?![\w-])|(?<![\w-])env\s+vars?(?![\w-]))", re.IGNORECASE)
 C27_DOTENV_RE = re.compile(r"(?<![A-Za-z0-9_])\.env(\.local)?(?![A-Za-z0-9_])")
-C27_STORE_VERB_RE = re.compile(r"設定|存放|儲存|寫入|填入|放在|放入|單一真實來源|一致")
+C27_STORE_VERB_RE = re.compile(r"(?:設定|存放|儲存|寫入|填入|放在|放入|單一真實來源|一致|(?<![\w-])(?:store|stored|storing|save|saved|saving|put|putting|set|setting|write|written|writing|persist|persisted|persisting|keep|keeping|place|placed|placing|configure|configured|configuring|add|added|adding)(?![\w-]))", re.IGNORECASE)
 C27_GENERIC_CRED_RE = re.compile(
     r"金鑰|憑證|API\s*key|(?<![A-Za-z0-9_])tokens?(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])secrets?(?![A-Za-z0-9_])",
     re.IGNORECASE,
@@ -3882,8 +3882,8 @@ def check_27_secret_guidance_guard(root_dir=None):
             fails.append(f"{label} owner {ex['owner']} 在看板中不存在或不唯一")
             continue
         status = owner_rows[0].split("|")[2].strip()
-        if status == "已完成":
-            fails.append(f"{label} owner {ex['owner']} 已完成，例外之移除條件已成立，須移除此例外")
+        if status in ("已完成", "可封存"):
+            fails.append(f"{label} owner {ex['owner']} 狀態為「{status}」，例外之移除條件已成立，須移除此例外")
             continue
         valid_exceptions.append(ex)
 

@@ -28,6 +28,8 @@ const {
   setNotionToken,
   rotateNotionToken,
   removeNotionToken,
+  PINNED_NOTION_MCP_VERSION,
+  inspectNpxCacheForNotion,
   runMcpDoctor,
   evaluateLegacyEnvCleanupPlan,
   executeLegacyEnvCleanup,
@@ -758,4 +760,103 @@ test('McpLauncher - NB1 3-scope presence reporting, User-vs-Machine cleanup plan
   assert.strictEqual(cliBad.exitCode, 1);
   assert.strictEqual(cliBad.code, 'INVALID_ARGUMENT');
   assert.strictEqual(errStream.text().includes('NOT_A_LEGACY_SECRET_NAME'), false);
+});
+
+test('McpLauncher - INC-3 NB1 skips non-Notion _npx subdir before Notion subdir (kills K18)', () => {
+  const cacheRoot = 'C:\\Users\\alice\\AppData\\Local\\npm-cache\\_npx';
+  const dirOther = path.join(cacheRoot, 'aaa-non-notion', 'node_modules');
+  const dirPinned = path.join(cacheRoot, 'bbb-notion-pinned', 'node_modules');
+  const files = new Map([
+    [path.join(dirOther, 'other-pkg', 'package.json'), JSON.stringify({ name: 'other-pkg', version: '9.9.9' })],
+    [path.join(dirPinned, '@notionhq', 'notion-mcp-server', 'package.json'), JSON.stringify({ name: '@notionhq/notion-mcp-server', version: PINNED_NOTION_MCP_VERSION })],
+    [path.join(dirPinned, 'zod', 'package.json'), JSON.stringify({ name: 'zod', version: '3.23.8' })],
+  ]);
+  const dirs = new Map([
+    [cacheRoot, ['aaa-non-notion', 'bbb-notion-pinned']],
+    [dirOther, ['other-pkg']],
+    [dirPinned, ['@notionhq', 'zod']],
+    [path.join(dirPinned, '@notionhq'), ['notion-mcp-server']],
+  ]);
+  const res = inspectNpxCacheForNotion({
+    npxCacheDir: cacheRoot,
+    sourceEnv: { LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local', USERPROFILE: 'C:\\Users\\alice' },
+    platform: 'win32',
+    fsOps: {
+      existsSync: (p) => files.has(p) || dirs.has(p),
+      readdirSync: (p) => dirs.get(p) || [],
+      readFileSync: (p) => files.get(p),
+    },
+  });
+  assert.strictEqual(res.installedInNpxCache, true);
+  assert.strictEqual(res.packageVersion, '2.6.2');
+  assert.deepStrictEqual(res.dependencies, { '@notionhq/notion-mcp-server': '2.6.2', zod: '3.23.8' });
+  assert.strictEqual(res.entries.length, 1);
+  assert.strictEqual(res.entries[0].isActivePinnedVersion, true);
+  assert.strictEqual(JSON.stringify(res).includes('alice'), false);
+});
+
+test('McpLauncher - INC-3 NB1 prefers pinned 2.6.2 over stale 2.7.0 when both exist in _npx', () => {
+  const cacheRoot = 'C:\\Users\\alice\\AppData\\Local\\npm-cache\\_npx';
+  const dirStale = path.join(cacheRoot, '000-stale-270', 'node_modules');
+  const dirPinned = path.join(cacheRoot, '999-pinned-262', 'node_modules');
+  const files = new Map([
+    [path.join(dirStale, '@notionhq', 'notion-mcp-server', 'package.json'), JSON.stringify({ version: '2.7.0' })],
+    [path.join(dirStale, 'stale-dep', 'package.json'), JSON.stringify({ version: '1.0.0' })],
+    [path.join(dirPinned, '@notionhq', 'notion-mcp-server', 'package.json'), JSON.stringify({ version: '2.6.2' })],
+    [path.join(dirPinned, 'pinned-dep', 'package.json'), JSON.stringify({ version: '2.0.0' })],
+  ]);
+  const dirs = new Map([
+    [cacheRoot, ['000-stale-270', '999-pinned-262']],
+    [dirStale, ['@notionhq', 'stale-dep']],
+    [path.join(dirStale, '@notionhq'), ['notion-mcp-server']],
+    [dirPinned, ['@notionhq', 'pinned-dep']],
+    [path.join(dirPinned, '@notionhq'), ['notion-mcp-server']],
+  ]);
+  const res = inspectNpxCacheForNotion({
+    npxCacheDir: cacheRoot,
+    sourceEnv: { LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local', USERPROFILE: 'C:\\Users\\alice' },
+    platform: 'win32',
+    fsOps: {
+      existsSync: (p) => files.has(p) || dirs.has(p),
+      readdirSync: (p) => dirs.get(p) || [],
+      readFileSync: (p) => files.get(p),
+    },
+  });
+  assert.strictEqual(res.installedInNpxCache, true);
+  assert.strictEqual(res.packageVersion, '2.6.2');
+  assert.deepStrictEqual(res.dependencies, { '@notionhq/notion-mcp-server': '2.6.2', 'pinned-dep': '2.0.0' });
+  assert.strictEqual(res.entries.length, 2);
+  assert.strictEqual(res.entries[0].packageVersion, '2.6.2');
+  assert.strictEqual(res.entries[0].isActivePinnedVersion, true);
+  assert.strictEqual(res.entries[1].packageVersion, '2.7.0');
+  assert.strictEqual(res.entries[1].isActivePinnedVersion, false);
+});
+
+test('McpLauncher - INC-3 NB1 reports top-level absent when only non-pinned 2.7.0 exists', () => {
+  const cacheRoot = 'C:\\Users\\alice\\AppData\\Local\\npm-cache\\_npx';
+  const dirStale = path.join(cacheRoot, 'only-stale-270', 'node_modules');
+  const files = new Map([
+    [path.join(dirStale, '@notionhq', 'notion-mcp-server', 'package.json'), JSON.stringify({ version: '2.7.0' })],
+  ]);
+  const dirs = new Map([
+    [cacheRoot, ['only-stale-270']],
+    [dirStale, ['@notionhq']],
+    [path.join(dirStale, '@notionhq'), ['notion-mcp-server']],
+  ]);
+  const res = inspectNpxCacheForNotion({
+    npxCacheDir: cacheRoot,
+    sourceEnv: { LOCALAPPDATA: 'C:\\Users\\alice\\AppData\\Local', USERPROFILE: 'C:\\Users\\alice' },
+    platform: 'win32',
+    fsOps: {
+      existsSync: (p) => files.has(p) || dirs.has(p),
+      readdirSync: (p) => dirs.get(p) || [],
+      readFileSync: (p) => files.get(p),
+    },
+  });
+  assert.strictEqual(res.installedInNpxCache, false);
+  assert.strictEqual(res.packageVersion, null);
+  assert.deepStrictEqual(res.dependencies, {});
+  assert.strictEqual(res.entries.length, 1);
+  assert.strictEqual(res.entries[0].packageVersion, '2.7.0');
+  assert.strictEqual(res.entries[0].isActivePinnedVersion, false);
 });

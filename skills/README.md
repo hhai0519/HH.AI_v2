@@ -100,7 +100,7 @@
 | **[json-to-flex-renderer](./platform/json-to-flex-renderer/)** | 將 JSON 分析報告純程式化轉換為 LINE Flex Message。 | - |
 | **[langsmith-fetch](./platform/langsmith-fetch/)** | 從 LangSmith 獲取執行追蹤以偵錯 Agent 行為。 | - |
 | **[mcp-gateway](./platform/mcp-gateway/)** | Zero-Trust 萬用執行閘道器。負責啟動並連接所有的 MCP 伺服器，目前為未實作的設計草案。 | - |
-| **[notebooklm-mcp](./platform/notebooklm-mcp/)** | 操控 NotebookLM 建立知識庫、進行深度研究與生成報告音頻 | 當使用者要求『建立 NotebookLM 筆記本』、『製作 Podcast/Audio Overview』、『跨筆記本知識查詢』或『從 URL/PDF 建立知識庫』時使用 |
+| **[notebooklm-mcp](./platform/notebooklm-mcp/)** | 操控 NotebookLM 建立知識庫、進行深度研究與生成報告音頻（目前依 USER 2026-12-22 決定暫時停用，恢復見 `docs/governance/mcp-registry.json`） | 當使用者要求『建立 NotebookLM 筆記本』、『製作 Podcast/Audio Overview』、『跨筆記本知識查詢』或『從 URL/PDF 建立知識庫』時使用 |
 | **[postgres](./platform/postgres/)** | 對多個 PostgreSQL 資料庫執行唯讀 SQL 查詢。支援結構探索、資料分析和品質檢查。為確保安全，封鎖所有寫入操作。 | - |
 
 ### skills/deprecated/ (已棄用)
@@ -124,8 +124,8 @@ _(尚無技能)_
 - 若需新增或修改 Skill，請遵守 `skills/AGENTS.md` 的規範，並執行
   `python3 scripts/validate_skills.py` 驗證（Windows 需先設定
   `$env:PYTHONIOENCODING = "utf-8"`）。
-- 技能若需要 MCP 工具或憑證，相關環境變數存放於 Windows User 層級環境變數，
-  不寫入專案內的設定檔。設定方式見 `docs/mcp-environment-guide.md`。
+- 技能若需要受管金鑰 MCP 工具，目前五個 MCP server 均依 USER 2026-12-22 決定停用（`SUSPENDED`）；
+  恢復時一律依 `docs/governance/mcp-registry.json` 與 `docs/ops/mcp-launcher.md` 辦理（使用 Windows Credential Manager 與啟動器短暫注入），不寫入專案設定檔。
 
 
 ### RETIRED 技能清冊（不屬於現行可調用索引）

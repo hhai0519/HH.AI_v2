@@ -18,7 +18,7 @@ semantic_firewall: true
 [Germain-L/Send2Jules](https://github.com/Germain-L/Send2Jules)），將工作交接給雲端 Jules 代理人執行。
 
 **前置條件**：這個擴充套件必須已經透過 Antigravity 的 Extensions 面板安裝，並執行過
-`Jules: Set API Key` 完成金鑰設定（此為 ADR-0003 擴充套件路線之歷史描述，該路線已依 ADR-0019 停用；現行 `JULES_API_KEY` 由 Windows 使用者層級環境變數提供，見 `docs/mcp-environment-guide.md`；受管金鑰之目標儲存依 ADR-0027，於 SEC-04 實作前不生效；本技能之整體改寫由 B-10 與 B-105 承接）。
+`Jules: Set API Key` 完成金鑰設定（歷史描述，已隨 ADR-0028 永久退役；`B-127 J2`／`SEC-04` 已使 `mcp-launcher` 與 CredMan 讀取橋接 fail-closed 回傳 `RETIRED_SERVER_FORBIDDEN`，不再保留或配置現役 Jules 憑證，詳見 `docs/governance/mcp-registry.json`）。
 這個技能**不包含**任何自行 vendor 原始碼或編譯部署的步驟——所有橋接邏輯由官方擴充套件負責，
 本技能只定義「什麼時候該用、用之前要檢查什麼」。
 
@@ -50,7 +50,7 @@ Jules 每日額度為 100 次 session，日常使用通常不會用盡。
 
 ### 2. Git 狀態確認
 
-確認目前是 git repository 且已連結遠端。擴充套件會自動處理未提交變更（WIP commit + 
+確認目前是 git repository 且已連結遠端。擴充套件會自動處理未提交變更（WIP commit +
 push 到暫存分支），但如果偵測到目前分支狀態複雜（例如已經在一個 rebase/merge 進行中），
 先停下來提醒使用者手動處理，不要讓委派流程疊加在一個未完成的 git 操作上。
 

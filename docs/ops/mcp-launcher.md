@@ -1,12 +1,14 @@
-# MCP 金鑰啟動隔離操作指南（`SEC-04 INC-1 + INC-2`）
+# MCP 金鑰啟動隔離操作指南（`SEC-04`：`INC-1 + INC-2 + INC-3`）
 
-本檔描述 `SEC-04 INC-1` 落地之純 Node MCP Launcher 核心（`runtime/channel-gateway/core/mcp-launcher.js`）與 CLI（`runtime/channel-gateway/bin/mcp-launcher-cli.js`），以及 `SEC-04 INC-2` 落地之根目錄純 ASCII 互動精靈 `setup-mcp.ps1` 與繁中資源 `runtime/channel-gateway/mcp-setup.zh-TW.json`。切換既有文件與移除 6 筆 `CHECK 27` 例外仍須待 USER 本機 `doctor` 確認後於 `INC-3` 辦理。
+本檔描述 `SEC-04` 落地之純 Node MCP Launcher 核心（`runtime/channel-gateway/core/mcp-launcher.js`）、CLI（`runtime/channel-gateway/bin/mcp-launcher-cli.js`）與根目錄純 ASCII 互動精靈 `setup-mcp.ps1`（繁中資源 `runtime/channel-gateway/mcp-setup.zh-TW.json`）。
+
+> **現行狀態（USER 2026-12-22 決定）**：全部 5 個 MCP server（`chrome-devtools-mcp`、`docker`、`github-mcp-server`、`notebooklm`、`notion-mcp-server`）目前皆為停用（`SUSPENDED`），`google-jules` 為 `RETIRED`。**唯一權威狀態與恢復總表見 [`docs/governance/mcp-registry.json`](../governance/mcp-registry.json)**。`SEC-04` 已依「launcher 已交付並驗證；使用受管金鑰之 MCP 已停用；三個舊環境變數已清除；恢復時再切換至 launcher」結案（不宣稱「已改由 launcher 注入」）；舊 `mcp_config.json` 殘留 classic 權杖欄位、Notion 尚未 Refresh 與無備份檔三項殘留由 `B-114` 承接。不安裝 `gh` CLI；GitHub 日後恢復改採 CredMan 唯讀 fine-grained PAT（`TD-215`）。
 
 ## 1. 支援伺服器、固定上游版本與 7 天規則（`N1`／`N3`／`NB2`）
 
 | 伺服器 | 認證來源 | 注入環境變數 | 啟動方式（`shell: false`） | 固定上游版本 |
 | --- | --- | --- | --- | --- |
-| `notion` | Windows Credential Manager `HH.AI_v2/mcp-launcher/v1/notion/api-token` | `NOTION_TOKEN`、`npm_config_ignore_scripts=true`、`npm_config_before=2026-12-14T00:00:00Z`（不組裝 `OPENAPI_MCP_HEADERS`、不注入 `NOTION_API_TOKEN`） | `node <npx-cli.js> -y @notionhq/notion-mcp-server@2.6.2` | `@notionhq/notion-mcp-server@2.6.2`（發布於 ``，`dist.integrity=sha512-q+jlnQwWu8pc/FhjpOyTBxtQJ0jqQCJiVGkM0qFo1I6IpdIXDM+44j4zfzARtq5vW7xtWY1fZd7ABxPe53143g==`） |
+| `notion` | Windows Credential Manager `HH.AI_v2/mcp-launcher/v1/notion/api-token` | `NOTION_TOKEN`、`npm_config_ignore_scripts=true`、`npm_config_before=2026-12-14T00:00:00Z`（不組裝 `OPENAPI_MCP_HEADERS`、不注入 `NOTION_API_TOKEN`） | `node <npx-cli.js> -y @notionhq/notion-mcp-server@2.6.2` | `@notionhq/notion-mcp-server@2.6.2`（發布於 `2026-12-10T15:30:04.834Z`，`dist.integrity=sha512-q+jlnQwWu8pc/FhjpOyTBxtQJ0jqQCJiVGkM0qFo1I6IpdIXDM+44j4zfzARtq5vW7xtWY1fZd7ABxPe53143g==`） |
 | `github` | `gh auth token --hostname github.com`（白名單隔離環境） | 僅 `GITHUB_PERSONAL_ACCESS_TOKEN`（`-e` 僅傳變數名，不進 argv） | `docker run -i --rm -e GITHUB_PERSONAL_ACCESS_TOKEN <image>` | `ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6`（發布於 `2026-11-24T15:31:54Z`，OCI index 雙平台核實） |
 
 - **`jules`／`google-jules` 已退役**：一律 fail-closed 回 `RETIRED_SERVER_FORBIDDEN`。
@@ -58,3 +60,8 @@ node runtime/channel-gateway/bin/mcp-launcher-cli.js cleanup-plan
 - 手動檢查與清理方式：
   - Notion MCP：於工作管理員／`Get-CimInstance Win32_Process` 檢查殘留之 `@notionhq/notion-mcp-server` `node.exe` 行程並手動結束。
   - GitHub MCP：執行 `docker ps` 找出映像 `ghcr.io/github/github-mcp-server:v2.3.0@sha256:f8ee4dedc7d5c8cb32854ab91cc92a31c55a8a5510708cf8742e9f9427588ca6` 之殘留容器，再以 `docker stop <container-id>` 結束（因帶有 `--rm`，停止後會自動移除）。
+
+## 5. `INC-3` `inspectNpxCacheForNotion` 多子目錄與固定版比對契約（`M-261221-2032-SO-1 NB1`）
+
+- `inspectNpxCacheForNotion` 掃描 `_npx` 底下**所有**非 `.` 開頭之子目錄（略過不含 `@notionhq/notion-mcp-server/package.json` 之目錄），回報決定性排序的 `entries: [{ packageVersion, isActivePinnedVersion, dependencies }]`（不含任何本機路徑或使用者名稱）。
+- 頂層 `installedInNpxCache`、`packageVersion`、`dependencies` **僅反映符合 `PINNED_NOTION_MCP_VERSION`（現為 `2.6.2`）之項目**；若快取僅有非固定版本（例如實機 U1 曾觀測到之 `2.7.0`），頂層回傳 `false`／`null`／`{}`，並仍於 `entries` 列出該項目供診斷。
