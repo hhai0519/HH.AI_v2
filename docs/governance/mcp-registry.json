@@ -7,10 +7,10 @@
     "1. Create a fixed execution copy: separate full clone detached at a POST-MAIN VERIFIED full commit SHA (never point args or launch paths at Executor workspace W2, so unreviewed candidate code cannot access real credentials).",
     "2. Re-verify the pinned upstream version/digest and the >=7-day release cooling rule before launch.",
     "3. Have the USER enter fresh credentials directly into Windows Credential Manager (never commit values, never store in mcp_config.json or persistent env vars).",
-    "4. Edit only the target server's command and args in mcp_config.json; preserve disabledTools and all unrelated entries.",
+    "4. Create a secret-free backup of only the target server's command and args; if mcp_config.json contains any credential value, stop and have the USER remove it first. Then edit only the target server's command and args; preserve disabledTools and all unrelated entries.",
     "5. Perform any initial package download or container pull in a terminal first, then enable the server inside IDE/App.",
     "6. Run the server's read-only health check and record the verified date.",
-    "7. Backup & rollback rule: immediately before editing mcp_config.json during a reactivation attempt, create a secret-free backup for that attempt; if health check or startup fails, disable the server immediately and restore that attempt's backup."
+    "7. Rollback rule: if health check or startup fails, disable the server immediately and restore the target server's command and args from the step 4 backup."
   ],
   "servers": [
     {

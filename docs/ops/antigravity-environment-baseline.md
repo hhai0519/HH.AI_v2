@@ -46,7 +46,7 @@
 - **Browser Javascript Execution Policy**：設為 **`Disabled`**。
 - **Terminal Commands 14 Deny entries**：逐字保持且重開後持續有效（`--delete`、`git branch -D`、`git checkout`、`git clean`、`git commit --amend`、`git credential`、`git rebase`、`git reset`、`git restore`、`git stash`、`git switch --discard-changes`、`git switch -C`、`gh`、`gh.exe`）。
 - **Execute URLs & Read URLs**：`Execute URLs` 維持 `localhost=Allow`、`github.com=Deny`（重開後 `USER_ATTESTED`，絕不刪除 entry）；`Read URLs` 維持 `github.com`、`raw.githubusercontent.com`、`sinotrade.github.io` `Allow`。
-- **MCP Raw Config 盤點原則**：IDE 2.6.0 介面偶發無法完整載入 `Manage MCP servers` 頁面時，MCP 工具盤點以 `raw config`（如 GitHub `disabledTools` 18 項、Customizations 顯示 24 tools、`google-jules` disabled、`chrome-devtools-mcp` `@latest` 未釘版）為準；**嚴禁將任何明文 PAT / OAuth secret / token（含前綴、後綴、長度）寫入 `raw config` 以外之 repo 或審查紀錄**（若曾外洩須立即撤銷並換發）。
+- **MCP Raw Config 盤點原則**：IDE 2.6.0 介面偶發無法完整載入 `Manage MCP servers` 頁面時，MCP 工具盤點以 `raw config`（2026-10-30 歷史快照：GitHub `disabledTools` 18 項、Customizations 顯示 24 tools、`google-jules` disabled、`chrome-devtools-mcp` `@latest` 未釘版；現行權威狀態與工具基線一律以 `docs/governance/mcp-registry.json` 為準：2026-12-22 全部 5 個 server `SUSPENDED`、`google-jules` `RETIRED`、`github-mcp-server` 實測 `19` 停用／`47` 總工具）為準；**嚴禁將任何明文 PAT / OAuth secret / token（含前綴、後綴、長度）寫入 `raw config` 以外之 repo 或審查紀錄**（若曾外洩須立即撤銷並換發）。
 
 ---
 
@@ -232,7 +232,7 @@ gh.exe
 18. `update_pull_request_branch`
 
 > [!CAUTION]
-> 若 IDE 更新後 total tool count != 42，不得強套 24/42，必須 STOP production 並重新審查。
+> **停用期間（`SUSPENDED`）本警告不適用、不得觸發 `STOP production`**（USER 2026-12-22 已停用全部 5 個 MCP server）。僅於未來恢復 `github-mcp-server` 之前，因 2026-12-22 實測總工具數已變為 **47**（`!= 42`），不得沿用舊基準 `24/42`，必須先對當下全部工具重新逐項審查並保留最低 18 項（現況 19 項）停用清單（單一來源見 `docs/governance/mcp-registry.json`）。
 
 ### 4.6 Advanced Web Access
 - **Execute URLs**：
@@ -247,16 +247,18 @@ gh.exe
 ### 4.7 舊版設定棄用聲明
 - 舊「Deny List Terminal Commands」：**DEPRECATED / NON-PERSISTENT / DO NOT USE**。
 
-### 4.8 Manage MCP Servers vs Customizations Breakdown
+### 4.8 Manage MCP Servers vs Customizations Breakdown（歷史快照：2026-10-30／早期觀察）
 
-- **Manage MCP Servers 完整清單（權威來源：USER_PROVIDED / DIRECT SCREENSHOT）**：
-  - 總可見工具數：**133 tools**
-  - **Chrome DevTools**：29 / 29 enabled
-  - **docker**：8 / 8 enabled
-  - **GitHub**：24 / 42 enabled（18 disabled write tools 依然保持，與基準完全一致；不得宣稱 GitHub MCP absent，不得因本輪重新修改 GitHub MCP posture）
-  - **google-jules**：**Disabled / 0 of 8**（符合 B-105 / M4 邊界，本輪與常態開發禁止啟用）
-  - **notebooklm**：48 / 48 enabled
-  - **Notion**：24 / 24 enabled
+> **歷史快照說明（2026-12-22 註記）**：本節數值僅為 2026-10-30／早期觀察快照，非現行狀態；現行權威狀態與工具基線一律以 `docs/governance/mcp-registry.json` 為準（全部 5 個 server `SUSPENDED`、`google-jules` `RETIRED`、`github-mcp-server` 實測 `19` 停用／`47` 總工具）。
+
+- **Manage MCP Servers 完整清單（歷史快照；來源：2026-10-30 `USER_PROVIDED / DIRECT SCREENSHOT`）**：
+  - 總可見工具數（歷史快照）：**133 tools**
+  - **Chrome DevTools**（歷史快照）：29 / 29 enabled（現行 `SUSPENDED`）
+  - **docker**（歷史快照）：8 / 8 enabled（現行 `SUSPENDED`）
+  - **GitHub**（歷史快照）：24 / 42 enabled（當時 18 disabled write tools 保持；現行 `SUSPENDED`、實測 `19` 停用／`47` 總工具，恢復前須重審全部工具，不得沿用 `24/42`；亦不得宣稱 GitHub MCP absent）
+  - **google-jules**（歷史快照）：**Disabled / 0 of 8**（現行已依 `ADR-0028` 永久 `RETIRED` 且經 U1 確認不在設定檔內；禁止安裝、啟用或恢復）
+  - **notebooklm**（歷史快照）：48 / 48 enabled（現行 `SUSPENDED`）
+  - **Notion**（歷史快照）：24 / 24 enabled（現行 `SUSPENDED`）
 - **Customizations UI 視圖（PARTIAL_UI_OBSERVATION）**：
   - 顯示可用預算：`96.0% available`
   - Skills：`289 / 1.4%`

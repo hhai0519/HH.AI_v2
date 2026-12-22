@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updated": "2026-12-19",
+  "updated": "2026-12-22",
   "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 29 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
@@ -114,9 +114,9 @@
       "fixedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261208（2026-12-14 7 天複核）",
-        "date": "2026-12-14",
-        "basis": "看板 B-115／B-118／B-123 列；B-115/G3 R2 S1 前向事故登錄；封存紀錄 TASKBOARD-RECORDS-0001（GOV012 R1）；ffba639／e2a9ac4；TODO-LEDGER TD-004；2026-12-05 複核（main 18bb5b82）：無同症再發；B-123（G6）repo 端寫檔檢查與 Windows CI scripts/tests（TD-004）尚未落地，維持 planned；2026-12-14 複核（main 9f40d983）：無 write_text CRLF 同症再發；B-123（G6）寫檔檢查與 Windows CI scripts/tests（TD-004）尚未落地，維持 planned"
+        "by": "審查官 AUD-GEMINI-261217（2026-12-22 7 天複核）",
+        "date": "2026-12-22",
+        "basis": "看板 B-115／B-118／B-123 列；B-115/G3 R2 S1 前向事故登錄；封存紀錄 TASKBOARD-RECORDS-0001（GOV012 R1）；ffba639／e2a9ac4；TODO-LEDGER TD-004；2026-12-05 複核（main 18bb5b82）：無同症再發；B-123（G6）repo 端寫檔檢查與 Windows CI scripts/tests（TD-004）尚未落地，維持 planned；2026-12-14 複核（main 9f40d983）：無 write_text CRLF 同症再發；B-123（G6）寫檔檢查與 Windows CI scripts/tests（TD-004）尚未落地，維持 planned；2026-12-22 複核（main 46d518ed，M-261222-1429-SO-1 N2）：無 write_text CRLF 同症再發（S1C-030 根因不同）；B-123（G6）寫檔檢查與 Windows CI scripts/tests（TD-004）尚未落地，維持 planned"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -184,9 +184,9 @@
       "fixedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261208（2026-12-14 7 天複核）",
-        "date": "2026-12-14",
-        "basis": "看板 B-123 列（同類第一至五例）；封存紀錄 TASKBOARD-RECORDS-0001（R7／RECOVERY-TOOL R2／CHANGE-LEDGER R2）；e9a9e02／8320b0d／7936e0b／1948045；TODO-LEDGER TD-050；2026-12-05 複核（main 18bb5b82）：無同症再發；B-123b（G6）Windows CI 跑 scripts/tests（TD-050）尚未落地，維持 planned；2026-12-14 複核（main 9f40d983）：無 Windows Python 3.15 無 pytest 誤用再發；B-123b（G6）Windows CI 執行 scripts/tests（TD-050）尚未落地，維持 planned"
+        "by": "審查官 AUD-GEMINI-261217（2026-12-22 7 天複核）",
+        "date": "2026-12-22",
+        "basis": "看板 B-123 列（同類第一至五例）；封存紀錄 TASKBOARD-RECORDS-0001（R7／RECOVERY-TOOL R2／CHANGE-LEDGER R2）；e9a9e02／8320b0d／7936e0b／1948045；TODO-LEDGER TD-050；2026-12-05 複核（main 18bb5b82）：無同症再發；B-123b（G6）Windows CI 跑 scripts/tests（TD-050）尚未落地，維持 planned；2026-12-14 複核（main 9f40d983）：無 Windows Python 3.15 無 pytest 誤用再發；B-123b（G6）Windows CI 執行 scripts/tests（TD-050）尚未落地，維持 planned；2026-12-22 複核（main 46d518ed，M-261222-1429-SO-1 N2）：無 Windows 主機環境相依（WinError 1314／唯讀物件／Git 全域設定）同症再發（S1C-030 根因不同）；B-123b（G6）Windows CI 執行 scripts/tests（TD-050）尚未落地，維持 planned"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -545,9 +545,9 @@
       "fixedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261208（2026-12-14 7 天複核）",
-        "date": "2026-12-14",
-        "basis": "看板 B-107／B-112 列與 AUDIT-LOG 流程事故列；docs/refactor-backlog.md §5.3 第 21 項過渡規則；排程（三）G3 D；TODO-LEDGER TD-001／TD-002（TD-142 3b 補齊 todoIds）；2026-12-05 複核（main 18bb5b82）：無同症再發；TD-001／TD-002（G3 D 交付唯一性）尚未落地並已排入下一批交付工具批，維持 planned；2026-12-14 複核（main 9f40d983）：無 MUST_READ_BLOCK_INVALID 同症再發；TD-001／TD-002 帳本獨占已於 B117-G3-DELIVERY-CORE-R1-261205 結案，惟 docs/TASKBOARD.md G3 列「交付檔名唯一性（同 TASK_ID 不同 SHA 拒絕）」與 C3/C4/C6/U-01/U-02 尚待閉環，維持 planned 並依 M-261214-0856-SO-1 建議 5 更新指向 TASKBOARD G3 列"
+        "by": "審查官 AUD-GEMINI-261217（2026-12-22 7 天複核）",
+        "date": "2026-12-22",
+        "basis": "看板 B-107／B-112 列與 AUDIT-LOG 流程事故列；docs/refactor-backlog.md §5.3 第 21 項過渡規則；排程（三）G3 D；TODO-LEDGER TD-001／TD-002（TD-142 3b 補齊 todoIds）；2026-12-05 複核（main 18bb5b82）：無同症再發；TD-001／TD-002（G3 D 交付唯一性）尚未落地並已排入下一批交付工具批，維持 planned；2026-12-14 複核（main 9f40d983）：無 MUST_READ_BLOCK_INVALID 同症再發；TD-001／TD-002 帳本獨占已於 B117-G3-DELIVERY-CORE-R1-261205 結案，惟 docs/TASKBOARD.md G3 列「交付檔名唯一性（同 TASK_ID 不同 SHA 拒絕）」與 C3/C4/C6/U-01/U-02 尚待閉環，維持 planned 並依 M-261214-0856-SO-1 建議 5 更新指向 TASKBOARD G3 列；2026-12-22 複核（main 46d518ed，M-261222-1429-SO-1 N2）：無 MUST_READ_BLOCK_INVALID 同症再發（S1C-030 根因不同）；docs/TASKBOARD.md G3 列「交付檔名唯一性（同 TASK_ID 不同 SHA 拒絕）」與 C3/C4/C6/U-01/U-02 尚待閉環，維持 planned"
       },
       "confirmed": true,
       "todoIds": [
@@ -1137,10 +1137,14 @@
       "confirmed": true,
       "distinctFrom": [
         "S1C-001",
+        "S1C-006",
+        "S1C-007",
         "S1C-008",
-        "S1C-023"
+        "S1C-021",
+        "S1C-023",
+        "S1C-027"
       ],
-      "distinctBy": "審查官 AUD-GEMINI-261217（2026-12-18）依 d8-s1-registry.md §二 A->B->D->C->E->F 優先序：S1C-001 為 POSIX run_bounded 孤兒管道／死結問題、S1C-008 為 POSIX /proc 子孫探索逾時、S1C-023 為第 4 關全域循序逾時（D9 分組前）；S1C-030 主因專指 Windows taskkill /T /F 於低速環境回非零時 kill_tree 未保存錯誤碼且不做程序樹實存複核（class A），伴隨 D9 分組後電池背景降速 3.74x 耗盡 3300 秒（class B）。",
+      "distinctBy": "審查官 AUD-GEMINI-261217（2026-12-18）依 d8-s1-registry.md §二 A->B->D->C->E->F 優先序：S1C-001 為 POSIX run_bounded 孤兒管道／死結問題、S1C-008 為 POSIX /proc 子孫探索逾時、S1C-023 為第 4 關全域循序逾時（D9 分組前）；S1C-030 主因專指 Windows taskkill /T /F 於低速環境回非零時 kill_tree 未保存錯誤碼且不做程序樹實存複核（class A），伴隨 D9 分組後電池背景降速 3.74x 耗盡 3300 秒（class B）。；2026-12-22 補記（M-261222-1429-SO-1 N1）：S1C-006 為誤用無 pytest 之 Python 3.15（class C）；S1C-007 為第 4 關整體超過單關時限（class B；S1C-030 雖含降速成分並由 TD-203 觀察，但主因為 taskkill 回非零後未複核程序樹）；S1C-021 為備份測試 mtime 與牆鐘同毫秒比較（class A）；S1C-027 為 test_gate_durations.py 子 pytest 收集階段 rootdir／rc=2 問題（class F）。",
       "todoIds": [
         "TD-081",
         "TD-096",

@@ -1,6 +1,6 @@
 """Tests for docs/governance/mcp-registry.json (SEC-04 INC-3 / M-261222-0857-SO-1 N3).
 
-Pure validator + real-repo test + 7 negative counterexamples.
+Pure validator + real-repo test + 10 negative counterexamples.
 Not in VERIFIER_TOOLS; zero subprocess calls.
 """
 
@@ -177,6 +177,10 @@ def test_mcp_registry_real_repo_passes():
     assert states["notion-mcp-server"] == "SUSPENDED"
     assert states["google-jules"] == "RETIRED"
     assert all(st != "ACTIVE" for st in states.values())
+    step4 = reg["recovery_common_steps"][3].lower()
+    step7 = reg["recovery_common_steps"][6].lower()
+    assert "backup" in step4 and "edit" in step4 and step4.index("backup") < step4.index("edit")
+    assert "restore" in step7 and "rollback" in step7
 
 
 def test_mcp_registry_ce1_empty_required_field_rejected():
@@ -244,3 +248,37 @@ def test_mcp_registry_ce7_secret_shape_in_registry_rejected():
     bad["servers"][0]["purpose"] = f"leak {fake_tok}"
     errs = validate_mcp_registry(bad, inv, launcher)
     assert any("secret-shaped" in e for e in errs)
+def test_mcp_registry_ce8_pinned_version_xor_unpinned_reason_rejected():
+    reg, inv, launcher = load_repo_registry_inputs()
+    bad_both = copy.deepcopy(reg)
+    bad_both["servers"][0]["pinned_version"] = "1.2.3"
+    bad_both["servers"][0]["unpinned_reason"] = "temporary override"
+    errs_both = validate_mcp_registry(bad_both, inv, launcher)
+    assert any("pinned_version or unpinned_reason" in e for e in errs_both)
+
+    bad_none = copy.deepcopy(reg)
+    bad_none["servers"][0]["pinned_version"] = None
+    bad_none["servers"][0]["unpinned_reason"] = "   "
+    errs_none = validate_mcp_registry(bad_none, inv, launcher)
+    assert any("pinned_version or unpinned_reason" in e for e in errs_none)
+
+
+def test_mcp_registry_ce9_recovery_common_steps_too_short_rejected():
+    reg, inv, launcher = load_repo_registry_inputs()
+    bad = copy.deepcopy(reg)
+    bad["recovery_common_steps"] = bad["recovery_common_steps"][:6]
+    errs = validate_mcp_registry(bad, inv, launcher)
+    assert any("recovery_common_steps" in e for e in errs)
+
+
+def test_mcp_registry_ce10_empty_tool_restrictions_rejected():
+    reg, inv, launcher = load_repo_registry_inputs()
+    bad_str = copy.deepcopy(reg)
+    bad_str["servers"][0]["tool_restrictions"] = ""
+    errs_str = validate_mcp_registry(bad_str, inv, launcher)
+    assert any("tool_restrictions" in e for e in errs_str)
+
+    bad_dict = copy.deepcopy(reg)
+    bad_dict["servers"][0]["tool_restrictions"] = {}
+    errs_dict = validate_mcp_registry(bad_dict, inv, launcher)
+    assert any("tool_restrictions" in e for e in errs_dict)

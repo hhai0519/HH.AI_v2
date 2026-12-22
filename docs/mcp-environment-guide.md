@@ -1,6 +1,6 @@
 # MCP 環境設定與重建指南
 
-> **CURRENT STATUS／2026-11-03（B-127 J1）**：下列 2026-08-29 Jules 安裝、金鑰與六個 MCP server 的資訊屬歷史快照，**不得據此重裝、啟用或調用 `google-jules`**；Jules 已依 USER 2026-11-01 決定退役，見 [ADR-0028](adr/0028-jules-retirement.md)。Jules 相關的 2026 年舊環境說明僅供查證，不代表目前仍有任何金鑰、CLI、MCP 或 GitHub App 授權。非 Jules 受管憑證之 SEC-04 政策與 CHECK 27 例外仍按原 owner 處理，本批不實作其遷移。
+> **CURRENT STATUS／2026-11-03（B-127 J1）**：下列 2026-08-29 Jules 安裝、金鑰與六個 MCP server 的資訊屬歷史快照，**不得據此重裝、啟用或調用 `google-jules`**；Jules 已依 USER 2026-11-01 決定退役，見 [ADR-0028](adr/0028-jules-retirement.md)。Jules 相關的 2026 年舊環境說明僅供查證，不代表目前仍有任何金鑰、CLI、MCP 或 GitHub App 授權。2026-12-22 現況：`SEC-04` 已結案（`CHECK 27` 掃描命中 `0`、例外 `0`），5 個 MCP server 全部 `SUSPENDED`、`google-jules` 已永久 `RETIRED`（見 [ADR-0028](adr/0028-jules-retirement.md)），現行權威狀態與恢復前置條件一律以 [`docs/governance/mcp-registry.json`](governance/mcp-registry.json) 為準。
 
 > 建立日期：2026-08-26
 > 用途：記錄 Antigravity IDE 的 MCP 設定結構，供環境重建時還原。若需開發新 MCP 伺服器或排錯，請參閱 [`skills/execution/mcp-engineer`](../skills/execution/mcp-engineer/SKILL.md) 技能。
@@ -16,11 +16,10 @@
 
 ## 架構：兩層 MCP
 
-系統的 MCP 分為兩層，只看設定檔會誤以為只有 6 個：
+系統的 MCP 分為兩層，目前共 5 個 server（不含已依 `ADR-0028` 退役且經 U1 確認不在設定檔內之 `google-jules`），只看設定檔會遺漏 Gateway 動態層：
 
-1. **直接設定層**（寫在 `mcp_config.json` 的 5 個）：
-   chrome-devtools-mcp、github-mcp-server、notion-mcp-server、notebooklm、
-   google-jules
+1. **直接設定層**（寫在 `mcp_config.json` 的 4 個）：
+   chrome-devtools-mcp、github-mcp-server、notion-mcp-server、notebooklm
 2. **Gateway 動態層**（透過 `docker mcp gateway run` 管理）：
    Docker 官方的 MCP Gateway，提供 mcp-add / mcp-find / mcp-exec /
    mcp-config-set 等 8 個管理工具，可在執行期動態載入其他 MCP server。
