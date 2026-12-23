@@ -2862,7 +2862,7 @@ def _parse_workflow_jobs_and_steps(wf_content: str) -> dict:
 
         if indent == 4 and not stripped.startswith("-"):
             if stripped.startswith("continue-on-error:"):
-                val = stripped.split(":", 1)[1].strip().lower()
+                val = _unquote_yaml_scalar(_strip_yaml_comment(stripped.split(":", 1)[1])).lower()
                 current_job['continue_on_error'] = (val == "true")
             elif stripped.startswith("if:"):
                 current_job['if'] = stripped.split(":", 1)[1].strip()
@@ -2907,7 +2907,7 @@ def _parse_workflow_jobs_and_steps(wf_content: str) -> dict:
             elif stripped.startswith("shell:"):
                 current_step['shell'] = stripped.split(":", 1)[1].strip()
             elif stripped.startswith("continue-on-error:"):
-                val = stripped.split(":", 1)[1].strip().lower()
+                val = _unquote_yaml_scalar(_strip_yaml_comment(stripped.split(":", 1)[1])).lower()
                 current_step['continue_on_error'] = (val == "true")
             elif stripped.startswith("if:"):
                 current_step['if'] = stripped.split(":", 1)[1].strip()
@@ -3057,6 +3057,24 @@ def _python_version_parity(root_dir):
     return fails, infos
 
 
+_YAML_LINE_RE = re.compile(r"""^(?:'[^']*'|"[^"]*"|[^'"#]|(?<=[^\s])#)*""")
+_YAML_QUOTED_RE = re.compile(r"""^(['"])(.*)\1$""")
+_YAML_WRITE_VALUE_RE = re.compile(r""":\s*(?:['"]\s*)?write\b""", re.IGNORECASE)
+_YAML_USES_RE = re.compile(r"""(?:^|[\s,{])(?:(['"])uses\1|uses)\s*:\s*([^\s}#]+)""")
+
+
+def _strip_yaml_comment(line):
+    """Strip an unquoted YAML inline comment (# at start or preceded by whitespace)."""
+    return _YAML_LINE_RE.match(line).group(0)
+
+
+def _unquote_yaml_scalar(value):
+    """Strip surrounding whitespace and matching single/double quotes from a YAML scalar."""
+    s = value.strip()
+    m = _YAML_QUOTED_RE.match(s)
+    return m.group(2).strip() if m else s
+
+
 def check_22_ci_supply_chain(root_dir=None):
     """CHECK 22 — CI 供應鏈可重現性與管道安全守衛 (CI Supply-Chain Reproducibility & Pipeline Guard)。"""
     if root_dir is None:
@@ -3064,74 +3082,85 @@ def check_22_ci_supply_chain(root_dir=None):
     fails = []
     infos = []
 
-    # 1. 檢驗 .github/workflows/verify.yml
-    workflow_path = os.path.join(root_dir, ".github", "workflows", "verify.yml")
-    if not os.path.exists(workflow_path):
+    # 1. 掃描 .github/workflows/ 下全部 .yml/.yaml（verify.yml 為必要檔）
+    wf_dir = os.path.join(root_dir, ".github", "workflows")
+    try:
+        wf_names = sorted(name for name in os.listdir(wf_dir) if name.lower().endswith((".yml", ".yaml")))
+    except OSError:
+        wf_names = []
+    if "verify.yml" not in wf_names:
         fails.append(".github/workflows/verify.yml:0  CI workflow 檔案不存在")
-    else:
+    for wf_name in wf_names:
+        rel = ".github/workflows/" + wf_name
+        workflow_path = os.path.join(wf_dir, wf_name)
+        is_verify = (wf_name == "verify.yml")
         try:
             with open(workflow_path, "r", encoding="utf-8") as f:
                 wf_lines = f.readlines()
 
             has_top_level_contents_read = False
-            in_top_permissions = False
             before_jobs = True
+            perm_block_indent = None
 
             for line_no, raw_line in enumerate(wf_lines, 1):
-                stripped = raw_line.strip()
-                indent = len(raw_line) - len(raw_line.lstrip())
+                code = _strip_yaml_comment(raw_line).rstrip()
+                stripped = code.strip()
+                if not stripped:
+                    continue
+                indent = len(code) - len(code.lstrip())
 
-                if raw_line.startswith("jobs:"):
+                # 檢查 jobs 內外每一行是否含未授權 write / write-all 權限（B2(a) / M4）
+                if _YAML_WRITE_VALUE_RE.search(raw_line):
+                    fails.append(f"{rel}:{line_no}  工作流程包含未授權之寫入權限: {stripped}")
+
+                if indent == 0 and stripped.startswith("jobs:"):
                     before_jobs = False
-                    in_top_permissions = False
+                    continue
 
                 if before_jobs:
-                    if raw_line.startswith("permissions:"):
-                        in_top_permissions = True
-                        if "contents: read" in raw_line or "contents:read" in raw_line:
+                    if perm_block_indent is not None and indent <= perm_block_indent:
+                        perm_block_indent = None
+                    if indent == 0 and stripped.startswith("permissions:"):
+                        rest = stripped.split(":", 1)[1].strip()
+                        if not rest:
+                            perm_block_indent = 0
+                        elif "{" in rest:
+                            for pair in rest.strip("{}").split(","):
+                                if ":" in pair:
+                                    pk, pv = pair.split(":", 1)
+                                    if pk.strip() == "contents" and _unquote_yaml_scalar(pv) == "read":
+                                        has_top_level_contents_read = True
+                    elif perm_block_indent == 0 and ":" in stripped:
+                        pk, pv = stripped.split(":", 1)
+                        if pk.strip() == "contents" and _unquote_yaml_scalar(pv) == "read":
                             has_top_level_contents_read = True
-                        continue
-                    elif in_top_permissions and indent > 0:
-                        if stripped.startswith("contents:") and "read" in stripped:
-                            has_top_level_contents_read = True
-                    elif in_top_permissions and indent == 0 and stripped:
-                        in_top_permissions = False
-
-                # 檢查寫入權限 (write permission)
-                if re.search(r":\s*write\b", stripped):
-                    fails.append(f".github/workflows/verify.yml:{line_no}  工作流程包含未授權之寫入權限: {stripped}")
-
-                # 檢查 first-party Actions 是否使用 40-hex SHA
-                if "uses:" in stripped:
-                    uses_part = stripped.split("uses:", 1)[1].strip().split("#")[0].strip()
-                    for act in ["actions/checkout", "actions/setup-node", "actions/setup-python"]:
-                        if uses_part.startswith(act):
-                            if "@" not in uses_part:
-                                fails.append(f".github/workflows/verify.yml:{line_no}  Action '{act}' 缺少版本/SHA: {uses_part}")
-                            else:
-                                ref = uses_part.split("@", 1)[1].strip()
-                                if not re.fullmatch(r"^[0-9a-fA-F]{40}$", ref):
-                                    fails.append(f".github/workflows/verify.yml:{line_no}  Action '{act}' 未固定至 40-hex commit SHA (實際為 '{ref}')")
+                # 檢查所有非本地遠端 uses: action（含行內 flow/引號/冒號前空白）是否固定至 40-hex commit SHA（B2(b) / R2）
+                for m_uses in _YAML_USES_RE.finditer(raw_line):
+                    uses_part = _unquote_yaml_scalar(m_uses.group(2).rstrip(","))
+                    if not uses_part.startswith("./"):
+                        if "@" not in uses_part:
+                            fails.append(f"{rel}:{line_no}  Action '{uses_part}' 缺少版本/SHA: {uses_part}")
+                        else:
+                            act, ref = uses_part.split("@", 1)
+                            if not re.fullmatch(r"[0-9a-fA-F]{40}", ref.strip()):
+                                fails.append(f"{rel}:{line_no}  Action '{act}' 未固定至 40-hex commit SHA (實際為 '{ref.strip()}')")
 
             if not has_top_level_contents_read:
-                fails.append(".github/workflows/verify.yml:0  工作流程缺少頂層 'permissions: contents: read' 宣告")
+                fails.append(f"{rel}:0  工作流程缺少頂層 'permissions: contents: read' 宣告")
             else:
-                infos.append(".github/workflows/verify.yml 頂層權限驗證通過 (contents: read, zero write)")
+                infos.append(f"{rel} 頂層權限驗證通過 (contents: read, zero write)")
 
-            # 2. 檢驗 CI 管道 Fail-Closed 與必要閘門不變量 (D-U10 Pipeline Guard & Required Gate Integrity)
+            # 2. 檢驗 CI 管道 Fail-Closed 與必要閘門不變量（S1：所有 workflow 禁 continue-on-error: true）
             wf_content = "".join(wf_lines)
             jobs = _parse_workflow_jobs_and_steps(wf_content)
-            required_jobs = {"verify", "gateway-windows"}
+            required_jobs = {"verify", "gateway-windows"} if is_verify else set()
 
             for job_name, job in jobs.items():
                 is_req_job = job_name in required_jobs
-
-                # (a) 必要 job 不得設 continue-on-error: true 或條件跳過
-                if is_req_job:
-                    if job.get("continue_on_error"):
-                        fails.append(f".github/workflows/verify.yml:{job['line_no']}  必要驗證工作 '{job_name}' 包含禁止之 'continue-on-error: true'")
-                    if job.get("if"):
-                        fails.append(f".github/workflows/verify.yml:{job['line_no']}  必要驗證工作 '{job_name}' 包含禁止之條件式跳過 'if: {job['if']}'")
+                if job.get("continue_on_error"):
+                    fails.append(f"{rel}:{job['line_no']}  工作 '{job_name}' 包含禁止之 'continue-on-error: true'")
+                if is_req_job and job.get("if"):
+                    fails.append(f"{rel}:{job['line_no']}  必要驗證工作 '{job_name}' 包含禁止之條件式跳過 'if: {job['if']}'")
 
                 for step in job["steps"]:
                     s_name = step.get("name") or f"Line {step['line_no']}"
@@ -3140,27 +3169,24 @@ def check_22_ci_supply_chain(root_dir=None):
                     s_coe = step.get("continue_on_error")
                     s_if = step.get("if")
 
-                    # (b) 必要 job 中的步驟 continue-on-error
-                    if is_req_job and s_coe:
-                        fails.append(f".github/workflows/verify.yml:{step['line_no']}  必要工作 '{job_name}' 步驟 '{s_name}' 包含禁止之 'continue-on-error: true'")
+                    if s_coe:
+                        fails.append(f"{rel}:{step['line_no']}  工作 '{job_name}' 步驟 '{s_name}' 包含禁止之 'continue-on-error: true'")
 
-                    # (c) 必要驗證步驟不得條件式跳過 (允許獨立診斷步驟使用 if: failure())
                     if is_req_job and s_if:
                         is_diagnostic = (s_if.strip() == "failure()")
                         is_primary_gate = (s_name == "Run verification gates" or (s_run and "verify_all.py" in s_run))
                         if is_primary_gate or not is_diagnostic:
-                            fails.append(f".github/workflows/verify.yml:{step['line_no']}  必要驗證步驟 '{s_name}' 包含禁止之條件式跳過 'if: {s_if}'")
+                            fails.append(f"{rel}:{step['line_no']}  必要驗證步驟 '{s_name}' 包含禁止之條件式跳過 'if: {s_if}'")
 
-                    # (d) Shell pipeline 必須具備 fail-closed 語意 (shell: bash 或 set -o pipefail)
-                    if s_run and _has_unquoted_pipeline(s_run):
+                    if _has_unquoted_pipeline(s_run):
                         has_pipefail = (s_shell == "bash" or _establishes_pipefail(s_run))
                         if not has_pipefail:
-                            fails.append(f".github/workflows/verify.yml:{step['line_no']}  步驟 '{s_name}' 包含未保護之 shell pipeline（缺少 'shell: bash' 或 'set -o pipefail'）: '{s_run.strip()}'")
+                            fails.append(f"{rel}:{step['line_no']}  步驟 '{s_name}' 包含未保護之 shell pipeline（缺少 'shell: bash' 或 'set -o pipefail'）: '{s_run.strip()}'")
 
-            infos.append(".github/workflows/verify.yml 工作流程管道與必要閘門 fail-closed 驗證通過")
+            infos.append(f"{rel} 工作流程管道與必要閘門 fail-closed 驗證通過")
 
         except Exception as e:
-            fails.append(f".github/workflows/verify.yml:0  檔案讀取失敗: {e}")
+            fails.append(f"{rel}:0  檔案讀取失敗: {e}")
 
     # 3. 檢驗 requirements.txt
     req_path = os.path.join(root_dir, "requirements.txt")

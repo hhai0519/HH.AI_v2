@@ -2139,7 +2139,7 @@ def test_check_22_py_parity_extra_job_with_other_version_fails(tmp_path):
     assert any("[PY-PARITY]" in f and "extra" in f for f in fails)
 
 
-_OTHER_WORKFLOW = ("name: Other\non: [push]\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n"
+_OTHER_WORKFLOW = ("name: Other\non: [push]\npermissions:\n  contents: read\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n"
                    "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n"
                    "        with:\n          python-version: {version}\n")
 
@@ -2186,7 +2186,7 @@ def test_check_22_py_parity_non_workflow_files_are_not_scanned(tmp_path):
     assert fails == []
 
 
-_INDENT4_WORKFLOW = ("name: Other\non: [push]\njobs:\n    lint:\n        runs-on: ubuntu-latest\n        steps:\n"
+_INDENT4_WORKFLOW = ("name: Other\non: [push]\npermissions:\n  contents: read\njobs:\n    lint:\n        runs-on: ubuntu-latest\n        steps:\n"
                      "            - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n"
                      "              with:\n                  python-version: {version}\n")
 
@@ -2468,6 +2468,238 @@ def test_check_22_control_l_pipeline_with_set_pipefail_pass(tmp_path):
     _setup_check_22_env(tmp_path, workflow_content=wf)
     fails, infos = check_22_ci_supply_chain(str(tmp_path))
     assert _pipeline_fails(fails) == []
+
+
+def test_check_22_other_workflow_unpinned_sha_fails(tmp_path):
+    _setup_check_22_env(tmp_path)
+    wf = (
+        "name: Other\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - uses: actions/checkout@v4\n"
+    )
+    (tmp_path / ".github/workflows/extra.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any(f.startswith(".github/workflows/extra.yml:") and "40-hex" in f for f in fails), fails
+
+
+def test_check_22_other_workflow_third_party_unpinned_fails(tmp_path):
+    _setup_check_22_env(tmp_path)
+    wf = (
+        "name: Other\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n"
+        "      - uses: someorg/tool@v2\n"
+        "      - uses: someorg/no-ref\n"
+        "      - uses: ./.github/actions/local\n"
+    )
+    (tmp_path / ".github/workflows/extra.yaml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("someorg/tool" in f and "40-hex" in f for f in fails), fails
+    assert any("someorg/no-ref" in f and "缺少版本/SHA" in f for f in fails), fails
+    assert not any("actions/local" in f for f in fails), fails
+
+
+@pytest.mark.parametrize("perm_block", [
+    'permissions:\n  issues: "write"\n  contents: read\n',
+    "permissions:\n  issues: 'write'\n  contents: read\n",
+    'permissions: "write-all"\n',
+    'permissions: { contents: "write" }\n',
+])
+def test_check_22_quoted_write_permission_fails(tmp_path, perm_block):
+    _setup_check_22_env(tmp_path)
+    wf = f"name: Other\n{perm_block}jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+    (tmp_path / ".github/workflows/extra.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("寫入權限" in f and "extra.yml" in f for f in fails), fails
+
+
+def test_check_22_other_workflow_write_permission_and_comment_ok(tmp_path):
+    _setup_check_22_env(tmp_path)
+    bad = (
+        "name: Bad\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "    permissions: write-all\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/bad.yml").write_text(bad, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("bad.yml" in f and "寫入權限" in f for f in fails), fails
+    (tmp_path / ".github/workflows/bad.yml").unlink()
+    good = (
+        "name: Good\npermissions:\n  contents: read # not write\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/good.yml").write_text(good, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert fails == [], fails
+
+
+@pytest.mark.parametrize("perm_block", [
+    "permissions:\n  contents: none # read\n",
+    "permissions: { contents: none } # read\n",
+    "permissions:\n  pull-requests: read\n",
+])
+def test_check_22_comment_spoofed_contents_read_fails(tmp_path, perm_block):
+    _setup_check_22_env(tmp_path)
+    wf = f"name: Other\n{perm_block}jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+    (tmp_path / ".github/workflows/extra.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("缺少頂層 'permissions: contents: read'" in f and "extra.yml" in f for f in fails), fails
+
+
+def test_check_22_missing_verify_yml_fails(tmp_path):
+    (tmp_path / ".github" / "workflows").mkdir(parents=True)
+    (tmp_path / "requirements.txt").write_text("pytest==9.0.0\n", encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("verify.yml:0" in f and "不存在" in f for f in fails), fails
+
+
+def test_check_22_blank_line_and_scope_in_permissions(tmp_path):
+    _setup_check_22_env(tmp_path)
+    wf = (
+        "name: Blank\npermissions:\n\n  contents: read\n"
+        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/blank_ok.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert fails == [], fails
+    (tmp_path / ".github/workflows/blank_ok.yml").unlink()
+
+    wf_reset = (
+        "name: Reset\npermissions:\non:\n  contents: read\n"
+        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/reset.yml").write_text(wf_reset, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("缺少頂層 'permissions: contents: read'" in f and "reset.yml" in f for f in fails), fails
+    (tmp_path / ".github/workflows/reset.yml").unlink()
+
+    wf_note = (
+        "name: Note\npermissions:\n  note\n  contents: read\n"
+        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/note.yml").write_text(wf_note, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert fails == [], fails
+    (tmp_path / ".github/workflows/note.yml").unlink()
+
+    after_env = (
+        "name: EnvAfter\npermissions:\n  contents: read\nenv:\n  MODE: write\n"
+        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/env_after.yml").write_text(after_env, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("env_after.yml:5" in f and "寫入權限" in f for f in fails), fails
+    (tmp_path / ".github/workflows/env_after.yml").unlink()
+
+    no_perm_env = (
+        "name: NoPerm\nenv:\n  MODE: write\npermissions:\n  contents: read\n"
+        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/noperm.yml").write_text(no_perm_env, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("noperm.yml:3" in f and "寫入權限" in f for f in fails), fails
+    (tmp_path / ".github/workflows/noperm.yml").unlink()
+
+    indented_jobs = (
+        "name: IndJobs\non:\n  workflow_dispatch:\n    inputs:\n      jobs:\n        description: x\n"
+        "permissions:\n  contents: read\n"
+        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/indjobs.yml").write_text(indented_jobs, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert fails == [], fails
+
+
+@pytest.mark.parametrize("variant", [
+    '"permissions":\n  contents: write\n',
+    'permissions :\n  contents: write\n',
+    'permissions: {\n  contents: write\n}\n',
+    'permissions: &p\n  contents: write\n',
+    'permissions: !!map\n  contents: write\n',
+])
+def test_check_22_b2_yaml_write_variants_fail(tmp_path, variant):
+    _setup_check_22_env(tmp_path)
+    vp = tmp_path / ".github/workflows/verify.yml"
+    orig = vp.read_text(encoding="utf-8")
+    assert "permissions:\n  contents: read\n" in orig
+    vp.write_text(orig.replace("permissions:\n  contents: read\n", variant, 1), encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("寫入權限" in f and "verify.yml" in f for f in fails), fails
+
+
+@pytest.mark.parametrize("step_line", [
+    '      - {uses: actions/checkout@v4}\n',
+    '      - "uses": actions/checkout@v4\n',
+    '      - uses : actions/checkout@v4\n',
+    '      - { name: ck, "uses" : "actions/checkout@v4", with: { ref: main } }\n',
+])
+def test_check_22_b2_uses_variants_fail(tmp_path, step_line):
+    _setup_check_22_env(tmp_path)
+    vp = tmp_path / ".github/workflows/verify.yml"
+    orig = vp.read_text(encoding="utf-8")
+    updated, count = re.subn(r"(?m)^      - uses: actions/checkout@[0-9a-f]{40}\n", lambda _m: step_line, orig, count=1)
+    assert count == 1, orig
+    vp.write_text(updated, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("40-hex" in f and "verify.yml" in f for f in fails), fails
+
+
+@pytest.mark.parametrize("wf", [
+    "name: JobInline\njobs:\n  run:\n    permissions: { contents: read }\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+    "name: IndInline\non:\n  permissions: { contents: read }\njobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+    "name: WrongKeyInline\npermissions: { issues: read }\njobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+    "name: JobBlock\njobs:\n  run:\n    permissions:\n      contents: read\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+    "name: IndBlock\non:\n  permissions:\n    contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n",
+    "name: AfterJobsInline\njobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\npermissions: { contents: read }\n",
+    "name: AfterJobsBlock\njobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\npermissions:\n  contents: read\n",
+])
+def test_check_22_non_top_level_contents_read_rejected(tmp_path, wf):
+    _setup_check_22_env(tmp_path)
+    (tmp_path / ".github/workflows/extra.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("缺少頂層 'permissions: contents: read'" in f and "extra.yml" in f for f in fails), fails
+
+
+def test_check_22_required_job_if_fails(tmp_path):
+    _setup_check_22_env(tmp_path)
+    vp = tmp_path / ".github/workflows/verify.yml"
+    vp.write_text(
+        vp.read_text(encoding="utf-8").replace(
+            "  verify:\n", "  verify:\n    if: always()\n", 1
+        ),
+        encoding="utf-8",
+        newline="\n",
+    )
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("必要驗證工作 'verify'" in f and "條件式跳過" in f for f in fails), fails
+
+
+def test_check_22_other_workflow_inline_and_quoted_read_pass(tmp_path):
+    _setup_check_22_env(tmp_path)
+    wf = "name: Inline\npermissions: { contents: 'read' } # ok\njobs:\n  run:\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - name: s1\n        if: always()\n        run: echo ok\n"
+    (tmp_path / ".github/workflows/inline.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert fails == [], fails
+
+
+def test_check_22_other_workflow_continue_on_error_and_pipeline_fail(tmp_path):
+    _setup_check_22_env(tmp_path)
+    wf = (
+        "name: Other\npermissions:\n  contents: read\njobs:\n  j1:\n    runs-on: ubuntu-latest\n"
+        "    continue-on-error: true # masked\n    steps:\n"
+        "      - name: s1\n        continue-on-error: 'true'\n        run: echo a | cat\n"
+    )
+    (tmp_path / ".github/workflows/extra.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert sum("continue-on-error" in f and "extra.yml" in f for f in fails) == 2, fails
+    assert any("pipeline" in f.lower() and "extra.yml" in f for f in fails), fails
+
+
+def test_check_22_real_windows_full_workflow_present_and_passes():
+    repo_root_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    wf_path = os.path.join(repo_root_path, ".github", "workflows", "windows-full.yml")
+    assert os.path.isfile(wf_path), "missing .github/workflows/windows-full.yml"
+    content = open(wf_path, "r", encoding="utf-8").read()
+    assert "name: Windows Full Tests" in content and "name: Verify\n" not in content
+    fails, infos = check_22_ci_supply_chain(repo_root_path)
+    assert fails == [], fails
+    assert any("windows-full.yml 工作流程管道與必要閘門 fail-closed 驗證通過" in i for i in infos), infos
 
 
 def test_check_22_current_repo_workflow_pass():
@@ -3083,3 +3315,56 @@ def test_check_32_oversized_row_and_real_repo_control(tmp_path):
     real_fails, real_infos = check_32_taskboard_row_length_guard(real_root)
     assert real_fails == [], real_fails
     assert any("過渡例外 8 列" in i for i in real_infos), real_infos
+
+
+@pytest.mark.parametrize("old,new,expect", [
+    ("\njobs:\n", '\n"jobs":\n', "40-hex"),
+    ("\njobs:\n", "\njobs :\n", "40-hex"),
+    ("\njobs:\n", "\njobs:\n  # keep\n", "40-hex"),
+])
+def test_check_22_b2_unpinned_uses_any_jobs_key_fails(tmp_path, old, new, expect):
+    _setup_check_22_env(tmp_path)
+    vp = tmp_path / ".github/workflows/verify.yml"
+    orig = vp.read_text(encoding="utf-8")
+    assert old in orig
+    text, count = re.subn(r"(?m)^      - uses: actions/checkout@[0-9a-f]{40}", "      - uses: actions/checkout@v4", orig.replace(old, new, 1), count=1)
+    assert count == 1
+    vp.write_text(text, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any(expect in f and "verify.yml" in f for f in fails), fails
+
+
+@pytest.mark.parametrize("line,expect", [
+    ("      - { name: Don't, uses: actions/checkout@v4 }\n", "40-hex"),
+    ("      - uses: actions/checkout@" + "a" * 40 + ",v4\n", "40-hex"),
+    ("      - uses: actions/checkout\n", "缺少版本/SHA"),
+    ("      - { name: Don't, with: { issues: write } }\n", "寫入權限"),
+    ("      - { name: Don't, with: { it's: 'write-all' } }\n", "寫入權限"),
+])
+def test_check_22_b2_not_weaker_than_base(tmp_path, line, expect):
+    _setup_check_22_env(tmp_path)
+    vp = tmp_path / ".github/workflows/verify.yml"
+    orig = vp.read_text(encoding="utf-8")
+    text, count = re.subn(r"(?m)^      - uses: actions/checkout@[0-9a-f]{40}\n", lambda _m: line, orig, count=1)
+    assert count == 1
+    vp.write_text(text, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any(expect in f and "verify.yml" in f for f in fails), fails
+
+
+def test_check_22_b2_pinned_forms_pass(tmp_path):
+    _setup_check_22_env(tmp_path)
+    vp = tmp_path / ".github/workflows/verify.yml"
+    orig = vp.read_text(encoding="utf-8")
+    sha = "a" * 40
+    for line in (
+        "      - { uses: actions/checkout@" + sha + ", with: { ref: main } }\n",
+        "      - {uses: 'actions/checkout@" + sha + "'}\n",
+        "      - uses: actions/checkout@" + sha + " # v7, pinned\n",
+        "      - uses: ./.github/actions/x\n",
+    ):
+        text, count = re.subn(r"(?m)^      - uses: actions/checkout@[0-9a-f]{40}\n", lambda _m: line, orig, count=1)
+        assert count == 1
+        vp.write_text(text, encoding="utf-8", newline="\n")
+        fails, _ = check_22_ci_supply_chain(str(tmp_path))
+        assert fails == [], (line, fails)

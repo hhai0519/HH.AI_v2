@@ -1,5 +1,5 @@
 {
-  "base_head": "46d518e",
+  "base_head": "3bcd389",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -244,6 +244,15 @@
       ],
       "lines": 114,
       "sha256": "e15fe1bbff9a20ea9aa012890be05db0922b73620a69c79dadd79825ad0862b9"
+    },
+    ".github/workflows/windows-full.yml": {
+      "fences": 0,
+      "headings": [
+        "# Observation-only workflow (G6 first slice; M-261222-1942-SO-1 / M-261222-1954-SO-1).",
+        "# Separate from Verify so initial Windows runner discoveries never block required CI."
+      ],
+      "lines": 203,
+      "sha256": "a909f69f36c046204150779b3c9fa004e3b22d249228b8a0b0e70effcd7e2b2a"
     },
     "AGENTS.md": {
       "fences": 2,
@@ -578,16 +587,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 491,
-      "sha256": "6f7d572622f966ff7b84bf280f910141a7015a8e4cfc51386fa7686feef645d3"
+      "lines": 492,
+      "sha256": "b16db47eb0715857a3470d2f03256da1918433c6a6959eb9622409d99575316c"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 461,
-      "sha256": "259d92733dcb81534c5eeebf02ad93c6f54b73ff7f8bf55d307e5c672edde795"
+      "lines": 462,
+      "sha256": "2b5c02dd20e753391d9b30f8460b2ebaae91f45cf8cc95daebd8616ab8abb949"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -630,7 +639,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "5973b5f01e2d751723d3716d38e1d736ecfaa5ce4e4f3fe85d6f5ab9059b713c"
+      "sha256": "ce9c0a603f77d9f2a7f8c9f63eeb7dd6c6b13f65753ee6e1e75aa503d55bbf26"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -642,8 +651,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 277,
-      "sha256": "f12eea43110ee19ddf38ef3db3c9262627d0828dcb2afd0b42d734ad875917af"
+      "lines": 281,
+      "sha256": "7ebc4055e1f5e8be4166534347896e1089bda321e2dbeaae471963f4957b0a38"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1153,8 +1162,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6564,
-      "sha256": "e254d7d90bd024428d875f788ad8e9c0488c9a58cb0dd530a834e4059c793a57"
+      "lines": 6566,
+      "sha256": "bdedaef7381730096f0c39c9e2c623ec4b8c93bea39859d30df271c96a714a1a"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -1355,8 +1364,16 @@
         "# owner 須為未完成之看板任務）。任何輸入缺失、畸形或讀取失敗一律判定失敗。",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 4136,
-      "sha256": "f25503edb6dadf3cfdad8ef3e53198a296aaa58c637ac2ddc6c53c9c80310c75"
+      "lines": 4162,
+      "sha256": "d5a6d0e7d92b043e52509ddae20730e7a4db6d5f6ac2356ad9db7714c453f442"
+    },
+    "scripts/ci_windows_shard.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-"
+      ],
+      "lines": 522,
+      "sha256": "947cd8206773b9d83d8bb7d38a1d6a93f3d8068025a63437b5cec8cb6ccc41da"
     },
     "scripts/delivery_pack.py": {
       "fences": 0,
@@ -2089,8 +2106,8 @@
         "# CHECK 32 Tests: TASKBOARD Row-Length Guard (B-117 G7-b3b3-2)",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 3085,
-      "sha256": "9c70d243baffc940f53eec8007488b9e1573e323db23cc36c5eebb8679e085e2"
+      "lines": 3370,
+      "sha256": "a672e670fd6e71a925690b871647ee4e0f0e7674152a76eb6df00ec8be50a593"
     },
     "scripts/tests/test_child_pytest_helper.py": {
       "fences": 0,
@@ -2103,6 +2120,14 @@
       ],
       "lines": 837,
       "sha256": "c10b2109455706cd7770b3c9e614ef1e69c1362114e482c74cfc978ba643c47e"
+    },
+    "scripts/tests/test_ci_windows_shard.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-"
+      ],
+      "lines": 678,
+      "sha256": "ba3ce9c649ff411176b99be96e638b0d01187324cc552cf7cf11dc4e1d73a8e1"
     },
     "scripts/tests/test_d5_td037_harden.py": {
       "fences": 0,
@@ -2965,7 +2990,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-22T09:14:40Z",
+  "generated_at": "2026-12-23T12:02:19Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

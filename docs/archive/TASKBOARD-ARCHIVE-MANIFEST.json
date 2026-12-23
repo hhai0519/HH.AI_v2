@@ -1979,6 +1979,22 @@
      "unit_bytes": 1754
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0069.md",
+   "batch": "B117-G6-WIN-CI-TESTS-SHARD-R1-261222",
+   "checkpoint_oid": "3bcd389529d4d993887936ab41d79a8af46b05ef",
+   "file_sha256": "3f4aac57a49e453e6fb70157ada0ad97988055c04b162bf0b884611032350df4",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD206-MUTATE-TIMEOUT-AST-GUARD-R1-261220",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "b7a26147ea346f84031492339438feac763addd493ea3c01b833b874e676194a",
+     "unit_bytes": 1996
+    }
+   ]
   }
  ]
 }
