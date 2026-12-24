@@ -1235,3 +1235,39 @@ test('TG-MVP-15 #1/#2/A5/A6/A9c: /v1/status defaults, throwing getters, strict a
     harness.cleanup();
   }
 });
+
+// ============================================================================
+// TD-204 M7: /v1/status exposes outbox_worker.running === false (kills A5)
+// ============================================================================
+
+test('TD-204 M7: /v1/status reports outbox_worker.running === false when worker is stopped', { timeout: 5000 }, () => {
+  const harness = createTempHarness();
+  try {
+    harness.repo.takeoverChannel('tg:obs_stopped', 'holder1');
+    const dispStopped = new LocalApiDispatcher({
+      repository: harness.repo,
+      getOutboxWorkerStats: () => ({
+        running: false,
+        has_delivery_executor: false,
+        consecutive_failures: 0,
+        last_failure_code: null,
+        last_failure_at: null,
+        last_accepted_at: null,
+      }),
+    });
+    const status = dispStopped.dispatch('/v1/status', { channel_id: 'tg:obs_stopped' });
+    assert.equal(status.status, 200);
+    assert.deepEqual(status.body.outbox_worker, {
+      available: true,
+      running: false,
+      has_delivery_executor: false,
+      consecutive_failures: 0,
+      last_failure_code: null,
+      last_failure_at: null,
+      last_accepted_at: null,
+    });
+    assert.strictEqual(status.body.outbox_worker.running, false);
+  } finally {
+    harness.cleanup();
+  }
+});

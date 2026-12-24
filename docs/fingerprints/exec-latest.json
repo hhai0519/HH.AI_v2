@@ -1,5 +1,5 @@
 {
-  "base_head": "3bcd389",
+  "base_head": "5347c91",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -587,16 +587,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 492,
-      "sha256": "b16db47eb0715857a3470d2f03256da1918433c6a6959eb9622409d99575316c"
+      "lines": 493,
+      "sha256": "d1684def9bc314803238d85eb58358f15fd86520e652de7ca0d72956ecbac1ba"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 462,
-      "sha256": "2b5c02dd20e753391d9b30f8460b2ebaae91f45cf8cc95daebd8616ab8abb949"
+      "lines": 463,
+      "sha256": "ad683d5582eefd33587617148f276f2367fe0076f2ddcf6569dcb2624b6a6646"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -639,7 +639,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "ce9c0a603f77d9f2a7f8c9f63eeb7dd6c6b13f65753ee6e1e75aa503d55bbf26"
+      "sha256": "ebbf41ce804f367788222c22a33a912c4d2f988bdace870d0eac7d22171f0ddd"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -651,8 +651,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 281,
-      "sha256": "7ebc4055e1f5e8be4166534347896e1089bda321e2dbeaae471963f4957b0a38"
+      "lines": 285,
+      "sha256": "b26cdc25fdb5bd382d0fafd47ab9616dc368783d59594293b0715ef53743b7a3"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1034,7 +1034,7 @@
         "## External Platform & Runtime Facts"
       ],
       "lines": 512,
-      "sha256": "e774e070532e678f5ca17551cd7e760030e72ae30244ed21a32450f0281a47ae"
+      "sha256": "40693c5769a7fda7e5f1319e987ba696b2a34bb6b698cf36c0cc085e76f37c8c"
     },
     "docs/adr/0026-gateway-secret-provider-windows-credential-manager.md": {
       "fences": 0,
@@ -1162,8 +1162,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6566,
-      "sha256": "bdedaef7381730096f0c39c9e2c623ec4b8c93bea39859d30df271c96a714a1a"
+      "lines": 6568,
+      "sha256": "37e0ec8d4e95b60f938b1ebb2688760764ab88248dbc5d2824baf6c296d8ee1f"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -2018,8 +2018,8 @@
         "# N. SEC-03 INC-2 PowerShell Entry Point Guards & Live Synthetic E2E",
         "# =========================================="
       ],
-      "lines": 1952,
-      "sha256": "1a2e47ee2d952bae581ac835cd015d55f5ef7ac873ab0820638eaa7eb021109d"
+      "lines": 2113,
+      "sha256": "86ecf920aa9518c1fc46e79b5e7fd5933b3b1f33581f0336b1d163653d3dc60c"
     },
     "scripts/tests/test_check_17_18.py": {
       "fences": 0,
@@ -2990,7 +2990,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-23T12:02:19Z",
+  "generated_at": "2026-12-24T04:50:04Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

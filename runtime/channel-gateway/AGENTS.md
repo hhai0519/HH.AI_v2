@@ -225,7 +225,7 @@ T6 階段正式採用 `busy_timeout = 5000`（5000ms），其基礎為 T1 Window
   - 針對 v8 以前產生之歷史已回覆訊息，入站編輯時依循 Pre-v8 不回填規則（no-backfill），不追溯生成未曾存在之原始歸檔。
 - **生命週期關閉保護與運作可觀察性 (Lifecycle Stop Guard & Status Observability)**：
   - `GatewayRuntimeOwner` 停止時發起 `ArchiveWorker.stop()`，具備有限等待超時（10 秒）；超時即標記關閉保護（closed guard），嚴禁延遲磁碟完成回呼在儲存庫關閉後進行任何資料庫突變。
-  - `/v1/status` 與 `/v1/takeover` 揭露 `archive_pending_count` 與 `archive_failed_records`（最多 50 筆失敗摘要，按 `created_at DESC` 排序，僅含中繼資料，絕不洩漏訊息本文與機敏快照）。
+  - `/v1/status` 揭露 `archive_failed_count` 與 `archive_failed_records`（最多 50 筆失敗摘要，按 `created_at DESC` 排序，僅含中繼資料，絕不洩漏訊息本文與機敏快照；實碼無 `archive_pending_count`）；`/v1/takeover` 刻意不含任何 archive 欄位。
 
 
 
@@ -234,7 +234,7 @@ T6 階段正式採用 `busy_timeout = 5000`（5000ms），其基礎為 T1 Window
 - **`POST /v1/status` 唯讀診斷擴充（刻意不加入 `/v1/takeover`）**：
   - `outbox_worker`（固定 7 鍵白名單）：`{ available: true, running, has_delivery_executor, consecutive_failures, last_failure_code, last_failure_at, last_accepted_at }`，或缺省／異常時 fail-closed 回 `{ available: false, reason_code: 'UNAVAILABLE' }`。
   - `telegram_poll`（固定 8 鍵白名單）：`{ available: true, running, backoff_index, terminal_reason, consecutive_errors, last_error_code, last_error_at, last_success_poll_at }`，或 Step 6 完成前／`owner.stop()` 清空 `#telegramAdapter`（`L637`）後／缺省異常時 fail-closed 回 `{ available: false, reason_code: 'UNAVAILABLE' }`。
-  - **刻意範圍邊界**：`outbox_worker` 與 `telegram_poll` 僅於 `POST /v1/status` 揭露，**刻意不加入 `POST /v1/takeover`**；既有 `AGENTS.md` 第 17 節（L228）與 `ADR-0025`（L487）關於 `archive_pending_count` 與 `/v1/takeover` 之既有文件漂移由 `TD-202` 獨立追蹤。
+  - **刻意範圍邊界**：`outbox_worker` 與 `telegram_poll` 僅於 `POST /v1/status` 揭露，**刻意不加入 `POST /v1/takeover`**；第 17 節（L228）與 `ADR-0025`（L487）之 archive 欄位契約已與實碼對齊（`TD-202` 已結案）。
 - **與既有 `/v1/status` 持久化欄位分工**：
   - `queued_count`、`uncertain_count`、`uncertain_commands`、`failed_terminal_count`、`failed_terminal_commands`、`archive_failed_count`、`archive_failed_records` 反映資料庫 command/archive ledger 持久化聚合狀態（實碼無 `pending_commands`）。
   - `outbox_worker` 與 `telegram_poll` 反映 runtime worker／adapter 執行迴圈即時健康度與最近一次嘗試結果；`POLICY_DECISION.ACCEPTED_BY_PLATFORM` 歸零 `consecutive_failures` 並更新 `last_accepted_at`（不等於 `DELIVERED_TO_RECIPIENT`）；`RETRY`／`UNCERTAIN`／`FAILED_TERMINAL` 累加 `consecutive_failures`；無指令可領之 idle tick 不改變計數與時間戳。
@@ -308,9 +308,9 @@ T6 階段正式採用 `busy_timeout = 5000`（5000ms），其基礎為 T1 Window
 - **repo 根目錄純 ASCII `setup-mcp.ps1` 與首日防護（`TD-208`／`TD-209`）**：
   - 純 7-bit ASCII、零 BOM、零 `[char]0x`、零禁用 SecureString API；繁中 UI 置於 UTF-8 no-BOM `runtime/channel-gateway/mcp-setup.zh-TW.json`。
   - `TD-208`：載入 i18n 與啟動 Node 前同時掃描 `$RemainingArgs` 與已綁定字串參數（如 `-I18nPath`）是否含密鑰旗標或 token 形狀。
-  - `TD-209`：`Invoke-McpCli` 採有界 `WaitForExit($TimeoutMs)`（預設 `30000` ms，允許範圍 `1000..120000` ms），逾時執行單次 `taskkill.exe /PID <id> /T /F`（fallback `$proc.Kill()`）並 `Dispose()`，回 `MCP_CLI_TIMEOUT`。
+  - `TD-209`：`Invoke-McpCli` 採有界 `WriteAsync`／`FlushAsync`／`WaitForExit($TimeoutMs)`（預設 `240000` ms，允許範圍 `1000..600000` ms，`rotate-notion-token` 下限 `150000` ms 先於 i18n／Node 拒絕），逾時執行單次 `taskkill.exe /PID <id> /T /F`（fallback `$proc.Kill()`）並 `Dispose()`，憑證寫入逾時回 `MCP_CLI_TIMEOUT` 附 `state=UNKNOWN` 與 `guidance=RUN_DOCTOR_BEFORE_RETRY`。
   - `scripts/tests/test_channel_gateway_core.py`：`EXPECTED_ALL_PS1_FILES` 擴充至 5 檔（雙入口皆受禁用 SecureString API 守衛）；新增 Windows 專用 `test_sec04_setup_mcp_ps1_guards_and_prefix_live`（零接觸真實 `notion/api-token` 與真實 User／Machine env，含 prefix-sliced `Invoke-McpCli` `N1` BOM 與 `TD-209` 逾時實測）。
-  - `setup-gateway.ps1` 不於本批順帶修改（`TD-208`／`TD-209` 維持開放）。
+  - `setup-gateway.ps1` 之 `TD-208`／`TD-209` 已由 `B117-TD219-GATEWAY-PRE-E2E-FIX-R1-261223` 同步結案（預設 `240000` ms、範圍 `1000..600000` ms、rotate 下限 `150000` ms、有界 `WriteAsync`／`FlushAsync`／`WaitForExit`、憑證寫入逾時 `state=UNKNOWN` 與 `RUN_STATUS_BEFORE_RETRY`，以及 6 個已綁定參數非錨定掃描）。
 
 ## 23. SEC-04 INC-3 MCP 總表對齊、`NB1` 快取診斷與結案契約
 

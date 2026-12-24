@@ -68,3 +68,16 @@
 1. **只寫 `.git/` 未追蹤工作檔**：`batch_runner._execute_step` 於原 S1 落盤且印完 `S1_FULL_CAPTURE` 後，呼叫 `report_s1_draft`（委由 `s1_draft.create_s1_draft` 複用 `s1_evidence._create_once` 與 `_guarded_bytes`）寫入 `.git/<TASK_ID>-s1-draft.json`（create-once `O_EXCL`，拒絕覆寫或 symlink），絕不改動受追蹤檔案（含 `docs/governance/s1-registry.json`）。
 2. **標準輸出與 `reply_check`**：成功寫入印 `S1_DRAFT_FILE=.git/<TASK_ID>-s1-draft.json sha256=<64-hex> bytes=<n>`；任何次要異常只印 `S1_DRAFT_STATUS=UNAVAILABLE`，絕不掩蓋原 S1。`reply_check.py` 只在步驟內已落盤 halted 回覆放行該兩者之一（0 或 1 筆），於成功或步驟前中止一律禁止。
 3. **草稿 JSON 結構（`schema: 2` 候選）**：`schema=2`、`kind="S1_REGISTRY_DRAFT"`、`candidateOnly=true`、`id=null`、`title=null`、`status=null`（保留至審查官寫狀態批正式編 `S1C-nnn` 並補必填欄位，避免與 Dashboard 暫記撞號）、`tasks=[TASK_ID]`、`watch=["<step>:<CODE>"]`、`class="UNCLASSIFIED"`、`confirmed=false`、`by="runner"`、`verified={"by":"runner","date":"YYYY-MM-DD","basis":...}`、`evidence` 與 `evidenceDetail`。
+
+## 七、Windows Full Tests（`windows-full.yml`）S1 登記與歸零規則（USER 2026-12-23 22:40 決定）
+
+依 USER `2026-12-23 22:40` 決定與 `M-261224-0359-SO-1` §二.3，`windows-full.yml` 之結果依下列 6 條規則判定與登記 S1：
+
+a. 結果不是 `PASS` 就是 S1，登記在第一個出現的批次。
+b. S1 尚未修好時，後續批次只出現同一組失敗測試：不重複登記，也不再歸零。
+c. 出現任何不在登記檔內的失敗測試：新增 S1 並歸零。
+d. 已標 `fixed` 的測試再次失敗：算 S1 並歸零。
+e. 同一個 SHA 的候選 Run 與 main Run 失敗相同，算一筆。
+f. 比對測試的完整名稱（nodeid），不只看件數。Run 沒有完成或讀不到失敗名單時，寫「無法核對」，不可當成通過。
+
+在 G6 第二切片（`TD-225`）完成機械化前，每批由審查官依上述規則 `a`–`f` 人工核對。

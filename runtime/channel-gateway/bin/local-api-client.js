@@ -80,6 +80,7 @@ function readStream(stream, maxBytes = MAX_BODY_BYTES) {
 function httpRequest(options, bodyBuffer) {
   return new Promise((resolve, reject) => {
     const req = http.request(options, (res) => {
+      const responseSocket = res.socket;
       const chunks = [];
       res.on('data', (chunk) => chunks.push(chunk));
       res.on('end', () => {
@@ -88,7 +89,7 @@ function httpRequest(options, bodyBuffer) {
           headers: res.headers,
           rawHeaders: res.rawHeaders,
           body: Buffer.concat(chunks),
-          socket: res.socket,
+          socket: responseSocket,
         });
       });
     });

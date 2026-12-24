@@ -1950,3 +1950,164 @@ def test_sec04_setup_mcp_ps1_guards_and_prefix_live(tmp_path):
         "if ($null -eq $p) { 'DEAD' } else { 'ALIVE' }"
     )
     assert "DEAD" in alive_chk.stdout, f"Timed-out child PID {m_pid.group(1)} still alive: {alive_chk.stdout!r}"
+
+
+def test_b1_ps1_timeout_constants_exceed_credman_contract():
+    """Cross-platform (0 skip) B1 parity check against windows-credential-manager-access.js MAX_TIMEOUT_MS."""
+    access_path = os.path.join(GATEWAY_DIR, "core", "windows-credential-manager-access.js")
+    with open(access_path, "r", encoding="utf-8") as fh:
+        access_src = fh.read()
+    m_max = re.search(r"const\s+MAX_TIMEOUT_MS\s*=\s*(\d+)\s*;", access_src)
+    assert m_max is not None, "MAX_TIMEOUT_MS missing in windows-credential-manager-access.js"
+    credman_max = int(m_max.group(1))
+    assert credman_max == 60000, f"Unexpected MAX_TIMEOUT_MS={credman_max}"
+
+    for rel_name in ("setup-gateway.ps1", "setup-mcp.ps1"):
+        ps_path = os.path.join(REPO_ROOT, rel_name)
+        with open(ps_path, "r", encoding="ascii") as fh:
+            ps_src = fh.read()
+        m_def = re.search(r"\[int\]\$TimeoutMs\s*=\s*(\d+)", ps_src)
+        m_min = re.search(r"\$script:MinTimeoutMs\s*=\s*(\d+)", ps_src)
+        m_cap = re.search(r"\$script:MaxTimeoutMs\s*=\s*(\d+)", ps_src)
+        m_rot = re.search(r"\$script:MinRotateTimeoutMs\s*=\s*(\d+)", ps_src)
+        assert m_def and m_min and m_cap and m_rot, f"{rel_name} missing timeout constant(s)"
+        default_ms = int(m_def.group(1))
+        min_ms = int(m_min.group(1))
+        cap_ms = int(m_cap.group(1))
+        rot_ms = int(m_rot.group(1))
+        assert min_ms == 1000, f"{rel_name} expected MinTimeoutMs=1000, got {min_ms}"
+        assert default_ms > 3 * credman_max, f"{rel_name} default {default_ms} must exceed 3 * {credman_max}"
+        assert rot_ms > 2 * credman_max, f"{rel_name} MinRotateTimeoutMs {rot_ms} must exceed 2 * {credman_max}"
+        assert cap_ms >= default_ms, f"{rel_name} MaxTimeoutMs {cap_ms} must be >= default {default_ms}"
+        assert ps_src.count("# === ENTRYPOINT_MAIN ===") == 1, f"{rel_name} missing unique ENTRYPOINT_MAIN marker"
+
+
+def test_td208_setup_gateway_ps1_bound_args_and_nb2_unanchored(tmp_path):
+    """Windows-only TD-208 + NB2: all 6 bound string params scanned with unanchored secret-shape regexes before i18n/Node."""
+    if sys.platform != "win32":
+        pytest.skip("setup-gateway.ps1 bound-arg tests require Windows PowerShell 5.1")
+
+    ps_exe = _win_ps51_path()
+    entry = os.path.join(REPO_ROOT, "setup-gateway.ps1")
+    missing_i18n = str(tmp_path / "missing_td208_i18n.json")
+    fake_tg = "123456:" + ("A" * 24)
+    fake_ntn = "ntn" + "_" + ("B" * 24)
+
+    cases = [
+        ("config_path", ["-Action", "status", "-ConfigPath", str(tmp_path / fake_tg), "-I18nPath", missing_i18n], ["123456:", "AAAA"]),
+        ("account_id_ws", ["-Action", "status", "-AccountId", f"  {fake_tg}  ", "-I18nPath", missing_i18n], ["123456:", "AAAA"]),
+        ("account_label_emb", ["-Action", "status", "-AccountLabel", f"lbl-{fake_tg}-end", "-I18nPath", missing_i18n], ["123456:", "AAAA"]),
+        ("custom_archive", ["-Action", "status", "-CustomArchiveRoot", str(tmp_path / fake_ntn), "-I18nPath", missing_i18n], ["ntn_", "BBBB"]),
+        ("launcher_path", ["-Action", "status", "-LauncherPath", str(tmp_path / f"{fake_tg}.cmd"), "-I18nPath", missing_i18n], ["123456:", "AAAA"]),
+        ("i18n_path", ["-Action", "status", "-I18nPath", str(tmp_path / fake_tg)], ["123456:", "AAAA"]),
+    ]
+    for label, extra_args, forbidden in cases:
+        res = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry, *extra_args],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res.returncode == 2, f"{label} expected rc=2, got {res.returncode}\nOUT={res.stdout}\nERR={res.stderr}"
+        payload = json.loads(res.stderr.strip().splitlines()[-1])
+        assert payload.get("ok") is False and payload.get("code") == "SECRET_IN_ARGV_FORBIDDEN", f"{label}: {payload}"
+        assert payload.get("guidance") == "ROTATE_TOKEN_AND_CLEAR_PSREADLINE_HISTORY", f"{label}: {payload}"
+        combined = res.stdout + "\n" + res.stderr
+        for fv in forbidden:
+            assert fv not in combined, f"{label} leaked {fv!r}"
+
+
+def test_td209_b1_ps1_timeout_bounds_rotate_guard_and_bounded_kill(tmp_path):
+    """Windows-only TD-209 + B1 + NB4: bounds, pre-Node rotate guard, state=UNKNOWN, and bounded stdin write timeout."""
+    if sys.platform != "win32":
+        pytest.skip("setup-gateway.ps1 / setup-mcp.ps1 timeout tests require Windows PowerShell 5.1")
+
+    ps_exe = _win_ps51_path()
+    gw_entry = os.path.join(REPO_ROOT, "setup-gateway.ps1")
+    mcp_entry = os.path.join(REPO_ROOT, "setup-mcp.ps1")
+    missing_i18n = str(tmp_path / "missing_tmo_i18n.json")
+
+    # 1. Timeout range guard [1000..600000] rejected BEFORE i18n/Node (rc=2, INVALID_ARGUMENT)
+    for label, entry, action, bad_ms in [
+        ("gw_low", gw_entry, "status", "999"),
+        ("gw_high", gw_entry, "status", "600001"),
+        ("mcp_low", mcp_entry, "doctor", "999"),
+        ("mcp_high", mcp_entry, "doctor", "600001"),
+    ]:
+        res = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry,
+             "-Action", action, "-TimeoutMs", bad_ms, "-I18nPath", missing_i18n],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res.returncode == 2, f"{label} expected rc=2, got {res.returncode}\nERR={res.stderr}"
+        payload = json.loads(res.stderr.strip().splitlines()[-1])
+        assert payload.get("code") == "INVALID_ARGUMENT" and payload.get("stage") == "PS1_TIMEOUT_GUARD", f"{label}: {payload}"
+
+    # 2. B1(b) Rotate minimum guard (< 150000 ms) rejected BEFORE i18n/Node
+    for label, entry, action in [
+        ("gw_rotate_token", gw_entry, "rotate-token"),
+        ("gw_rotate_hmac", gw_entry, "rotate-hmac"),
+        ("mcp_rotate_notion", mcp_entry, "rotate-notion-token"),
+    ]:
+        res = run_bounded_text(
+            [ps_exe, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", entry,
+             "-Action", action, "-TimeoutMs", "149999", "-I18nPath", missing_i18n],
+            SHORT_COMMAND_TIMEOUT_SEC,
+        )
+        assert res.returncode == 2, f"{label} expected rc=2, got {res.returncode}\nERR={res.stderr}"
+        payload = json.loads(res.stderr.strip().splitlines()[-1])
+        assert payload.get("code") == "TIMEOUT_TOO_LOW_FOR_ROTATE", f"{label}: {payload}"
+        assert payload.get("guidance") == "MIN_ROTATE_TIMEOUT_150000_MS", f"{label}: {payload}"
+        assert payload.get("stage") == "PS1_TIMEOUT_GUARD", f"{label}: {payload}"
+
+    # 3. Prefix-sliced live timeout tests (NO production backdoor flags)
+    marker = "# === ENTRYPOINT_MAIN ==="
+    with open(gw_entry, "r", encoding="ascii") as fh:
+        gw_full = fh.read()
+    gw_prefix = tmp_path / "setup_gw_prefix.ps1"
+    gw_prefix.write_text(gw_full.split(marker, 1)[0], encoding="ascii", newline="\n")
+
+    with open(mcp_entry, "r", encoding="ascii") as fh:
+        mcp_full = fh.read()
+    mcp_prefix = tmp_path / "setup_mcp_prefix.ps1"
+    mcp_prefix.write_text(mcp_full.split(marker, 1)[0], encoding="ascii", newline="\n")
+
+    sleep_js = tmp_path / "sleep_gw_pid.js"
+    sleep_js.write_text("setTimeout(()=>{}, 15000);\n", encoding="ascii", newline="\n")
+
+    for label, prefix_path, fn_name, secret_expr, is_write_expr, exp_code, exp_guidance in [
+        ("gw_read_tmo", gw_prefix, "Invoke-SetupCli", "$null", "$false", "SETUP_CLI_TIMEOUT", None),
+        ("gw_write_tmo", gw_prefix, "Invoke-SetupCli", "$null", "$true", "SETUP_CLI_TIMEOUT", "RUN_STATUS_BEFORE_RETRY"),
+        ("gw_nb4_stdin_tmo", gw_prefix, "Invoke-SetupCli", "[System.Text.Encoding]::ASCII.GetBytes('A' * 5122)", "$true", "SETUP_CLI_TIMEOUT", "RUN_STATUS_BEFORE_RETRY"),
+        ("mcp_write_tmo", mcp_prefix, "Invoke-McpCli", "$null", "$true", "MCP_CLI_TIMEOUT", "RUN_DOCTOR_BEFORE_RETRY"),
+    ]:
+        driver = (
+            f". {_ps_single_quote(str(prefix_path))}\n"
+            f"$sec = {secret_expr}\n"
+            "$sw = [System.Diagnostics.Stopwatch]::StartNew()\n"
+            f"$r = {fn_name} {_ps_single_quote(str(sleep_js))} @() $sec 1500 {is_write_expr}\n"
+            "$sw.Stop()\n"
+            "[Console]::Out.WriteLine('TMO=' + $r.timedOut)\n"
+            "[Console]::Out.WriteLine('PID=' + $r.killedPid)\n"
+            "[Console]::Out.WriteLine('MS=' + [int]$sw.ElapsedMilliseconds)\n"
+            "[Console]::Out.WriteLine('ERR=' + $r.stderr.Trim())\n"
+        )
+        res = _run_ps51_encoded(driver)
+        assert res.returncode == 0, f"{label} driver failed rc={res.returncode}\nOUT={res.stdout}\nERR={res.stderr}"
+        assert "TMO=True" in res.stdout, f"{label} expected TMO=True: {res.stdout!r}"
+        m_err = re.search(r"^ERR=(.+)$", res.stdout, re.MULTILINE)
+        assert m_err, f"{label} missing ERR line: {res.stdout!r}"
+        err_obj = json.loads(m_err.group(1))
+        assert err_obj.get("code") == exp_code, f"{label} bad code: {err_obj}"
+        if exp_guidance is None:
+            assert "state" not in err_obj, f"{label} non-write must not set state: {err_obj}"
+        else:
+            assert err_obj.get("state") == "UNKNOWN", f"{label} missing state=UNKNOWN: {err_obj}"
+            assert err_obj.get("guidance") == exp_guidance, f"{label} bad guidance: {err_obj}"
+        m_ms = re.search(r"MS=(\d+)", res.stdout)
+        assert m_ms and int(m_ms.group(1)) < 10000, f"{label} timeout took too long: {res.stdout!r}"
+        m_pid = re.search(r"PID=(\d+)", res.stdout)
+        assert m_pid and int(m_pid.group(1)) > 0, f"{label} missing killedPid: {res.stdout!r}"
+        alive_chk = _run_ps51_encoded(
+            f"$p = Get-Process -Id {m_pid.group(1)} -ErrorAction SilentlyContinue; "
+            "if ($null -eq $p) { 'DEAD' } else { 'ALIVE' }"
+        )
+        assert "DEAD" in alive_chk.stdout, f"{label} child PID {m_pid.group(1)} still alive: {alive_chk.stdout!r}"

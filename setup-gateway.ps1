@@ -7,7 +7,11 @@
 # Invariants:
 # - Pure 7-bit ASCII source (no BOM, no non-ASCII bytes, no hex char-code concatenation).
 # - Traditional Chinese UI strings loaded from UTF-8 no-BOM runtime/channel-gateway/setup.zh-TW.json.
-# - Zero secret CLI parameters; any remaining/positional arg fails closed BEFORE launching Node.
+# - TD-208/NB2: Zero secret CLI parameters; BOTH remaining and bound string args are scanned with
+#   unanchored secret-shape regexes BEFORE loading i18n or launching Node.
+# - TD-209/B1/NB4: Invoke-SetupCli uses bounded WriteAsync/FlushAsync/WaitForExit(TimeoutMs) with
+#   single-owner taskkill /T /F; rotate actions require TimeoutMs >= 150000 ms and credential-write
+#   timeouts report state=UNKNOWN with RUN_STATUS_BEFORE_RETRY.
 # - Secret bytes travel via StandardInput.BaseStream only (no UTF-8 BOM; Console InputEncoding guarded).
 # - SecureString converted to UTF-8 bytes directly via BSTR Int16 reads (zero managed secret strings).
 # - Console OutputEncoding and InputEncoding restored in finally; interactive mode preserves code page.
@@ -38,6 +42,8 @@ param(
     [switch]$ClearClipboardHistory,
     [switch]$JsonOutput,
 
+    [int]$TimeoutMs = 240000,
+
     [Parameter(ValueFromRemainingArguments = $true)]
     [object[]]$RemainingArgs
 )
@@ -45,11 +51,20 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $script:MaxStdinSecretBytes = 5122
+$script:MinTimeoutMs = 1000
+$script:MaxTimeoutMs = 600000
+$script:MinRotateTimeoutMs = 150000
 $script:SecretFlagRe = [System.Text.RegularExpressions.Regex]::new(
     '^(?:token|secret|value|hmac|bot-token|bottoken|password|api-key|apikey)$',
     [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
 )
-$script:TelegramTokenShapeRe = [System.Text.RegularExpressions.Regex]::new('^\d{5,}:[A-Za-z0-9_-]{20,}$')
+$script:SecretShapePatterns = @(
+    [System.Text.RegularExpressions.Regex]::new('ntn_[A-Za-z0-9_-]{10,}'),
+    [System.Text.RegularExpressions.Regex]::new('secret_[A-Za-z0-9_-]{10,}'),
+    [System.Text.RegularExpressions.Regex]::new('gh[pousr]_[A-Za-z0-9_]{10,}'),
+    [System.Text.RegularExpressions.Regex]::new('github_pat_[A-Za-z0-9_]{10,}'),
+    [System.Text.RegularExpressions.Regex]::new('\d{5,}:[A-Za-z0-9_-]{20,}')
+)
 $script:ClipboardReminderCode = 'CLIPBOARD_HISTORY_MANUAL_CHECK_REQUIRED'
 $script:ExitCode = 1
 
@@ -84,6 +99,18 @@ function Write-FallbackJsonError([string]$Code, [string]$Guidance, [string]$Stag
     [Console]::Error.WriteLine('{"ok":false,"code":"' + $Code + '"' + $extra + '}')
 }
 
+function Test-ValueHasSecretShape([string]$Val) {
+    if ([string]::IsNullOrEmpty($Val)) {
+        return $false
+    }
+    foreach ($rx in $script:SecretShapePatterns) {
+        if ($rx.IsMatch($Val)) {
+            return $true
+        }
+    }
+    return $false
+}
+
 function Test-RemainingArgsForbidden([object[]]$ArgsList) {
     if ($null -eq $ArgsList -or $ArgsList.Count -le 0) {
         return $null
@@ -93,7 +120,7 @@ function Test-RemainingArgsForbidden([object[]]$ArgsList) {
         if ($null -ne $item) {
             $raw = [string]$item
         }
-        if ($script:TelegramTokenShapeRe.IsMatch($raw)) {
+        if (Test-ValueHasSecretShape $raw) {
             return 'SECRET_IN_ARGV_FORBIDDEN'
         }
         $trimmed = $raw.TrimStart('-')
@@ -113,6 +140,18 @@ function Test-RemainingArgsForbidden([object[]]$ArgsList) {
         }
     }
     return 'UNKNOWN_ARGUMENT'
+}
+
+function Test-BoundArgsForbidden([string[]]$BoundValues) {
+    if ($null -eq $BoundValues -or $BoundValues.Count -le 0) {
+        return $null
+    }
+    foreach ($val in $BoundValues) {
+        if (Test-ValueHasSecretShape $val) {
+            return 'SECRET_IN_ARGV_FORBIDDEN'
+        }
+    }
+    return $null
 }
 
 function Load-I18nCatalog([string]$PathToFile) {
@@ -322,11 +361,50 @@ function Invoke-ClipboardConsentFlow([bool]$DoClearCurrent, [bool]$DoClearHistor
     }
 }
 
-function Invoke-SetupCli([string]$CliPath, [string[]]$CliArgs, [byte[]]$SecretBytes) {
+function Stop-ProcessTreeOnce([System.Diagnostics.Process]$Proc) {
+    if ($null -eq $Proc) { return }
+    $pidNum = 0
+    try { $pidNum = $Proc.Id } catch { return }
+    $tkProc = $null
+    try {
+        $tkPsi = [System.Diagnostics.ProcessStartInfo]::new()
+        $tkPsi.FileName = 'taskkill.exe'
+        $tkPsi.Arguments = '/PID ' + [string]$pidNum + ' /T /F'
+        $tkPsi.UseShellExecute = $false
+        $tkPsi.CreateNoWindow = $true
+        $tkPsi.RedirectStandardOutput = $true
+        $tkPsi.RedirectStandardError = $true
+        $tkProc = [System.Diagnostics.Process]::Start($tkPsi)
+        if ($null -ne $tkProc) {
+            [void]$tkProc.WaitForExit(5000)
+        }
+    } catch {
+        # Fallback handled below.
+    } finally {
+        if ($null -ne $tkProc) {
+            $tkProc.Dispose()
+        }
+    }
+    try {
+        if (-not $Proc.WaitForExit(2000)) {
+            $Proc.Kill()
+            [void]$Proc.WaitForExit(2000)
+        }
+    } catch {
+        # Process may already have exited.
+    }
+}
+
+function Invoke-SetupCli([string]$CliPath, [string[]]$CliArgs, [byte[]]$SecretBytes, [int]$CliTimeoutMs = 240000, [bool]$IsCredentialWrite = $false) {
     $hasSecret = ($null -ne $SecretBytes -and $SecretBytes.Length -gt 0)
     $prevIn = $null
     $changedIn = $false
     $proc = $null
+    $killedPid = 0
+    $tmoStderr = '{"ok":false,"code":"SETUP_CLI_TIMEOUT"}'
+    if ($IsCredentialWrite) {
+        $tmoStderr = '{"ok":false,"code":"SETUP_CLI_TIMEOUT","state":"UNKNOWN","guidance":"RUN_STATUS_BEFORE_RETRY"}'
+    }
     try {
         try {
             $prevIn = [Console]::InputEncoding
@@ -338,6 +416,8 @@ function Invoke-SetupCli([string]$CliPath, [string[]]$CliArgs, [byte[]]$SecretBy
                 stdout = ''
                 stderr = '{"ok":false,"code":"STDIN_ENCODING_UNSAFE"}'
                 started = $false
+                timedOut = $false
+                killedPid = 0
             }
         }
 
@@ -362,22 +442,75 @@ function Invoke-SetupCli([string]$CliPath, [string[]]$CliArgs, [byte[]]$SecretBy
         $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
         $psi.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
 
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $proc = [System.Diagnostics.Process]::Start($psi)
-        if ($hasSecret) {
-            $proc.StandardInput.BaseStream.Write($SecretBytes, 0, $SecretBytes.Length)
-            $proc.StandardInput.BaseStream.Flush()
-            $proc.StandardInput.Close()
-        }
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        $proc.WaitForExit()
-        $stdout = $outTask.Result
-        $stderr = $errTask.Result
+        if ($hasSecret) {
+            try {
+                $writeTask = $proc.StandardInput.BaseStream.WriteAsync($SecretBytes, 0, $SecretBytes.Length)
+                $remWrite = [Math]::Max(1, $CliTimeoutMs - [int]$sw.ElapsedMilliseconds)
+                if (-not $writeTask.Wait($remWrite)) {
+                    try { $killedPid = $proc.Id } catch { $killedPid = 0 }
+                    Stop-ProcessTreeOnce $proc
+                    try { [void]$writeTask.Wait(1000) } catch { }
+                    return @{
+                        exitCode = 1
+                        stdout = ''
+                        stderr = $tmoStderr
+                        started = $true
+                        timedOut = $true
+                        killedPid = $killedPid
+                    }
+                }
+                $flushTask = $proc.StandardInput.BaseStream.FlushAsync()
+                $remFlush = [Math]::Max(1, $CliTimeoutMs - [int]$sw.ElapsedMilliseconds)
+                if (-not $flushTask.Wait($remFlush)) {
+                    try { $killedPid = $proc.Id } catch { $killedPid = 0 }
+                    Stop-ProcessTreeOnce $proc
+                    try { [void]$flushTask.Wait(1000) } catch { }
+                    return @{
+                        exitCode = 1
+                        stdout = ''
+                        stderr = $tmoStderr
+                        started = $true
+                        timedOut = $true
+                        killedPid = $killedPid
+                    }
+                }
+            } catch {
+                if (-not $proc.HasExited) {
+                    throw
+                }
+            } finally {
+                try { $proc.StandardInput.Close() } catch { }
+            }
+        }
+        $remMs = [Math]::Max(1, $CliTimeoutMs - [int]$sw.ElapsedMilliseconds)
+        $exited = $proc.WaitForExit($remMs)
+        if (-not $exited) {
+            try { $killedPid = $proc.Id } catch { $killedPid = 0 }
+            Stop-ProcessTreeOnce $proc
+            return @{
+                exitCode = 1
+                stdout = ''
+                stderr = $tmoStderr
+                started = $true
+                timedOut = $true
+                killedPid = $killedPid
+            }
+        }
+        $stdout = ''
+        $stderr = ''
+        if ($outTask.Wait(2000)) { $stdout = $outTask.Result }
+        if ($errTask.Wait(2000)) { $stderr = $errTask.Result }
         return @{
             exitCode = $proc.ExitCode
             stdout = $stdout
             stderr = $stderr
             started = $true
+            timedOut = $false
+            killedPid = 0
         }
     } finally {
         if ($null -ne $proc) {
@@ -438,9 +571,10 @@ function Read-InteractiveSecretBytes([System.Collections.IDictionary]$Catalog, [
     }
 }
 
+# === ENTRYPOINT_MAIN ===
 try {
     do {
-        # N2: Reject ANY remaining/positional args BEFORE loading i18n or launching Node
+        # N2 + TD-208 + NB2: Reject secret flags or secret-shaped values in remaining OR bound args BEFORE i18n or Node
         $remErr = Test-RemainingArgsForbidden $RemainingArgs
         if ($null -ne $remErr) {
             if ($remErr -eq 'SECRET_IN_ARGV_FORBIDDEN') {
@@ -448,6 +582,22 @@ try {
             } else {
                 Write-FallbackJsonError 'UNKNOWN_ARGUMENT' '' ''
             }
+            $script:ExitCode = 2
+            break
+        }
+        $boundErr = Test-BoundArgsForbidden @($ConfigPath, $AccountId, $AccountLabel, $CustomArchiveRoot, $LauncherPath, $I18nPath)
+        if ($null -ne $boundErr) {
+            Write-FallbackJsonError 'SECRET_IN_ARGV_FORBIDDEN' 'ROTATE_TOKEN_AND_CLEAR_PSREADLINE_HISTORY' ''
+            $script:ExitCode = 2
+            break
+        }
+        if ($TimeoutMs -lt $script:MinTimeoutMs -or $TimeoutMs -gt $script:MaxTimeoutMs) {
+            Write-FallbackJsonError 'INVALID_ARGUMENT' '' 'PS1_TIMEOUT_GUARD'
+            $script:ExitCode = 2
+            break
+        }
+        if (($Action -eq 'rotate-token' -or $Action -eq 'rotate-hmac') -and $TimeoutMs -lt $script:MinRotateTimeoutMs) {
+            Write-FallbackJsonError 'TIMEOUT_TOO_LOW_FOR_ROTATE' 'MIN_ROTATE_TIMEOUT_150000_MS' 'PS1_TIMEOUT_GUARD'
             $script:ExitCode = 2
             break
         }
@@ -553,7 +703,8 @@ try {
                     }
                 }
 
-                $runRes = Invoke-SetupCli $cliPath $cliArgs $secretBytes
+                $isCredWrite = ($Action -in @('set-token', 'rotate-token', 'remove-token', 'ensure-hmac', 'rotate-hmac')) -or ($Action -eq 'init' -and $EnsureHmac.IsPresent)
+                $runRes = Invoke-SetupCli $cliPath $cliArgs $secretBytes $TimeoutMs $isCredWrite
                 if ($runRes.exitCode -ne 0) {
                     Emit-CliResponse $runRes $JsonOutput.IsPresent
                     $script:ExitCode = $runRes.exitCode
@@ -603,14 +754,14 @@ try {
                     $cfg = Read-Host -Prompt (Get-UiText $catalog 'prompt_config_optional' 'Config path (optional)')
                     $mArgs = @('status')
                     if (-not [string]::IsNullOrWhiteSpace($cfg)) { $mArgs += @('--config', $cfg) }
-                    $rr = Invoke-SetupCli $cliPath $mArgs $null
+                    $rr = Invoke-SetupCli $cliPath $mArgs $null $TimeoutMs $false
                     Emit-CliResponse $rr $false
                 } elseif ($choice -eq '2') {
                     $cfg = Read-Host -Prompt (Get-UiText $catalog 'prompt_config' 'Config path')
                     $aid = Read-Host -Prompt (Get-UiText $catalog 'prompt_account_optional' 'Account ID (optional)')
                     $mArgs = @('init', '--config', $cfg, '--ensure-hmac')
                     if (-not [string]::IsNullOrWhiteSpace($aid)) { $mArgs += @('--account-id', $aid) }
-                    $rr = Invoke-SetupCli $cliPath $mArgs $null
+                    $rr = Invoke-SetupCli $cliPath $mArgs $null $TimeoutMs $true
                     $parsed = Parse-CliJson $rr.stderr
                     if ($rr.exitCode -ne 0 -and $null -ne $parsed -and $parsed['code'] -eq 'ARCHIVE_ROOT_CHOICE_REQUIRED') {
                         [Console]::Out.WriteLine((Get-UiText $catalog 'onedrive_detected' 'Desktop redirected'))
@@ -620,35 +771,43 @@ try {
                             $croot = Read-Host -Prompt (Get-UiText $catalog 'prompt_custom_archive' 'Custom path')
                             $mArgs += @('--custom-archive-root', $croot)
                         }
-                        $rr = Invoke-SetupCli $cliPath $mArgs $null
+                        $rr = Invoke-SetupCli $cliPath $mArgs $null $TimeoutMs $true
                     }
                     Emit-CliResponse $rr $false
                 } elseif ($choice -eq '3' -or $choice -eq '4') {
-                    $aid = Read-Host -Prompt (Get-UiText $catalog 'prompt_account' 'Account ID')
-                    $sub = 'set-secret'
-                    if ($choice -eq '4') { $sub = 'rotate-secret' }
-                    $mSecret = Read-InteractiveSecretBytes $catalog 'prompt_secret'
-                    if ($null -eq $mSecret) {
-                        Write-FallbackJsonError 'SECRET_ENCODING_INVALID' '' 'PS1_STDIN_GUARD'
+                    if ($choice -eq '4' -and $TimeoutMs -lt $script:MinRotateTimeoutMs) {
+                        Write-FallbackJsonError 'TIMEOUT_TOO_LOW_FOR_ROTATE' 'MIN_ROTATE_TIMEOUT_150000_MS' 'PS1_TIMEOUT_GUARD'
                     } else {
-                        $rr = Invoke-SetupCli $cliPath @($sub, '--kind', 'telegram-bot-token', '--account-id', $aid) $mSecret
-                        Emit-CliResponse $rr $false
-                        if ($rr.exitCode -eq 0) { $askClip = $true }
+                        $aid = Read-Host -Prompt (Get-UiText $catalog 'prompt_account' 'Account ID')
+                        $sub = 'set-secret'
+                        if ($choice -eq '4') { $sub = 'rotate-secret' }
+                        $mSecret = Read-InteractiveSecretBytes $catalog 'prompt_secret'
+                        if ($null -eq $mSecret) {
+                            Write-FallbackJsonError 'SECRET_ENCODING_INVALID' '' 'PS1_STDIN_GUARD'
+                        } else {
+                            $rr = Invoke-SetupCli $cliPath @($sub, '--kind', 'telegram-bot-token', '--account-id', $aid) $mSecret $TimeoutMs $true
+                            Emit-CliResponse $rr $false
+                            if ($rr.exitCode -eq 0) { $askClip = $true }
+                        }
                     }
                 } elseif ($choice -eq '5') {
                     $aid = Read-Host -Prompt (Get-UiText $catalog 'prompt_account' 'Account ID')
-                    $rr = Invoke-SetupCli $cliPath @('remove-secret', '--kind', 'telegram-bot-token', '--account-id', $aid) $null
+                    $rr = Invoke-SetupCli $cliPath @('remove-secret', '--kind', 'telegram-bot-token', '--account-id', $aid) $null $TimeoutMs $true
                     Emit-CliResponse $rr $false
                 } elseif ($choice -eq '6') {
-                    $rr = Invoke-SetupCli $cliPath @('set-secret', '--kind', 'hmac') $null
+                    $rr = Invoke-SetupCli $cliPath @('set-secret', '--kind', 'hmac') $null $TimeoutMs $true
                     Emit-CliResponse $rr $false
                 } elseif ($choice -eq '7') {
-                    $rr = Invoke-SetupCli $cliPath @('rotate-secret', '--kind', 'hmac') $null
-                    Emit-CliResponse $rr $false
+                    if ($TimeoutMs -lt $script:MinRotateTimeoutMs) {
+                        Write-FallbackJsonError 'TIMEOUT_TOO_LOW_FOR_ROTATE' 'MIN_ROTATE_TIMEOUT_150000_MS' 'PS1_TIMEOUT_GUARD'
+                    } else {
+                        $rr = Invoke-SetupCli $cliPath @('rotate-secret', '--kind', 'hmac') $null $TimeoutMs $true
+                        Emit-CliResponse $rr $false
+                    }
                 } elseif ($choice -eq '8') {
                     $cfg = Read-Host -Prompt (Get-UiText $catalog 'prompt_config' 'Config path')
                     $lp = Read-Host -Prompt (Get-UiText $catalog 'prompt_launcher' 'Launcher path')
-                    $rr = Invoke-SetupCli $cliPath @('write-launcher', '--config', $cfg, '--launcher', $lp) $null
+                    $rr = Invoke-SetupCli $cliPath @('write-launcher', '--config', $cfg, '--launcher', $lp) $null $TimeoutMs $false
                     Emit-CliResponse $rr $false
                 } elseif ($choice -eq '9') {
                     $askClip = $true

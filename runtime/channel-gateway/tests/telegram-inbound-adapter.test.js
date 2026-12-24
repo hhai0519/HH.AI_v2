@@ -1838,3 +1838,132 @@ test('TG-MVP-15 #6/#7/A3/A4/A5/A9b: getPollDiagnostics tracks errors, resets on 
     harness.cleanup();
   }
 });
+
+// ============================================================================
+// TD-204 M8 & M10: CLIENT_TIMEOUT diagnostic & start() resets consecutive_errors
+// ============================================================================
+
+test('TD-204 M8: client timeout records last_error_code CLIENT_TIMEOUT in getPollDiagnostics', { timeout: TEST_TIMEOUT_MS }, async () => {
+  const harness = createTempHarness();
+  try {
+    const registry = AccountRegistry.fromMetadata('telegram', [
+      { id: 'tg_bot_m8', label: 'Bot M8', enabled: true },
+    ]);
+    registry.setActive('tg_bot_m8');
+
+    const secretProvider = new FakeSecretProvider({
+      tg_bot_m8: '99999:m8_client_timeout_token',
+    });
+
+    let capturedTimeoutCb = null;
+    let capturedSignal = null;
+
+    const adapter = trackAdapter(new TelegramInboundAdapter({
+      accountRegistry: registry,
+      secretProvider,
+      stateRepository: harness.repo,
+      setTimeoutFn: (fn, ms) => {
+        if (ms === TELEGRAM_CLIENT_TIMEOUT_MS) {
+          capturedTimeoutCb = fn;
+          return 40000;
+        }
+        return 50001;
+      },
+      clearTimeoutFn: () => {},
+      fetchFn: async (_url, options) => {
+        capturedSignal = options.signal;
+        return new Promise((_resolve, reject) => {
+          options.signal.addEventListener('abort', () => {
+            const err = new Error('The operation was aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      },
+    }));
+
+    adapter.start();
+    while (!capturedTimeoutCb || !capturedSignal) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+
+    capturedTimeoutCb();
+    await new Promise((resolve) => {
+      const t = setTimeout(resolve, 30);
+      t.unref?.();
+    });
+
+    const diag = adapter.getPollDiagnostics();
+    assert.strictEqual(diag.last_error_code, 'CLIENT_TIMEOUT');
+    assert.strictEqual(diag.consecutive_errors, 1);
+    await adapter.stop();
+  } finally {
+    harness.cleanup();
+  }
+});
+
+test('TD-204 M10: restarting adapter via start() resets consecutive_errors before any 200 response', { timeout: TEST_TIMEOUT_MS }, async () => {
+  const harness = createTempHarness();
+  try {
+    const registry = AccountRegistry.fromMetadata('telegram', [
+      { id: 'tg_bot_m10', label: 'Bot M10', enabled: true },
+    ]);
+    registry.setActive('tg_bot_m10');
+
+    const secretProvider = new FakeSecretProvider({
+      tg_bot_m10: '99999:m10_restart_reset_token',
+    });
+
+    let runPhase = 1;
+    let resolveErrSeen;
+    const errSeenPromise = new Promise((r) => {
+      resolveErrSeen = r;
+    });
+
+    const adapter = trackAdapter(new TelegramInboundAdapter({
+      accountRegistry: registry,
+      secretProvider,
+      stateRepository: harness.repo,
+      setTimeoutFn: (fn, ms) => {
+        if (ms === TELEGRAM_CLIENT_TIMEOUT_MS) {
+          return 40000;
+        }
+        return 50002;
+      },
+      clearTimeoutFn: () => {},
+      fetchFn: async (_url, options) => {
+        if (runPhase === 1) {
+          const err = new Error('transient network failure');
+          err.code = 'ECONNRESET';
+          setImmediate(resolveErrSeen);
+          throw err;
+        }
+        return new Promise((_resolve, reject) => {
+          options.signal.addEventListener('abort', () => {
+            const err = new Error('stopped');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      },
+    }));
+
+    adapter.start();
+    await errSeenPromise;
+    await new Promise((resolve) => {
+      const t = setTimeout(resolve, 30);
+      t.unref?.();
+    });
+    assert.ok(adapter.getPollDiagnostics().consecutive_errors >= 1);
+
+    await adapter.stop();
+    assert.ok(adapter.getPollDiagnostics().consecutive_errors >= 1);
+
+    runPhase = 2;
+    adapter.start();
+    assert.strictEqual(adapter.getPollDiagnostics().consecutive_errors, 0);
+    await adapter.stop();
+  } finally {
+    harness.cleanup();
+  }
+});

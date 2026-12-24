@@ -9,7 +9,9 @@
 # - Traditional Chinese UI strings loaded from UTF-8 no-BOM runtime/channel-gateway/mcp-setup.zh-TW.json.
 # - Day-1 TD-208: Zero secret CLI parameters; BOTH remaining args and bound string params are scanned
 #   BEFORE loading i18n or launching Node.
-# - Day-1 TD-209: Invoke-McpCli uses bounded WaitForExit(TimeoutMs) with single-owner taskkill /T /F.
+# - TD-209/B1/NB4: Invoke-McpCli uses bounded WriteAsync/FlushAsync/WaitForExit(TimeoutMs) with
+#   single-owner taskkill /T /F; rotate-notion-token requires TimeoutMs >= 150000 ms and
+#   credential-write timeouts report state=UNKNOWN with RUN_DOCTOR_BEFORE_RETRY.
 # - Secret bytes travel via StandardInput.BaseStream only (no UTF-8 BOM; Console InputEncoding guarded).
 # - SecureString converted to UTF-8 bytes directly via BSTR Int16 reads (zero managed secret strings).
 # - Console OutputEncoding and InputEncoding restored in finally; interactive mode preserves code page.
@@ -31,7 +33,7 @@ param(
     [switch]$ReadSecretFromStdin,
     [switch]$JsonOutput,
 
-    [int]$TimeoutMs = 30000,
+    [int]$TimeoutMs = 240000,
     [string]$I18nPath = '',
 
     [Parameter(ValueFromRemainingArguments = $true)]
@@ -42,7 +44,8 @@ $ErrorActionPreference = 'Stop'
 
 $script:MaxStdinSecretBytes = 5122
 $script:MinTimeoutMs = 1000
-$script:MaxTimeoutMs = 120000
+$script:MaxTimeoutMs = 600000
+$script:MinRotateTimeoutMs = 150000
 $script:SecretFlagRe = [System.Text.RegularExpressions.Regex]::new(
     '^(?:token|secret|value|hmac|bot-token|bottoken|notion-token|notiontoken|password|api-key|apikey|headers)$',
     [System.Text.RegularExpressions.RegexOptions]::IgnoreCase
@@ -421,13 +424,17 @@ function Stop-ProcessTreeOnce([System.Diagnostics.Process]$Proc) {
     }
 }
 
-function Invoke-McpCli([string]$CliPath, [string[]]$CliArgs, [byte[]]$SecretBytes, [int]$CliTimeoutMs = 30000) {
+function Invoke-McpCli([string]$CliPath, [string[]]$CliArgs, [byte[]]$SecretBytes, [int]$CliTimeoutMs = 240000, [bool]$IsCredentialWrite = $false) {
     $hasSecret = ($null -ne $SecretBytes -and $SecretBytes.Length -gt 0)
     $prevIn = $null
     $changedIn = $false
     $proc = $null
     $timedOut = $false
     $killedPid = 0
+    $tmoStderr = '{"ok":false,"code":"MCP_CLI_TIMEOUT"}'
+    if ($IsCredentialWrite) {
+        $tmoStderr = '{"ok":false,"code":"MCP_CLI_TIMEOUT","state":"UNKNOWN","guidance":"RUN_DOCTOR_BEFORE_RETRY"}'
+    }
     try {
         try {
             $prevIn = [Console]::InputEncoding
@@ -465,15 +472,54 @@ function Invoke-McpCli([string]$CliPath, [string[]]$CliArgs, [byte[]]$SecretByte
         $psi.StandardOutputEncoding = [System.Text.UTF8Encoding]::new($false)
         $psi.StandardErrorEncoding = [System.Text.UTF8Encoding]::new($false)
 
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
         $proc = [System.Diagnostics.Process]::Start($psi)
-        if ($hasSecret) {
-            $proc.StandardInput.BaseStream.Write($SecretBytes, 0, $SecretBytes.Length)
-            $proc.StandardInput.BaseStream.Flush()
-            $proc.StandardInput.Close()
-        }
         $outTask = $proc.StandardOutput.ReadToEndAsync()
         $errTask = $proc.StandardError.ReadToEndAsync()
-        $exited = $proc.WaitForExit($CliTimeoutMs)
+        if ($hasSecret) {
+            try {
+                $writeTask = $proc.StandardInput.BaseStream.WriteAsync($SecretBytes, 0, $SecretBytes.Length)
+                $remWrite = [Math]::Max(1, $CliTimeoutMs - [int]$sw.ElapsedMilliseconds)
+                if (-not $writeTask.Wait($remWrite)) {
+                    $timedOut = $true
+                    try { $killedPid = $proc.Id } catch { $killedPid = 0 }
+                    Stop-ProcessTreeOnce $proc
+                    try { [void]$writeTask.Wait(1000) } catch { }
+                    return @{
+                        exitCode = 1
+                        stdout = ''
+                        stderr = $tmoStderr
+                        started = $true
+                        timedOut = $true
+                        killedPid = $killedPid
+                    }
+                }
+                $flushTask = $proc.StandardInput.BaseStream.FlushAsync()
+                $remFlush = [Math]::Max(1, $CliTimeoutMs - [int]$sw.ElapsedMilliseconds)
+                if (-not $flushTask.Wait($remFlush)) {
+                    $timedOut = $true
+                    try { $killedPid = $proc.Id } catch { $killedPid = 0 }
+                    Stop-ProcessTreeOnce $proc
+                    try { [void]$flushTask.Wait(1000) } catch { }
+                    return @{
+                        exitCode = 1
+                        stdout = ''
+                        stderr = $tmoStderr
+                        started = $true
+                        timedOut = $true
+                        killedPid = $killedPid
+                    }
+                }
+            } catch {
+                if (-not $proc.HasExited) {
+                    throw
+                }
+            } finally {
+                try { $proc.StandardInput.Close() } catch { }
+            }
+        }
+        $remMs = [Math]::Max(1, $CliTimeoutMs - [int]$sw.ElapsedMilliseconds)
+        $exited = $proc.WaitForExit($remMs)
         if (-not $exited) {
             $timedOut = $true
             try { $killedPid = $proc.Id } catch { $killedPid = 0 }
@@ -481,7 +527,7 @@ function Invoke-McpCli([string]$CliPath, [string[]]$CliArgs, [byte[]]$SecretByte
             return @{
                 exitCode = 1
                 stdout = ''
-                stderr = '{"ok":false,"code":"MCP_CLI_TIMEOUT"}'
+                stderr = $tmoStderr
                 started = $true
                 timedOut = $true
                 killedPid = $killedPid
@@ -625,6 +671,11 @@ try {
             $script:ExitCode = 2
             break
         }
+        if ($Action -eq 'rotate-notion-token' -and $TimeoutMs -lt $script:MinRotateTimeoutMs) {
+            Write-FallbackJsonError 'TIMEOUT_TOO_LOW_FOR_ROTATE' 'MIN_ROTATE_TIMEOUT_150000_MS' 'PS1_TIMEOUT_GUARD'
+            $script:ExitCode = 2
+            break
+        }
         if ($Action -eq 'cleanup-env' -and -not $ConfirmCleanup.IsPresent) {
             Write-FallbackJsonError 'CLEANUP_CONFIRMATION_REQUIRED' '' ''
             $script:ExitCode = 2
@@ -729,7 +780,8 @@ try {
                     }
                 }
 
-                $runRes = Invoke-McpCli $cliPath $cliArgs $secretBytes $TimeoutMs
+                $isCredWrite = ($Action -in @('set-notion-token', 'rotate-notion-token', 'remove-notion-token'))
+                $runRes = Invoke-McpCli $cliPath $cliArgs $secretBytes $TimeoutMs $isCredWrite
                 if ($runRes.exitCode -ne 0) {
                     Emit-CliResponse $runRes
                     $script:ExitCode = $runRes.exitCode
@@ -780,18 +832,22 @@ try {
                     $rr = Invoke-McpCli $cliPath @('doctor', '--user-env-present', $uk, '--machine-env-present', $mkKeys) $null $TimeoutMs
                     Emit-CliResponse $rr
                 } elseif ($choice -eq '2' -or $choice -eq '3') {
-                    $sub = 'set-notion-token'
-                    if ($choice -eq '3') { $sub = 'rotate-notion-token' }
-                    $mSecret = Read-InteractiveSecretBytes $catalog 'prompt_secret'
-                    if ($null -eq $mSecret) {
-                        Write-FallbackJsonError 'SECRET_ENCODING_INVALID' '' 'PS1_STDIN_GUARD'
+                    if ($choice -eq '3' -and $TimeoutMs -lt $script:MinRotateTimeoutMs) {
+                        Write-FallbackJsonError 'TIMEOUT_TOO_LOW_FOR_ROTATE' 'MIN_ROTATE_TIMEOUT_150000_MS' 'PS1_TIMEOUT_GUARD'
                     } else {
-                        $rr = Invoke-McpCli $cliPath @($sub) $mSecret $TimeoutMs
-                        Emit-CliResponse $rr
-                        if ($rr.exitCode -eq 0) { $askClip = $true }
+                        $sub = 'set-notion-token'
+                        if ($choice -eq '3') { $sub = 'rotate-notion-token' }
+                        $mSecret = Read-InteractiveSecretBytes $catalog 'prompt_secret'
+                        if ($null -eq $mSecret) {
+                            Write-FallbackJsonError 'SECRET_ENCODING_INVALID' '' 'PS1_STDIN_GUARD'
+                        } else {
+                            $rr = Invoke-McpCli $cliPath @($sub) $mSecret $TimeoutMs $true
+                            Emit-CliResponse $rr
+                            if ($rr.exitCode -eq 0) { $askClip = $true }
+                        }
                     }
                 } elseif ($choice -eq '4') {
-                    $rr = Invoke-McpCli $cliPath @('remove-notion-token') $null $TimeoutMs
+                    $rr = Invoke-McpCli $cliPath @('remove-notion-token') $null $TimeoutMs $true
                     Emit-CliResponse $rr
                 } elseif ($choice -eq '5') {
                     $rr = Invoke-McpCli $cliPath @('print-config') $null $TimeoutMs
