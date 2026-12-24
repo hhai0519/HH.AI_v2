@@ -1,7 +1,7 @@
 {
   "schema": 2,
   "updated": "2026-12-24",
-  "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部 29 筆原因皆已由審查官核對確認（confirmed=true）；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
+  "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部原因的核對狀態以各筆 confirmed 為準；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
       "A",
@@ -1177,7 +1177,7 @@
       ],
       "status": "planned",
       "class": "C",
-      "plannedIn": "G6 第二切片（TD-223：改採 GitHub windows-latest runner 亦存在之短路徑）",
+      "plannedIn": "G6 第二切片（TD-223：程式碼修正與 D4 反向驗證證據已於 B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224 備妥；待 GitHub windows-full PASS 後於下一批轉為 fixed 並寫入 fixedCommit）",
       "watch": [
         "windows-full:WINDOWS_FULL_NOT_PASS"
       ],
@@ -1192,6 +1192,11 @@
       "confirmed": true,
       "todoIds": [
         "TD-223"
+      ],
+      "failedNodeids": [
+        "scripts/tests/test_d5_td037_harden.py::test_fast_unit_t1a_t1c_dso_pack_d5_check_parity_and_c2_readonly_git",
+        "scripts/tests/test_d5_td037_harden.py::test_fast_unit_t1c_d5_check_fail_closed_negatives",
+        "scripts/tests/test_d5_td037_harden.py::test_fast_unit_t2c_postmain_next_warm_cmd"
       ]
     },
     {
@@ -1202,7 +1207,7 @@
       ],
       "status": "planned",
       "class": "C",
-      "plannedIn": "G6 第二切片（TD-222：patch 模式允許清單僅接受 100644 與 100755，一併擋下 120000 與 160000）",
+      "plannedIn": "G6 第二切片（TD-222：程式碼修正與 D4 反向驗證證據已於 B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224 備妥；待 GitHub windows-full PASS 後於下一批轉為 fixed 並寫入 fixedCommit）",
       "watch": [
         "windows-full:WINDOWS_FULL_NOT_PASS"
       ],
@@ -1221,6 +1226,9 @@
       "distinctBy": "審查官 AUD-GEMINI-261217（2026-12-24）：測試檔（test_draft_precheck.py vs test_d5_td037_harden.py）與根因機制（git apply 將 120000 寫為一般檔且未檢查 patch mode vs runner 缺 C:/hhaud 退回較長 tmp_path 致 MAX_PATH_EXCEEDED）皆不同。",
       "todoIds": [
         "TD-222"
+      ],
+      "failedNodeids": [
+        "scripts/tests/test_draft_precheck.py::test_c3_git_apply_introduced_symlink_rejected_before_generate"
       ]
     }
   ]

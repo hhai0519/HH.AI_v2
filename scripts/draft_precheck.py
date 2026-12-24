@@ -1301,6 +1301,32 @@ def _clone_isolated_clones(source, work, base, clone_names):
     return env
 
 
+ALLOWED_PATCH_MODES = frozenset({'100644', '100755'})
+_PATCH_MODE_HEADERS = ('new file mode', 'new mode')
+
+
+def validate_patch_modes(patch_bytes):
+    """Reject unsafe git diff target file modes (e.g. 120000 symlink, 160000 gitlink) before git apply."""
+    in_header = False
+    for raw_line in patch_bytes.decode('utf-8', errors='replace').split('\n'):
+        line = raw_line.rstrip('\r')
+        if line.startswith('diff --git '):
+            in_header = True
+            continue
+        if not in_header:
+            continue
+        if line.startswith('@@') or line == 'GIT binary patch':
+            in_header = False
+            continue
+        for kw in _PATCH_MODE_HEADERS:
+            if line.startswith(kw) and (len(line) == len(kw) or line[len(kw)] in (' ', '\t')):
+                mode = line[len(kw):].strip()
+                require(mode in ALLOWED_PATCH_MODES, 'PATCH_UNSAFE_FILE_MODE')
+        if line.startswith('index ') or line.startswith('index\t'):
+            parts = line.split()
+            require(len(parts) <= 3 and (len(parts) < 3 or parts[2] in ALLOWED_PATCH_MODES), 'PATCH_UNSAFE_FILE_MODE')
+
+
 def _prepare_clones(source, patch, plan, work, definition, prompt, *, base, pj, allowed,
                     synthetic, clone_names):
     env = _clone_isolated_clones(source, work, base, clone_names)
@@ -1310,6 +1336,7 @@ def _prepare_clones(source, patch, plan, work, definition, prompt, *, base, pj, 
     cand = work / 'candclone'
     # C3: the runner's path guard precedes git apply and every generator.
     validate_author_targets(cand, pj, prompt=prompt, synthetic=synthetic)
+    validate_patch_modes(Path(patch).read_bytes())
     rc, _ = cmd(['git', '-C', str(cand), 'apply', '--check', str(patch)], work)
     require(rc == 0, 'PATCH_INVALID')
     # Same whitespace rules as gate_runner's `git diff --check`, and it also sees new files

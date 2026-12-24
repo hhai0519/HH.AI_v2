@@ -1,5 +1,5 @@
 {
-  "base_head": "5347c91",
+  "base_head": "4eec7bd",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -587,16 +587,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 493,
-      "sha256": "d1684def9bc314803238d85eb58358f15fd86520e652de7ca0d72956ecbac1ba"
+      "lines": 494,
+      "sha256": "96524ce321397429735dbfbdbc374fb90be65027c3e50678239e5b16f56982fc"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 463,
-      "sha256": "ad683d5582eefd33587617148f276f2367fe0076f2ddcf6569dcb2624b6a6646"
+      "lines": 464,
+      "sha256": "9eefe3834f326d0fde474a53bbdc71db0a31a023a11fae316459c0fe7a374fb3"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -639,7 +639,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "ebbf41ce804f367788222c22a33a912c4d2f988bdace870d0eac7d22171f0ddd"
+      "sha256": "99924dce00035849167b7f1abb73161a09e1fa48acc4a9a84c1d861ac18cf4e9"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -651,8 +651,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 285,
-      "sha256": "b26cdc25fdb5bd382d0fafd47ab9616dc368783d59594293b0715ef53743b7a3"
+      "lines": 286,
+      "sha256": "7993681e286918ebea141c2b531b10e772ed9cf93e1ed7b688a803f1fc9e13f9"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1162,8 +1162,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6568,
-      "sha256": "37e0ec8d4e95b60f938b1ebb2688760764ab88248dbc5d2824baf6c296d8ee1f"
+      "lines": 6570,
+      "sha256": "110cf059fcb726e33f30ad4474a4cd8d0e745e77addb81370ee2a7eeced10dcc"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -1187,8 +1187,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 3989,
-      "sha256": "35c16af8a20a2d60f49efd6ebbf6427cb32f0e675db0c5e226ba9580ca09ae00"
+      "lines": 4263,
+      "sha256": "75f5b729c074a8ed9bfad7d60ed7f7fd4d342a46f3ff2d9085af760071f98f7f"
     },
     "scripts/audit_packet.py": {
       "fences": 0,
@@ -1372,8 +1372,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 522,
-      "sha256": "947cd8206773b9d83d8bb7d38a1d6a93f3d8068025a63437b5cec8cb6ccc41da"
+      "lines": 601,
+      "sha256": "826f502adb86aa6b8029232671a372811f249dd04367f00f5cdd54f8fa022de3"
     },
     "scripts/delivery_pack.py": {
       "fences": 0,
@@ -1412,8 +1412,8 @@
         "# Allowlist (fail closed): only state documents under docs/ may go without a focused test set; any other path,",
         "# e.g. shared/*.js, .githooks/*, .gitattributes, pyproject.toml, uv.lock, .nvmrc or skills/**, may run as code."
       ],
-      "lines": 1642,
-      "sha256": "afbcb7f588a2e5658b4801d733e440b09d62ca5098ee684edae3a28d923e05d1"
+      "lines": 1669,
+      "sha256": "7bce1ff2b35f2fa05d90481a094d1b1a57afeab1ee577e55517c80a8b56b82aa"
     },
     "scripts/dso_verify.py": {
       "fences": 0,
@@ -1698,8 +1698,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 989,
-      "sha256": "590d85c881b5ad7aa14ebf9b139cb54adbb7fd7d67ebbf047c4b6723863dd9a5"
+      "lines": 1001,
+      "sha256": "244237420883b144a3c4f791c55fa6bacd1ef7898b92028f6490dc4e577b7634"
     },
     "scripts/secret_presence.py": {
       "fences": 0,
@@ -1792,8 +1792,8 @@
         "# --- Fast In-Memory / Local Unit Tests (placed first per TD-153 (1)) ---",
         "# --- Slower Git / CLI / Subprocess Integration Tests ---"
       ],
-      "lines": 4071,
-      "sha256": "4372a94d7640a1495b34e926eba5c19512f7c1e39a9e70a9b6093f6a64bd9d77"
+      "lines": 4560,
+      "sha256": "43009477ad1d3c9f8259d9f35d923b36fca5e4a8f0f843b9516dcf66384b2da1"
     },
     "scripts/tests/test_audit_packet.py": {
       "fences": 0,
@@ -2126,8 +2126,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 678,
-      "sha256": "ba3ce9c649ff411176b99be96e638b0d01187324cc552cf7cf11dc4e1d73a8e1"
+      "lines": 814,
+      "sha256": "2bf2d1ced4a46829d69bf65a194100c671d710014a2ac396dbeb78abf0a8073e"
     },
     "scripts/tests/test_d5_td037_harden.py": {
       "fences": 0,
@@ -2138,8 +2138,8 @@
         "# ---- T2c fast unit control ----",
         "# ---- TD-175 + C4 fast unit controls ----"
       ],
-      "lines": 1167,
-      "sha256": "8c8587d9b334b3ba6e2c2e6ab8ef6dd55ff7da52f1e2ad4ac2ff13ced6fb4c80"
+      "lines": 1240,
+      "sha256": "817184b8fb6ac05e61ea4af3b76bfb49bd6ecfc8857a4e9b21a9bbb0bf5aca76"
     },
     "scripts/tests/test_delivery_pack.py": {
       "fences": 0,
@@ -2213,8 +2213,8 @@
         "# --- TD-134: FINGERPRINT_TOOLS diff_ast_mutate.py ---",
         "# --- TD-136b: FINGERPRINT_TOOLS dso_verify.py ---"
       ],
-      "lines": 2895,
-      "sha256": "33f7d5036ae3706b488b7da737728575bfe39d1b33c51c348faa0d0cfd30e0fd"
+      "lines": 2957,
+      "sha256": "ef44143f69fd4c114b23ee7387390c63d1bdedf709fa10b0e16a93be63902330"
     },
     "scripts/tests/test_draft_precheck_fast.py": {
       "fences": 0,
@@ -2635,8 +2635,8 @@
         "# -*- coding: utf-8 -*-",
         "# --- Beta 2 (D4): reverseVerification schema, AST nodeid check, monotonic guard & CLI ---"
       ],
-      "lines": 1131,
-      "sha256": "3dca1a4b5ec69db877e7c3ae9c9f3f484eedbc87d2e1d7bcedf9fa274d2d69e8"
+      "lines": 1165,
+      "sha256": "b7919952307ad66771862114d459df57e3b303495301f292c7b4ccded63e5692"
     },
     "scripts/tests/test_s1_registry_transitions.py": {
       "fences": 0,
@@ -2990,7 +2990,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-24T04:50:04Z",
+  "generated_at": "2026-12-24T14:10:12Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

@@ -28,7 +28,7 @@
 
 `scripts/check_consistency.py` 之 **CHECK 31** 委由 `scripts/s1_registry.py` 執行，失敗即阻止過關（fail-closed）：
 
-1. UTF-8、無 BOM、僅 LF 換行，且符合 `schema: 2` 頂層與每筆原因必填欄位、狀態相依欄位（`fixed` 必含 `fixedIn`／`fixedCommit`、`planned` 必含 `plannedIn`、`unplanned` 必含 `followUp` 物件（含非空 `plannedIn` 與 `note`）、`accepted` 必含 `reason`）、`watch` 正規式、`fixedBy`／`outcomes` 鍵值對齊 `tasks`、`distinctFrom`／`distinctBy` 一致性、`class` 屬於 `A`–`F`／`UNCLASSIFIED`，以及 `todoIds` 全部存在於 `docs/TODO-LEDGER.md`。
+1. UTF-8、無 BOM、僅 LF 換行，且符合 `schema: 2` 頂層與每筆原因必填欄位、狀態相依欄位（`fixed` 必含 `fixedIn`／`fixedCommit`、`planned` 必含 `plannedIn`、`unplanned` 必含 `followUp` 物件（含非空 `plannedIn` 與 `note`）、`accepted` 必含 `reason`）、`watch` 正規式、`fixedBy`／`outcomes` 鍵值對齊 `tasks`、`distinctFrom`／`distinctBy` 一致性、`class` 屬於 `A`–`F`／`UNCLASSIFIED`，、`todoIds` 全部存在於 `docs/TODO-LEDGER.md`，以及選填陣列 `failedNodeids`（非空、不重複且符合 `<path>.py::<node>` 格式）。
 2. **只增不減比對**：讀取 `docs/refactor-backlog.md` 第 5.1 節 `上次核對通過的 HEAD：<40 hex>` 指向之 Git 提交；當該提交已存在 `docs/governance/s1-registry.json` 時，禁止刪除既有 `S1C-nnn`、禁止從 `tasks` 撤回既有 `TASK_ID`，並禁止將已確認之 `confirmed: true` 退回為 `false`。若 checkpoint 提交尚無本檔（例如首次建立本檔之批次），只輸出 INFO 並略過歷史差集。
 3. **不在 CI 以日期判失敗**：依與 `TODO-LEDGER` 過期提醒相同之決定性原則，CHECK 31 不讀取目前日曆時間。超過 7 天未重核之未結案（非 `fixed` 且非 `accepted`）項目僅由 `scripts/s1_registry.py summary` 與 `scripts/draft_precheck.py` 以資訊行提醒。
 
@@ -80,4 +80,4 @@ d. 已標 `fixed` 的測試再次失敗：算 S1 並歸零。
 e. 同一個 SHA 的候選 Run 與 main Run 失敗相同，算一筆。
 f. 比對測試的完整名稱（nodeid），不只看件數。Run 沒有完成或讀不到失敗名單時，寫「無法核對」，不可當成通過。
 
-在 G6 第二切片（`TD-225`）完成機械化前，每批由審查官依上述規則 `a`–`f` 人工核對。
+本機制已由 G6 第二切片（`B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224`，`TD-225`）機械化於 `scripts/ci_windows_shard.py`（逐行輸出 `CI_WINDOWS_RECONCILE_FAILED` 與保留類別段之 `  FAILED <nodeid>`、原始件數與截斷旗標）及 `scripts/aud_pipeline.py` `postmain-verify`（讀取 `promoted_sha` 之登記檔、強制 `run_attempt == 1`、區分 `WF_PASS`／`WF_KNOWN_OPEN_NO_RESET`／`WF_NEW_FAILURE`／`WF_FIXED_REGRESSION`／`WF_INFRA_FAILURE`／`WF_UNVERIFIABLE`，後四者皆非 0 退出且前三者寫出 `wf_s1_draft.json`）。

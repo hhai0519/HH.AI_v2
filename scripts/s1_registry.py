@@ -56,7 +56,7 @@ CAUSE_ALLOWED_KEYS = {
     'id', 'title', 'tasks', 'status', 'class', 'watch', 'evidence', 'by',
     'verified', 'confirmed', 'fixedIn', 'fixedCommit', 'fixedBy', 'plannedIn',
     'reason', 'followUp', 'distinctFrom', 'distinctBy', 'outcomes', 'todoIds',
-    'reverseVerification',
+    'reverseVerification', 'failedNodeids',
 }
 
 CAUSE_ID_RE = re.compile(r'^S1C-([0-9]{3,})$')
@@ -70,6 +70,7 @@ OID_RE = re.compile(r'^[0-9a-f]{40}$')
 TASK_ID_RE = re.compile(r'^[A-Za-z0-9_-]+$')
 SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 NODEID_RE = re.compile(r'^[A-Za-z0-9_./-]+\.py::[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)?$')
+FAILED_NODEID_RE = re.compile(r'^[A-Za-z0-9_./-]+\.py::\S(?:[^\x00-\x1f\r\n]*\S)?\Z')
 RV_INJECTABLE_KEYS = {
     'fixTask', 'injectable', 'injectionMethod',
     'oldResult', 'oldOutputSha256',
@@ -507,6 +508,17 @@ def validate_doc(doc: dict, ledger_ids: set, root_dir: str | None = None) -> lis
                 missing_tds = sorted(set(tds) - ledger_ids)
                 if missing_tds:
                     fails.append(f'{cid} todoIds 於 {LEDGER_REL} 找不到編號：{", ".join(missing_tds)}')
+
+        if 'failedNodeids' in c:
+            fnids = c['failedNodeids']
+            if not isinstance(fnids, list) or not fnids or not all(isinstance(n, str) for n in fnids):
+                fails.append(f'{cid} failedNodeids 必須為非空字串陣列')
+            else:
+                if len(set(fnids)) != len(fnids):
+                    fails.append(f'{cid} failedNodeids 不得重複')
+                for nid in fnids:
+                    if not FAILED_NODEID_RE.match(nid):
+                        fails.append(f'{cid} failedNodeids 格式無效：{nid!r}')
 
         if 'reverseVerification' in c:
             fails.extend(validate_reverse_verification(cid, c['reverseVerification'], root_dir=root_dir))

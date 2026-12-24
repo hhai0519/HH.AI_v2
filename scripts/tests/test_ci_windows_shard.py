@@ -380,6 +380,7 @@ def _sample_summaries(plan_sha="abc123", collected=3):
         "per_file_counts": {"scripts/tests/test_a.py": 2},
         "per_file_sec": {"scripts/tests/test_a.py": 1.2},
         "skipped_items": [{"nodeid": "scripts/tests/test_a.py::test_2", "reason": "win skip"}],
+        "failed_nodeids": [], "failed_raw_count": 0, "failed_nodeids_truncated": False,
     }
     s2 = {
         "schema_version": 1, "shard_index": 2, "shard_count": 2,
@@ -390,6 +391,7 @@ def _sample_summaries(plan_sha="abc123", collected=3):
         "per_file_counts": {"scripts/tests/test_b.py": 1},
         "per_file_sec": {"scripts/tests/test_b.py": 0.4},
         "skipped_items": [],
+        "failed_nodeids": [], "failed_raw_count": 0, "failed_nodeids_truncated": False,
     }
     return s1, s2
 
@@ -552,13 +554,13 @@ def test_reconcile_invalid_schema_duplicate_overlap_and_flags():
     rc, res = cws.reconcile_shards(2, [json.dumps(s1), json.dumps(s2_dup)], runner=_fail_if_called, out=lambda m: None)
     assert rc == 1 and "DUPLICATE_SHARD_INDEX_1" in res["reasons"]
 
-    s2_ov = dict(s2, files=["scripts/tests/test_a.py"], rc=1, timed_out=True, launch_error="OSError", junit_error="JUNIT_UNREADABLE", failures=1, unmapped=1)
+    s2_ov = dict(s2, files=["scripts/tests/test_a.py"], rc=1, timed_out=True, launch_error="OSError", junit_error="JUNIT_UNREADABLE", failures=1, unmapped=1, failed_nodeids=["scripts/tests/test_a.py::test_1"], failed_raw_count=1)
     rc, res = cws.reconcile_shards(2, [json.dumps(s1), json.dumps(s2_ov)], runner=_fail_if_called, out=lambda m: None)
     assert rc == 1
     for code in ("FILE_OVERLAP:scripts/tests/test_a.py", "SHARD_2_TIMEOUT", "SHARD_2_LAUNCH_ERROR", "SHARD_2_JUNIT_ERROR", "SHARD_2_NONZERO_RC", "SHARD_2_FAILED_TESTS", "UNMAPPED_TESTS"):
         assert code in res["reasons"], res["reasons"]
 
-    s2_err = dict(s2, errors=1)
+    s2_err = dict(s2, errors=1, failed_nodeids=["scripts/tests/test_b.py::test_1"], failed_raw_count=1)
     rc_e, res_e = cws.reconcile_shards(2, [json.dumps(s1), json.dumps(s2_err)], runner=_fail_if_called, out=lambda m: None)
     assert rc_e == 1 and "SHARD_2_FAILED_TESTS" in res_e["reasons"]
 
@@ -676,3 +678,137 @@ def test_main_cli_reconcile_run_probe_and_required_args(tmp_path, monkeypatch):
     monkeypatch.setattr(cws, "reconcile_shards", lambda cnt, raw, **kw: (rec_calls.append((cnt, kw["verify_collect"])) or (0, {})))
     assert cws.main(["reconcile", "--summary-file", str(f1)]) == 0
     assert rec_calls == [(4, False)]
+
+
+def test_parse_junit_details_failed_nodeids_nb2_nb3_nb4(tmp_path):
+    junit = tmp_path / "fail.xml"
+    junit.write_text(
+        '<testsuite tests="5" failures="2" errors="2" skipped="1">'
+        '<testcase classname="scripts.tests.test_a.TestAlpha" name="test_same" time="0.1">'
+        '<failure message="body" /></testcase>'
+        '<testcase classname="scripts.tests.test_a.TestAlpha" name="test_same" time="0.0">'
+        '<error message="teardown" /></testcase>'
+        '<testcase classname="scripts.tests.test_a.TestBeta" name="test_same" time="0.2">'
+        '<failure message="beta" /></testcase>'
+        '<testcase classname="scripts.tests.test_a.Outer.Inner" name="test_skip" time="0.0">'
+        '<skipped message="skip cls" /></testcase>'
+        '<testcase classname="other.mod" name="test_unmapped" time="0.0">'
+        '<error message="unmapped err" /></testcase>'
+        '</testsuite>',
+        encoding="utf-8",
+        newline="\n",
+    )
+    det = cws.parse_junit_details(str(junit), ["scripts/tests/test_a.py"])
+    assert det["failed_raw_count"] == 4
+    assert det["failed_nodeids_truncated"] is False
+    assert det["failed_nodeids"] == [
+        "other.mod::test_unmapped",
+        "scripts/tests/test_a.py::TestAlpha::test_same",
+        "scripts/tests/test_a.py::TestBeta::test_same",
+    ]
+    assert det["skipped_items"] == [
+        {"nodeid": "scripts/tests/test_a.py::Outer::Inner::test_skip", "reason": "skip cls"},
+    ]
+    # NB4 truncation guard
+    det_trunc = cws.parse_junit_details(str(junit), ["scripts/tests/test_a.py"], max_failed_chars=40)
+    assert det_trunc["failed_nodeids_truncated"] is True
+    assert det_trunc["failed_nodeids"] == ["other.mod::test_unmapped"]
+    assert det_trunc["failed_raw_count"] == 4
+
+    # Exact small boundary: len("scripts/tests/test_a.py::test_len") == 33, cost == 33 + 4 == 37
+    junit_len = tmp_path / "len.xml"
+    junit_len.write_text(
+        '<testsuite tests="1" failures="1" errors="0" skipped="0">'
+        '<testcase classname="scripts.tests.test_a" name="test_len" time="0.0">'
+        '<failure message="x" /></testcase></testsuite>',
+        encoding="utf-8",
+        newline="\n",
+    )
+    det_fit = cws.parse_junit_details(str(junit_len), ["scripts/tests/test_a.py"], max_failed_chars=37)
+    assert det_fit["failed_nodeids_truncated"] is False
+    assert det_fit["failed_nodeids"] == ["scripts/tests/test_a.py::test_len"]
+    det_over = cws.parse_junit_details(str(junit_len), ["scripts/tests/test_a.py"], max_failed_chars=36)
+    assert det_over["failed_nodeids_truncated"] is True
+    assert det_over["failed_nodeids"] == []
+
+    # Default MAX_FAILED_NODEIDS_CHARS exact boundary: 120 * (96 + 4) == 12000 vs 12001
+    def _build_default_xml(last_extra: str) -> str:
+        cases = []
+        for idx in range(120):
+            # len("scripts/tests/test_a.py::t") == 26; 26 + 3 + 67 == 96
+            tname = f"t{idx:03d}_" + ("x" * 66) + (last_extra if idx == 119 else "")
+            cases.append(
+                f'<testcase classname="scripts.tests.test_a" name="{tname}" time="0.0">'
+                '<failure message="x" /></testcase>'
+            )
+        return '<testsuite tests="120" failures="120" errors="0" skipped="0">' + "".join(cases) + "</testsuite>"
+
+    junit_12000 = tmp_path / "b12000.xml"
+    junit_12000.write_text(_build_default_xml(""), encoding="utf-8", newline="\n")
+    det_12000 = cws.parse_junit_details(str(junit_12000), ["scripts/tests/test_a.py"])
+    assert det_12000["failed_nodeids_truncated"] is False and len(det_12000["failed_nodeids"]) == 120
+    junit_12001 = tmp_path / "b12001.xml"
+    junit_12001.write_text(_build_default_xml("y"), encoding="utf-8", newline="\n")
+    det_12001 = cws.parse_junit_details(str(junit_12001), ["scripts/tests/test_a.py"])
+    assert det_12001["failed_nodeids_truncated"] is True and len(det_12001["failed_nodeids"]) == 119
+
+
+def test_reconcile_failed_nodeids_emit_and_fail_closed_guards():
+    s1, s2 = _sample_summaries()
+    logs_ok = []
+    rc_ok, res_ok = cws.reconcile_shards(2, [json.dumps(s1), json.dumps(s2)], runner=_fail_if_called, out=logs_ok.append)
+    assert rc_ok == 0 and res_ok["failed_shards"] == [] and res_ok["reasons"] == []
+    assert "CI_WINDOWS_RECONCILE_FAILED total=0 raw=0 truncated=false shards=NONE" in logs_ok
+
+    s1_f = dict(
+        s1, failures=1, errors=1,
+        failed_nodeids=["scripts/tests/test_a.py::TestAlpha::test_1"],
+        failed_raw_count=2,
+    )
+    s2_f = dict(
+        s2, failures=1,
+        failed_nodeids=["scripts/tests/test_b.py::test_1", "scripts/tests/test_a.py::TestAlpha::test_1"],
+        failed_raw_count=1,
+    )
+    logs = []
+    rc, res = cws.reconcile_shards(2, [json.dumps(s1_f), json.dumps(s2_f)], runner=_fail_if_called, out=logs.append)
+    assert rc == 1
+    assert res["reasons"] == ["SHARD_1_FAILED_TESTS", "SHARD_2_FAILED_TESTS"]
+    assert res["failed_shards"] == [1, 2]
+    assert res["failed_raw_count"] == 3
+    assert res["failed_nodeids_truncated"] is False
+    assert res["failed_nodeids"] == [
+        "scripts/tests/test_a.py::TestAlpha::test_1",
+        "scripts/tests/test_b.py::test_1",
+    ]
+    assert "CI_WINDOWS_RECONCILE_FAILED total=2 raw=3 truncated=false shards=1,2" in logs
+    assert "  FAILED scripts/tests/test_a.py::TestAlpha::test_1" in logs
+    assert "  FAILED scripts/tests/test_b.py::test_1" in logs
+
+    # Invalid types
+    for bad_patch in (
+        {"failed_nodeids": "bad"},
+        {"failed_nodeids": [""]},
+        {"failed_nodeids": [123]},
+        {"failed_raw_count": True},
+        {"failed_raw_count": -1},
+        {"failed_nodeids_truncated": 1},
+    ):
+        rc_b, res_b = cws.reconcile_shards(2, [json.dumps(dict(s1, **bad_patch)), json.dumps(s2)], runner=_fail_if_called, out=lambda m: None)
+        assert rc_b == 1 and "SHARD_1_FAILED_NODEIDS_INVALID" in res_b["reasons"]
+
+    # Truncated, raw mismatch, missing when failures>0, unexpected when failures==0
+    logs_t = []
+    rc_t, res_t = cws.reconcile_shards(2, [json.dumps(dict(s1_f, failed_nodeids_truncated=True)), json.dumps(s2)], runner=_fail_if_called, out=logs_t.append)
+    assert rc_t == 1 and "SHARD_1_FAILED_NODEIDS_TRUNCATED" in res_t["reasons"] and res_t["failed_nodeids_truncated"] is True
+    assert res_t["failed_shards"] == [1]
+    assert "CI_WINDOWS_RECONCILE_FAILED total=1 raw=2 truncated=true shards=1" in logs_t
+
+    rc_r, res_r = cws.reconcile_shards(2, [json.dumps(dict(s1_f, failed_raw_count=1)), json.dumps(s2)], runner=_fail_if_called, out=lambda m: None)
+    assert rc_r == 1 and "SHARD_1_FAILED_RAW_COUNT_MISMATCH" in res_r["reasons"]
+
+    rc_m, res_m = cws.reconcile_shards(2, [json.dumps(dict(s1, failures=1, failed_nodeids=[], failed_raw_count=1)), json.dumps(s2)], runner=_fail_if_called, out=lambda m: None)
+    assert rc_m == 1 and "SHARD_1_FAILED_NODEIDS_MISSING" in res_m["reasons"]
+
+    rc_u, res_u = cws.reconcile_shards(2, [json.dumps(dict(s1, failed_nodeids=["scripts/tests/test_a.py::test_1"])), json.dumps(s2)], runner=_fail_if_called, out=lambda m: None)
+    assert rc_u == 1 and "SHARD_1_FAILED_NODEIDS_UNEXPECTED" in res_u["reasons"]

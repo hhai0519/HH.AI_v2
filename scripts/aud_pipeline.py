@@ -170,6 +170,17 @@ DEFAULT_POSTMAIN_TOOL_TIMEOUT = 120.0
 DEFAULT_POSTMAIN_CLEANUP_MIN_AGE_SEC = 3600.0
 POSTMAIN_WORKFLOW_NAME = "Verify"
 POSTMAIN_WORKFLOW_PATH = ".github/workflows/verify.yml"
+WF_WORKFLOW_NAME = "Windows Full Tests"
+WF_WORKFLOW_PATH = ".github/workflows/windows-full.yml"
+_WF_TS_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T[0-9:.]+Z ")
+_WF_RECONCILE_RE = re.compile(
+    r"^CI_WINDOWS_RECONCILE status=(PASS|FAIL) shards=(\d+)/(\d+) collected=(\S+) "
+    r"executed=(\d+) skipped=(\d+) failures=(\d+) errors=(\d+) reasons=(\S+)$"
+)
+_WF_FAILED_HDR_RE = re.compile(
+    r"^CI_WINDOWS_RECONCILE_FAILED total=(\d+) raw=(\d+) truncated=(true|false) shards=(\S+)$"
+)
+_WF_TEST_FAILURE_SUFFIXES = ("JOB_RESULT_failure", "NONZERO_RC", "FAILED_TESTS")
 POSTMAIN_CLEANUP_PREFIX_RE = re.compile(r"^hhai-postmain-[A-Za-z0-9_-]{6,64}$")
 REPLY_POSTMAIN_CI_RE = re.compile(
     r"^CI_RUN phase=postmain run_id=([1-9][0-9]*) attempt=([1-9][0-9]*) "
@@ -3416,6 +3427,217 @@ def _evaluate_postmain_verdict(
     return "PASS", EXIT_PASS
 
 
+def _parse_wf_run_and_log(
+    run_bytes: bytes,
+    log_bytes: bytes,
+    *,
+    promoted_sha: str,
+    is_candidate: bool,
+) -> dict[str, Any]:
+    """Parse one Windows Full Tests run JSON + reconcile raw log (fail-closed WF_UNVERIFIABLE)."""
+    try:
+        run_obj = json.loads(run_bytes.decode("utf-8"))
+        log_text = log_bytes.decode("utf-8", errors="strict")
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", f"invalid wf input: {exc}") from None
+    if not isinstance(run_obj, dict):
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "wf run json must be object")
+    run_id = run_obj.get("id")
+    branch = run_obj.get("head_branch")
+    bad_branch = (not branch or branch == "main") if is_candidate else (branch != "main")
+    if (
+        type(run_id) is not int or run_id <= 0
+        or run_obj.get("name") != WF_WORKFLOW_NAME
+        or run_obj.get("path") != WF_WORKFLOW_PATH
+        or run_obj.get("event") != "push"
+        or str(run_obj.get("head_sha") or "").lower() != promoted_sha
+        or bad_branch
+        or type(run_obj.get("run_attempt")) is not int or run_obj.get("run_attempt") != 1
+        or run_obj.get("status") != "completed"
+    ):
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "wf run metadata mismatch or incomplete")
+
+    lines = [_WF_TS_PREFIX_RE.sub("", raw.rstrip("\r")) for raw in log_text.split("\n")]
+    rec_hits = [m for ln in lines if (m := _WF_RECONCILE_RE.match(ln))]
+    hdr_hits = [(idx, m) for idx, ln in enumerate(lines) if (m := _WF_FAILED_HDR_RE.match(ln))]
+    if len(rec_hits) != 1 or len(hdr_hits) != 1:
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "expected single reconcile & failed header line")
+    rec_m = rec_hits[0]
+    hdr_idx, hdr_m = hdr_hits[0]
+
+    rec_status = rec_m.group(1)
+    failures = int(rec_m.group(7))
+    errors = int(rec_m.group(8))
+    reasons_raw = rec_m.group(9)
+    total = int(hdr_m.group(1))
+    raw_count = int(hdr_m.group(2))
+    truncated = hdr_m.group(3) == "true"
+    shards_raw = hdr_m.group(4)
+
+    if truncated:
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "failed_nodeids truncated")
+    conclusion = run_obj["conclusion"]
+    if rec_status == "PASS" and not (conclusion == "success" and reasons_raw == "NONE" and failures == 0 and errors == 0):
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "reconcile PASS inconsistent with run")
+    if rec_status == "FAIL" and not (conclusion == "failure" and reasons_raw != "NONE"):
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "reconcile FAIL inconsistent with run")
+
+    failed_nodeids: list[str] = []
+    for ln in lines[hdr_idx + 1 :]:
+        if not ln.startswith("  FAILED "):
+            break
+        nid = ln[len("  FAILED "):]
+        if not nid or nid != nid.strip():
+            raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "malformed FAILED nodeid line")
+        failed_nodeids.append(nid)
+    if len(failed_nodeids) != total or len(set(failed_nodeids)) != total:
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "FAILED line count or duplicate mismatch")
+    if raw_count != failures + errors or (raw_count > 0 and total == 0):
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "raw failure count mismatch")
+
+    if shards_raw == "NONE":
+        if total != 0:
+            raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "shards=NONE with nonzero failures")
+        failed_shards: list[int] = []
+    else:
+        try:
+            failed_shards = [int(tok) for tok in shards_raw.split(",")]
+        except ValueError:
+            raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "invalid failed shards csv") from None
+        if total == 0 or any(i <= 0 for i in failed_shards) or len(set(failed_shards)) != len(failed_shards):
+            raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "inconsistent failed shards csv")
+
+    reasons = [] if reasons_raw == "NONE" else reasons_raw.split(",")
+    return {
+        "run_id": run_id,
+        "head_branch": branch,
+        "conclusion": conclusion,
+        "status": rec_status,
+        "failures": failures,
+        "errors": errors,
+        "raw": raw_count,
+        "total": total,
+        "reasons": reasons,
+        "failed_shards": sorted(failed_shards),
+        "failed_nodeids": sorted(failed_nodeids),
+    }
+
+
+def _load_promoted_s1_registry(repo_p: Path, promoted_sha: str) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
+    """NB5: Load s1-registry.json strictly from promoted_sha git object (never working tree)."""
+    try:
+        raw = _run_git_bounded(repo_p, ["show", f"{promoted_sha}:docs/governance/s1-registry.json"])
+        doc = json.loads(raw.decode("utf-8"))
+    except (PipelineError, UnicodeDecodeError, ValueError) as exc:
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", f"cannot read promoted registry: {exc}") from None
+    causes = doc.get("causes") if isinstance(doc, dict) else None
+    if not isinstance(causes, list):
+        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "promoted registry causes invalid")
+    open_map: dict[str, list[str]] = {}
+    fixed_map: dict[str, list[str]] = {}
+    for c in causes:
+        if not isinstance(c, dict):
+            continue
+        cid = c.get("id")
+        fnids = c.get("failedNodeids")
+        if not isinstance(cid, str) or not isinstance(fnids, list):
+            continue
+        target = fixed_map if c.get("status") == "fixed" else open_map
+        for nid in fnids:
+            if isinstance(nid, str):
+                target.setdefault(nid, []).append(cid)
+    return open_map, fixed_map
+
+
+def _evaluate_windows_full(
+    repo_p: Path,
+    *,
+    promoted_sha: str,
+    task_id: str,
+    main_run_bytes: bytes,
+    main_log_bytes: bytes,
+    cand_run_bytes: bytes | None = None,
+    cand_log_bytes: bytes | None = None,
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Evaluate Windows Full Tests against promoted s1-registry.json (d8-s1-registry.md §7 a-f + B2/NB5)."""
+    main_info = _parse_wf_run_and_log(main_run_bytes, main_log_bytes, promoted_sha=promoted_sha, is_candidate=False)
+    runs = [main_info]
+    cand_info: dict[str, Any] | None = None
+    if cand_run_bytes is not None and cand_log_bytes is not None:
+        cand_info = _parse_wf_run_and_log(cand_run_bytes, cand_log_bytes, promoted_sha=promoted_sha, is_candidate=True)
+        runs.append(cand_info)
+    open_map, fixed_map = _load_promoted_s1_registry(repo_p, promoted_sha)
+
+    same_failures: bool | None = (main_info["failed_nodeids"] == cand_info["failed_nodeids"]) if cand_info is not None else None
+    union_failed = sorted(set().union(*(r["failed_nodeids"] for r in runs)))
+    failed_runs = [r for r in runs if r["status"] == "FAIL"]
+    infra_reasons: list[str] = []
+    for r in failed_runs:
+        allowed = {f"SHARD_{i}_{sfx}" for i in r["failed_shards"] for sfx in _WF_TEST_FAILURE_SUFFIXES}
+        extra = [x for x in r["reasons"] if x not in allowed]
+        if extra:
+            infra_reasons.extend(extra)
+        if not r["failed_nodeids"]:
+            infra_reasons.append("EMPTY_FAILED_NODEIDS")
+    infra_reasons = sorted(set(infra_reasons))
+
+    uncovered = [n for n in union_failed if n not in open_map]
+    fixed_regs = [n for n in uncovered if n in fixed_map]
+    new_failures = [n for n in uncovered if n not in fixed_map]
+
+    if not failed_runs:
+        verdict = "WF_PASS"
+        reset_req = False
+    elif infra_reasons:
+        verdict = "WF_INFRA_FAILURE"
+        reset_req = True
+    elif not uncovered:
+        verdict = "WF_KNOWN_OPEN_NO_RESET"
+        reset_req = False
+    elif fixed_regs:
+        verdict = "WF_FIXED_REGRESSION"
+        reset_req = True
+    else:
+        verdict = "WF_NEW_FAILURE"
+        reset_req = True
+
+    draft: dict[str, Any] | None = None
+    if reset_req:
+        commit_date = _run_git_bounded(repo_p, ["show", "-s", "--format=%cs", promoted_sha]).decode("utf-8").strip()
+        run_ids = [r["run_id"] for r in runs]
+        draft = {
+            "schema": 2,
+            "kind": "S1_REGISTRY_DRAFT",
+            "candidateOnly": True,
+            "id": None,
+            "title": None,
+            "status": None,
+            "tasks": [task_id],
+            "watch": [f"windows-full:{verdict}"],
+            "class": "UNCLASSIFIED",
+            "confirmed": False,
+            "by": "aud_pipeline",
+            "verified": {"by": "aud_pipeline", "date": commit_date, "basis": f"windows-full {verdict} runs={run_ids}"},
+            "evidence": f"promoted_sha={promoted_sha} runs={run_ids} verdict={verdict} infra={infra_reasons}",
+            "failedNodeids": union_failed,
+            "newFailures": new_failures,
+            "fixedRegressions": fixed_regs,
+            "infraReasons": infra_reasons,
+        }
+
+    detail: dict[str, Any] = {
+        "verdict": verdict,
+        "d6_reset_required": reset_req,
+        "union_failed_nodeids": union_failed,
+        "new_failures": new_failures,
+        "fixed_regressions": fixed_regs,
+        "infra_reasons": infra_reasons,
+        "candidate_main_same_failures": same_failures,
+        "runs": runs,
+    }
+    return detail, draft
+
+
 def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
     """TD-031: Single-command offline POST-MAIN verifier (8-step cross-bound, read-only toward --repo)."""
     t0 = time.monotonic()
@@ -3430,6 +3652,12 @@ def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
     in_paths = {lbl: _require_safe_source_file(getattr(ns, lbl), f"--{lbl}") for lbl in ("prod_prompt", "promote_prompt", "promote_reply", "remote_refs", "run_json", "jobs_json", "verify_log", "gateway_log")}
     if getattr(ns, "executor_reply_file", None):
         in_paths["executor_reply_file"] = _require_safe_source_file(ns.executor_reply_file, "--executor-reply-file")
+    wf_opt_labels = ("wf_run_json", "wf_reconcile_log", "wf_candidate_run_json", "wf_candidate_reconcile_log")
+    wf_enabled = bool(getattr(ns, "require_windows_full", False)) or any(getattr(ns, lbl, None) for lbl in wf_opt_labels)
+    for lbl in wf_opt_labels:
+        val = getattr(ns, lbl, None)
+        if val:
+            in_paths[lbl] = _require_safe_source_file(val, f"--{lbl.replace('_', '-')}")
     in_norms = {_norm_key(p) for p in in_paths.values()}
 
     if getattr(ns, "json_out", None):
@@ -3445,7 +3673,7 @@ def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
 
     out_dir_p = validate_external_dir(ns.out_dir, [repo_p], "--out-dir") if ns.out_dir else None
     out_zip_p = (validate_external_dir(Path(ns.out_zip).parent, [repo_p], "--out-zip") / Path(ns.out_zip).name) if ns.out_zip else None
-    out_names = ("ci_postmain.json", "ci_extract.json", "audit_packet_postmain.json", "cap_count_postmain.json", "postmain_summary.json")
+    out_names = ("ci_postmain.json", "ci_extract.json", "audit_packet_postmain.json", "cap_count_postmain.json", "postmain_summary.json", "wf_s1_draft.json")
     if out_dir_p and any(_norm_key(out_dir_p / fn) in in_norms for fn in out_names):
         raise PipelineError(EXIT_INVALID_ARGS, "OUT_CONFLICTS_WITH_INPUT", "out-dir collides with input")
     if out_zip_p and (_has_reparse_or_symlink_ancestor(Path(ns.out_zip)) or _norm_key(out_zip_p) in in_norms):
@@ -3521,6 +3749,47 @@ def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
             ))
             cap_doc = _run_step("cap_count", lambda: _run_postmain_cap_count(repo_p, promoted_sha, env=sub_env, cwd=run_td_p, timeout=tool_to))
 
+            wf_det: dict[str, Any] | None = None
+            if wf_enabled:
+                def _step_wf() -> dict[str, Any]:
+                    has_main = ("wf_run_json" in raw_blobs) and ("wf_reconcile_log" in raw_blobs)
+                    has_cand_run = "wf_candidate_run_json" in raw_blobs
+                    has_cand_log = "wf_candidate_reconcile_log" in raw_blobs
+                    if not has_main or (has_cand_run != has_cand_log):
+                        raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "incomplete --wf-* arguments")
+                    det, draft = _evaluate_windows_full(
+                        repo_p,
+                        promoted_sha=promoted_sha,
+                        task_id=bind["task_id"],
+                        main_run_bytes=raw_blobs["wf_run_json"],
+                        main_log_bytes=raw_blobs["wf_reconcile_log"],
+                        cand_run_bytes=raw_blobs.get("wf_candidate_run_json"),
+                        cand_log_bytes=raw_blobs.get("wf_candidate_reconcile_log"),
+                    )
+                    if draft is not None:
+                        det["draft"] = draft
+                        if out_dir_p:
+                            draft_b = _dump_json_bytes(draft)
+                            det["draft_path"] = str(out_dir_p / "wf_s1_draft.json")
+                            det["draft_bytes"] = _atomic_write_bytes(out_dir_p / "wf_s1_draft.json", draft_b)
+                            det["draft_sha256"] = _sha256_bytes(draft_b)
+                    return det
+
+                wf_st = time.monotonic()
+                try:
+                    wf_det = _step_wf()
+                except PipelineError as exc:
+                    checks.append({"name": "windows_full", "status": "FAIL", "reason_code": exc.reason_code, "elapsed_sec": round(time.monotonic() - wf_st, 3), "details": {"detail": exc.detail}})
+                    raise
+                verdict = wf_det["verdict"]
+                if verdict in ("WF_PASS", "WF_KNOWN_OPEN_NO_RESET"):
+                    checks.append({"name": "windows_full", "status": "PASS", "reason_code": verdict, "elapsed_sec": round(time.monotonic() - wf_st, 3), "details": wf_det})
+                else:
+                    checks.append({"name": "windows_full", "status": "FAIL", "reason_code": verdict, "elapsed_sec": round(time.monotonic() - wf_st, 3), "details": wf_det})
+                    rep = _build_envelope(subcommand="postmain-verify", base_oid=base_oid, candidate_sha=promoted_sha, overall_status=verdict, exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
+                    rep["authority"] = "MECHANICAL_POSTMAIN_CHECK_NOT_SOLE_VERDICT"
+                    return rep
+
             cleanup_res = _cleanup_strict_prefix_dirs(td_path, active_dir=run_td_p, min_age_sec=ns.cleanup_min_age_sec) if ns.cleanup_stale_temp else None
             next_warm_cmd = _build_postmain_next_warm_cmd(repo_p)
             summary_doc = {
@@ -3530,6 +3799,8 @@ def _postmain_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
                 "ci_extract": ci_det["ci_extract"], "cap_count": cap_doc, "audit_packet_k_focused": ap_det["k_focused"], "cleanup": cleanup_res,
                 "next_warm_cmd": next_warm_cmd,
             }
+            if wf_det is not None:
+                summary_doc["windows_full"] = wf_det
             if "reply_source" in reply_det:
                 summary_doc["reply_verification"] = {k: reply_det[k] for k in ("reply_source", "chat_drift", "canonical_body_sha256")}
             art_bytes = {
@@ -3710,6 +3981,9 @@ _POSTMAIN_ARG_SPECS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (("--run-json",), {"required": True}), (("--jobs-json",), {"required": True}),
     (("--verify-log",), {"required": True}), (("--gateway-log",), {"required": True}),
     (("--executor-reply-file",), {}),
+    (("--wf-run-json",), {}), (("--wf-reconcile-log",), {}),
+    (("--wf-candidate-run-json",), {}), (("--wf-candidate-reconcile-log",), {}),
+    (("--require-windows-full",), {"action": "store_true"}),
     (("--temp-dir",), {}), (("--out-dir",), {}), (("--out-zip",), {}),
     (("--zip-entry-time",), {"choices": ["fixed", "taiwan"], "default": "fixed"}),
     (("--require-repo-head",), {"action": "store_true"}),

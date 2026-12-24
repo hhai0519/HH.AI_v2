@@ -1129,3 +1129,37 @@ def test_d4_same_fixed_in_fixed_to_fixed_still_locks_fix_task_and_shas():
         bad_sha['causes'][0]['reverseVerification'][sha_k] = 'f' * 64
         fails_sha = reg.check_monotonic(prior, bad_sha)
         assert any(sha_k in f and '不得變更' in f for f in fails_sha), (sha_k, fails_sha)
+
+
+def test_failed_nodeids_validation():
+    doc = _make_doc()
+    c0 = doc['causes'][0]
+    c0['failedNodeids'] = [
+        'scripts/tests/test_a.py::test_fn',
+        'scripts/tests/test_b.py::TestCls::test_m[case 1]',
+    ]
+    assert reg.validate_doc(doc, {'TD-001'}) == []
+
+    for bad in (
+        [],
+        'scripts/tests/test_a.py::test_fn',
+        ('scripts/tests/test_a.py::test_fn',),
+        [123],
+    ):
+        d = copy.deepcopy(doc)
+        d['causes'][0]['failedNodeids'] = bad
+        fails = reg.validate_doc(d, {'TD-001'})
+        assert any('必須為非空字串陣列' in f for f in fails), (bad, fails)
+
+    for bad in (
+        ['scripts/tests/test_a.py::t', 'scripts/tests/test_a.py::t'],
+        ['scripts/tests/test_a.py'],
+        ['scripts/tests/test_a.txt::test_fn'],
+        ['scripts/tests/test_a.py:: test_fn'],
+        ['scripts/tests/test_a.py::test_fn '],
+        ['scripts/tests/test_a.py::test_fn\n'],
+    ):
+        d = copy.deepcopy(doc)
+        d['causes'][0]['failedNodeids'] = bad
+        fails = reg.validate_doc(d, {'TD-001'})
+        assert any('failedNodeids' in f for f in fails), (bad, fails)

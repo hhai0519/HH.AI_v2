@@ -72,12 +72,46 @@ def _init_mini_repo(repo: Path, files: dict[str, bytes]) -> str:
     return _run_git(repo, "rev-parse", "HEAD").decode("utf-8").strip()
 
 
+def _temp_root_fits_max_path(cand: Path) -> bool:
+    try:
+        resolved = Path(os.path.realpath(str(cand), strict=False))
+        ap.validate_temp_dir_max_path(
+            os.path.join(str(resolved), "d5u-" + ("x" * 8)),
+            ap.EMX_PATCH_MAX_REL_LEN,
+        )
+        return True
+    except (ap.PipelineError, OSError):
+        return False
+
+
+def _choose_short_ascii_root(
+    fallback_root: Path,
+    *,
+    is_nt: bool | None = None,
+    hhaud_root: Path | None = None,
+    system_temp: str | Path | None = None,
+) -> Path:
+    nt = (os.name == "nt") if is_nt is None else bool(is_nt)
+    if nt:
+        hh = Path("C:/hhaud") if hhaud_root is None else Path(hhaud_root)
+        candidates: list[Path] = []
+        if hh.exists():
+            candidates.append(hh / "t04")
+        candidates.append(Path(tempfile.gettempdir()) if system_temp is None else Path(system_temp))
+        for cand in candidates:
+            if _temp_root_fits_max_path(cand):
+                try:
+                    cand.mkdir(parents=True, exist_ok=True)
+                    return cand
+                except OSError:
+                    continue
+        return fallback_root
+    return Path("/tmp") if Path("/tmp").is_dir() else fallback_root
+
+
 @contextmanager
 def _short_ascii_temp_dir(fallback_root: Path):
-    if os.name == "nt":
-        base_parent = Path("C:/hhaud/t04") if Path("C:/hhaud").exists() else fallback_root
-    else:
-        base_parent = Path("/tmp") if Path("/tmp").is_dir() else fallback_root
+    base_parent = _choose_short_ascii_root(fallback_root)
     base_parent.mkdir(parents=True, exist_ok=True)
     td = Path(tempfile.mkdtemp(prefix="d5u-", dir=str(base_parent)))
     try:
@@ -206,6 +240,45 @@ def _repack_zip_with_sums(src_dir: Path, out_zip: Path, *, drop_sums: bool = Fal
 
 
 # ---- C1 + TD-037 fast unit controls ----
+
+def test_fast_unit_short_ascii_temp_dir_boundary_34_vs_35(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """B3 / S1C-031: validate_temp_dir_max_path probe accepts 34-char root and rejects 35-char / 40-char / non-ASCII."""
+    fallback = tmp_path / "fb"
+    absent_hh = tmp_path / "no_hhaud"
+    monkeypatch.setattr(Path, "mkdir", lambda self, *a, **k: None)
+
+    prefix = "D:\\" if os.name == "nt" else "/"
+    root_34 = Path(prefix + "a" * (34 - len(prefix)))
+    root_35 = Path(prefix + "a" * (35 - len(prefix)))
+    root_40 = Path(prefix + "a" * (40 - len(prefix)))
+    root_non_ascii = Path(prefix + "中")
+    assert len(str(root_34)) == 34
+    assert len(str(root_35)) == 35
+    assert len(str(root_40)) == 40
+
+    assert _choose_short_ascii_root(fallback, is_nt=True, hhaud_root=absent_hh, system_temp=root_34) == root_34
+    assert _choose_short_ascii_root(fallback, is_nt=True, hhaud_root=absent_hh, system_temp=root_35) == fallback
+    assert _choose_short_ascii_root(fallback, is_nt=True, hhaud_root=absent_hh, system_temp=root_40) == fallback
+    assert _choose_short_ascii_root(fallback, is_nt=True, hhaud_root=absent_hh, system_temp=root_non_ascii) == fallback
+
+
+def test_fast_unit_short_ascii_temp_dir_absent_hhaud_real(tmp_path: Path) -> None:
+    """S1C-031: when C:/hhaud is absent and TEMP is a short ASCII dir, chosen root passes ensure_safe_temp_dir."""
+    fallback = tmp_path / "fallback_long"
+    absent_hh = tmp_path / "absent_hhaud"
+    real_short = Path(tempfile.gettempdir())
+    if not _temp_root_fits_max_path(real_short):
+        real_short = Path("C:/t17") if os.name == "nt" else Path("/tmp")
+    real_short.mkdir(parents=True, exist_ok=True)
+    chosen = _choose_short_ascii_root(fallback, is_nt=True, hhaud_root=absent_hh, system_temp=real_short)
+    assert chosen == real_short
+    td = Path(tempfile.mkdtemp(prefix="d5u-", dir=str(chosen)))
+    try:
+        resolved, _info = ap.ensure_safe_temp_dir(str(td), [REPO_ROOT], max_rel_len=ap.EMX_PATCH_MAX_REL_LEN)
+        assert resolved.is_dir()
+    finally:
+        shutil.rmtree(td, ignore_errors=True)
+
 
 def test_fast_unit_c1_verifier_tools_ast_closure_and_guard(tmp_path: Path) -> None:
     """C1(a)(b)(c): mechanical AST+subprocess closure matches VERIFIER_TOOLS, catches omissions, normalizes paths."""

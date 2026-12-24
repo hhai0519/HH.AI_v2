@@ -32,6 +32,67 @@ def _make_td162_git_source(tmp_path):
     return _build_simulated_source(case_dir)
 
 
+
+def test_fast_unit_validate_patch_modes_all_guards_and_nb1():
+    # Safe regular & executable modes pass
+    safe_patch = (
+        b"diff --git a/a.py b/a.py\n"
+        b"new file mode 100644\n"
+        b"index 0000000..1111111\n"
+        b"@@ -0,0 +1 @@\n+new file mode 120000\n"
+        b"diff --git a/b.sh b/b.sh\n"
+        b"new file mode 100755\n"
+        b"index 0000000..2222222 100755\n"
+        b"@@ -0,0 +1 @@\n+#!/bin/sh\n"
+    )
+    q2.validate_patch_modes(safe_patch)
+    # Pre-header decoy, hunk body decoy, and binary patch body decoy are ignored
+    q2.validate_patch_modes(b"new file mode 120000\ndiff --git a/bin b/bin\nGIT binary patch\nnew file mode 120000\n")
+    q2.validate_patch_modes(b"diff --git a/h b/h\n@@ -0,0 +1 @@\nnew file mode 120000\n")
+    # Unsafe modes rejected: symlink, gitlink, mode change, index tail, extra index token, empty keyword
+    bad_cases = [
+        b"diff --git a/l b/l\nnew file mode 120000\n",
+        b"diff --git a/s b/s\nnew file mode 160000\n",
+        b"diff --git a/l b/l\nold mode 100644\nnew mode 120000\n",
+        b"diff --git a/l b/l\nindex 1111111..2222222 120000\n",
+        b"diff --git a/l b/l\nindex 1111111..2222222 100644 extra\n",
+        b"diff --git a/l b/l\nnew file mode\n",
+        b"diff --git a/l b/l\nnew file mode   \n",
+        b"diff --git a/l b/l\nnew mode\t120000\n",
+        b"diff --git a/l b/l\nindex\t1111111..2222222\t120000\n",
+        # NB1 (1): two spaces after keyword
+        b"diff --git a/l b/l\nnew file mode  120000\n",
+        # NB1 (2): leading zero
+        b"diff --git a/l b/l\nnew file mode 0120000\n",
+        b"diff --git a/l b/l\nnew file mode 0100644\n",
+        # NB1 (3): CRLF line endings
+        b"diff --git a/l b/l\r\nnew file mode 120000\r\n",
+    ]
+    for raw in bad_cases:
+        with pytest.raises(q2.DraftError, match='PATCH_UNSAFE_FILE_MODE'):
+            q2.validate_patch_modes(raw)
+    # NB1 positive: two spaces & CRLF with allowed mode, non-delimited header-like prefix, and CRLF GIT binary patch payload decoy
+    q2.validate_patch_modes(b"diff --git a/a b/a\r\nnew file mode  100644\r\n")
+    q2.validate_patch_modes(b"diff --git a/a b/a\nnew modeX 100644\nnew file modeX 100644\n")
+    q2.validate_patch_modes(b"diff --git a/b b/b\r\nGIT binary patch\r\nnew file mode 120000\r\n")
+    # Multi-file patch: file 1 safe with hunk, file 2 unsafe symlink
+    multi_bad = (
+        b"diff --git a/a.txt b/a.txt\nnew file mode 100644\n@@ -0,0 +1 @@\n+ok\n"
+        b"diff --git a/l.txt b/l.txt\nnew file mode 120000\n"
+    )
+    with pytest.raises(q2.DraftError, match='PATCH_UNSAFE_FILE_MODE'):
+        q2.validate_patch_modes(multi_bad)
+
+
+def test_fast_unit_c3_validate_author_targets_defense_in_depth(tmp_path, monkeypatch):
+    def _unsafe_target(_root, _path):
+        raise q2.batch_runner.Halt('AUTHOR_PATH_UNSAFE_TARGET')
+
+    monkeypatch.setattr(q2.batch_runner, 'author_target', _unsafe_target)
+    with pytest.raises(q2.DraftError, match='AUTHOR_TARGET_AUTHOR_PATH_UNSAFE_TARGET'):
+        q2.validate_author_targets(tmp_path, _c3_plan('docs/linked.md'), synthetic=True)
+
+
 def test_fast_unit_td162_validate_source_and_work_all_guards(tmp_path, monkeypatch):
     missing = tmp_path / 'missing'
     work = tmp_path / 'work'
@@ -2478,22 +2539,23 @@ def test_c3_draft_rejects_git_apply_acceptable_missing_parent_before_mutation(tm
 
 
 def test_c3_git_apply_introduced_symlink_rejected_before_generate(tmp_path,capsys,monkeypatch):
-    # Hermetic Git config: ambient Git for Windows defaults (core.symlinks=false) would make
-    # git apply write a regular file, so this case would no longer contain a symlink.
+    # Pre-apply patch mode allowlist rejects mode 120000 cross-platform even with core.symlinks=false.
     for key in [k for k in os.environ if k.upper().startswith('GIT_')]:
         monkeypatch.delenv(key)
     monkeypatch.setenv('GIT_CONFIG_NOSYSTEM','1')
     monkeypatch.setenv('GIT_CONFIG_GLOBAL',os.devnull)
     source,patch,plan=_build_simulated_source(tmp_path)
-    link=source/'docs'/'linked.md'
-    try:
-        link.symlink_to('TASKBOARD.md')
-    except (NotImplementedError,OSError) as exc:
-        pytest.skip('symlinks unavailable: '+type(exc).__name__)
-    subprocess.run(['git','-C',str(source),'add','-N','docs/linked.md'],check=True)
-    patch.write_bytes(subprocess.check_output(['git','-C',str(source),'diff','--binary','--','docs/linked.md']))
-    subprocess.run(['git','-C',str(source),'reset','-q'],check=True)
-    link.unlink()
+    subprocess.run(['git','-C',str(source),'config','core.symlinks','false'],check=True)
+    patch.write_bytes(
+        b'diff --git a/docs/linked.md b/docs/linked.md\n'
+        b'new file mode 120000\n'
+        b'index 0000000..f8a7c22\n'
+        b'--- /dev/null\n'
+        b'+++ b/docs/linked.md\n'
+        b'@@ -0,0 +1 @@\n'
+        b'+TASKBOARD.md\n'
+        b'\\ No newline at end of file\n'
+    )
     p=json.loads(plan.read_bytes())
     p['allowed_paths']=['docs/linked.md',*q2.GENERATED]
     p['required_paths']=p['allowed_paths']
@@ -2502,8 +2564,8 @@ def test_c3_git_apply_introduced_symlink_rejected_before_generate(tmp_path,capsy
     work=tmp_path/'w'
     args=['--source',str(source),'--patch',str(patch),'--plan',str(plan),'--workdir',str(work)]
     assert q2.main(args)==1
-    assert 'AUTHOR_TARGET_AUTHOR_PATH_UNSAFE_TARGET' in capsys.readouterr().out
-    assert (work/'candclone'/'docs'/'linked.md').is_symlink()
+    assert 'PATCH_UNSAFE_FILE_MODE' in capsys.readouterr().out
+    assert not (work/'candclone'/'docs'/'linked.md').exists()
     assert not (work/'draft-state.json').exists()
     assert not (work/'generate-generate.log').exists()
 

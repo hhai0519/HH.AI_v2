@@ -28,11 +28,13 @@ DEFAULT_COLLECT_TIMEOUT = 300.0
 DEFAULT_PYTEST_TIMEOUT = 3000.0
 SHARD_OUTPUT_ARGS = ("-q", "--durations=25", "--force-short-summary", "--color=no", "-rfEs", "--no-fold-skipped")
 MAX_SKIP_REASON_LEN = 120
+MAX_FAILED_NODEIDS_CHARS = 12000
 _SUMMARY_KEYS = frozenset({
     "schema_version", "shard_index", "shard_count", "plan_sha256", "collected_total",
     "files", "rc", "timed_out", "launch_error", "junit_error", "elapsed_sec",
     "executed_total", "passed", "skipped", "failures", "errors", "unmapped",
     "per_file_counts", "per_file_sec", "skipped_items",
+    "failed_nodeids", "failed_raw_count", "failed_nodeids_truncated",
 })
 
 
@@ -114,15 +116,28 @@ def collect_plan(
     }
 
 
-def parse_junit_details(junit_path, files):
-    """Extract JUnit summary counts, per-file durations, and skipped test details."""
+def _case_nodeid(classname, case_name, fname):
+    if fname is None:
+        return "%s::%s" % (classname, case_name)
+    stem = fname.removesuffix(".py").replace("/", ".")
+    if classname.startswith(stem + "."):
+        cls_part = classname[len(stem) + 1:].replace(".", "::")
+        return "%s::%s::%s" % (fname, cls_part, case_name)
+    return "%s::%s" % (fname, case_name)
+
+
+def parse_junit_details(junit_path, files, *, max_failed_chars=MAX_FAILED_NODEIDS_CHARS):
+    """Extract JUnit summary counts, per-file durations, skipped details, and bounded failed nodeids."""
     tests, failures, errors, skipped = gate4_groups.read_junit(junit_path)
     by_file, unmapped = gate4_groups.read_junit_files(junit_path, files)
     root = ET.parse(junit_path).getroot()
     per_file_sec = {}
     skipped_items = []
+    failed_set = set()
+    failed_raw_count = 0
     for case in root.iter("testcase"):
         classname = case.attrib.get("classname", "")
+        case_name = case.attrib.get("name", "")
         fname = gate4_groups.classname_file(classname, files)
         if fname is not None:
             raw_time = case.attrib.get("time", "0")
@@ -131,14 +146,27 @@ def parse_junit_details(junit_path, files):
             except ValueError:
                 sec = 0.0
             per_file_sec[fname] = per_file_sec.get(fname, 0.0) + sec
+        nid = _case_nodeid(classname, case_name, fname)
         skip_el = case.find("skipped")
         if skip_el is not None:
             raw_msg = skip_el.attrib.get("message") or (skip_el.text or "")
             reason = re.sub(r"\s+", " ", raw_msg).strip()[:MAX_SKIP_REASON_LEN]
-            case_name = case.attrib.get("name", "")
-            prefix = fname if fname is not None else classname
-            skipped_items.append({"nodeid": "%s::%s" % (prefix, case_name), "reason": reason})
+            skipped_items.append({"nodeid": nid, "reason": reason})
+        fail_hits = len(case.findall("failure")) + len(case.findall("error"))
+        if fail_hits:
+            failed_raw_count += fail_hits
+            failed_set.add(nid)
     skipped_items.sort(key=lambda item: (item["nodeid"], item["reason"]))
+    failed_nodeids = []
+    failed_truncated = False
+    used = 0
+    for nid in sorted(failed_set):
+        cost = len(nid) + 4
+        if used + cost > max_failed_chars:
+            failed_truncated = True
+            break
+        failed_nodeids.append(nid)
+        used += cost
     return {
         "executed_total": tests,
         "passed": tests - failures - errors - skipped,
@@ -149,6 +177,9 @@ def parse_junit_details(junit_path, files):
         "per_file_counts": {k: by_file[k] for k in sorted(by_file)},
         "per_file_sec": {k: round(per_file_sec[k], 1) for k in sorted(per_file_sec)},
         "skipped_items": skipped_items,
+        "failed_nodeids": failed_nodeids,
+        "failed_raw_count": failed_raw_count,
+        "failed_nodeids_truncated": failed_truncated,
     }
 
 
@@ -271,6 +302,9 @@ def run_shard(
                 "per_file_counts": {},
                 "per_file_sec": {},
                 "skipped_items": [],
+                "failed_nodeids": [],
+                "failed_raw_count": 0,
+                "failed_nodeids_truncated": False,
             }
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -384,6 +418,9 @@ def reconcile_shards(
         reasons.append("COLLECTED_TOTAL_MISMATCH")
     seen_files = set()
     combined_counts, combined_sec, skipped_items = {}, {}, []
+    failed_nodeids_set, failed_shards = set(), []
+    failed_raw_sum = 0
+    failed_truncated = False
     executed_sum = skipped_sum = failures_sum = errors_sum = unmapped_sum = 0
     max_shard_sec = 0.0
     for doc in sorted(docs, key=lambda d: d["shard_index"]):
@@ -399,7 +436,33 @@ def reconcile_shards(
         skipped_sum += int(doc["skipped"])
         executed_sum += int(doc["executed_total"])
         unmapped_sum += int(doc["unmapped"])
-        if doc["failures"] or doc["errors"]:
+        expected_fail_raw = int(doc["failures"]) + int(doc["errors"])
+        f_list = doc["failed_nodeids"]
+        f_raw = doc["failed_raw_count"]
+        f_trunc = doc["failed_nodeids_truncated"]
+        if (
+            not isinstance(f_list, list)
+            or not all(isinstance(x, str) and x for x in f_list)
+            or type(f_raw) is not int
+            or f_raw < 0
+            or type(f_trunc) is not bool
+        ):
+            reasons.append("SHARD_%d_FAILED_NODEIDS_INVALID" % idx)
+        else:
+            if f_trunc:
+                reasons.append("SHARD_%d_FAILED_NODEIDS_TRUNCATED" % idx)
+                failed_truncated = True
+            if f_raw != expected_fail_raw:
+                reasons.append("SHARD_%d_FAILED_RAW_COUNT_MISMATCH" % idx)
+            if expected_fail_raw > 0 and not f_list:
+                reasons.append("SHARD_%d_FAILED_NODEIDS_MISSING" % idx)
+            if expected_fail_raw == 0 and f_list:
+                reasons.append("SHARD_%d_FAILED_NODEIDS_UNEXPECTED" % idx)
+            if expected_fail_raw > 0:
+                failed_shards.append(idx)
+                failed_raw_sum += f_raw
+                failed_nodeids_set.update(f_list)
+        if expected_fail_raw > 0:
             reasons.append("SHARD_%d_FAILED_TESTS" % idx)
         for fname in doc["files"]:
             if fname in seen_files:
@@ -431,6 +494,18 @@ def reconcile_shards(
             reasons.append("FILE_COUNT_MISMATCH")
     if type(expected_collected) is int and executed_sum != expected_collected:
         reasons.append("TOTAL_COUNT_MISMATCH")
+    failed_sorted = sorted(failed_nodeids_set)
+    emit(
+        "CI_WINDOWS_RECONCILE_FAILED total=%d raw=%d truncated=%s shards=%s"
+        % (
+            len(failed_sorted),
+            failed_raw_sum,
+            "true" if failed_truncated else "false",
+            ",".join(str(i) for i in failed_shards) if failed_shards else "NONE",
+        )
+    )
+    for nid in failed_sorted:
+        emit("  FAILED %s" % nid)
     skipped_items.sort(key=lambda item: (item["nodeid"], item["reason"]))
     emit("CI_WINDOWS_RECONCILE_SKIPPED total=%d" % skipped_sum)
     for item in skipped_items:
@@ -463,6 +538,10 @@ def reconcile_shards(
         "failures": failures_sum,
         "errors": errors_sum,
         "max_shard_sec": round(max_shard_sec, 1),
+        "failed_nodeids": failed_sorted,
+        "failed_raw_count": failed_raw_sum,
+        "failed_nodeids_truncated": failed_truncated,
+        "failed_shards": failed_shards,
     }
 
 

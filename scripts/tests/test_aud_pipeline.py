@@ -285,6 +285,495 @@ def _g1_ns(repo: Path, out_dir: Path, **over: Any) -> argparse.Namespace:
     return argparse.Namespace(**base)
 
 
+def _wf_make_run_bytes(
+    sha: str,
+    *,
+    run_id: Any = 9001,
+    branch: str = "main",
+    name: str = "Windows Full Tests",
+    path: str = ".github/workflows/windows-full.yml",
+    event: str = "push",
+    attempt: Any = 1,
+    status: str = "completed",
+    conclusion: str = "success",
+) -> bytes:
+    obj = {
+        "id": run_id, "name": name, "path": path, "event": event,
+        "head_branch": branch, "head_sha": sha, "run_attempt": attempt,
+        "status": status, "conclusion": conclusion,
+    }
+    return (json.dumps(obj) + "\n").encode("utf-8")
+
+
+def _wf_make_log_bytes(
+    *,
+    status: str = "PASS",
+    failed: list[str] | None = None,
+    raw: int | None = None,
+    failures: int | None = None,
+    errors: int = 0,
+    truncated: bool = False,
+    shards: str | None = None,
+    reasons: str | None = None,
+) -> bytes:
+    flist = list(failed or [])
+    raw_n = len(flist) if raw is None else raw
+    fail_n = raw_n - errors if failures is None else failures
+    sh_s = shards if shards is not None else ("NONE" if not flist else "3,4")
+    if reasons is None:
+        if status == "PASS":
+            rsn_s = "NONE"
+        else:
+            idx_list = [i for i in sh_s.split(",") if i.isdigit()]
+            rsn_s = ",".join(f"SHARD_{i}_{sfx}" for i in idx_list for sfx in ("JOB_RESULT_failure", "NONZERO_RC", "FAILED_TESTS"))
+    else:
+        rsn_s = reasons
+    ts = "2026-12-24T06:27:15.0000000Z "
+    rows = [
+        f"{ts}CI_WINDOWS_RECONCILE_FAILED total={len(flist)} raw={raw_n} truncated={'true' if truncated else 'false'} shards={sh_s}",
+        *[f"{ts}  FAILED {n}" for n in flist],
+        f"{ts}CI_WINDOWS_RECONCILE status={status} shards=4/4 collected=4375 executed=4375 skipped=16 failures={fail_n} errors={errors} reasons={rsn_s}",
+    ]
+    return ("\n".join(rows) + "\n").encode("utf-8")
+
+
+def _wf_init_reg_repo(tmp_path: Path, causes: list[dict[str, Any]]) -> tuple[Path, str]:
+    repo = tmp_path / "wf_repo"
+    sha = _init_mini_repo(repo, {
+        "docs/governance/s1-registry.json": (json.dumps({"schema": 2, "causes": causes}) + "\n").encode("utf-8"),
+        ".nvmrc": b"24.21.0\n",
+        ".node-lts-version": b"26.13.0\n",
+    })
+    return repo, sha
+
+
+def test_fast_unit_wf_all_verdicts_b2_nb2_nb4_nb5(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    open_4 = [
+        "scripts/tests/test_d5_td037_harden.py::test_1",
+        "scripts/tests/test_d5_td037_harden.py::test_2",
+        "scripts/tests/test_d5_td037_harden.py::test_3",
+        "scripts/tests/test_draft_precheck.py::test_c3",
+    ]
+    fixed_1 = ["scripts/tests/test_old_fixed.py::test_reg"]
+    causes = [
+        {"id": "S1C-031", "status": "planned", "failedNodeids": open_4[:3]},
+        {"id": "S1C-032", "status": "planned", "failedNodeids": open_4[3:]},
+        {"id": "S1C-030", "status": "fixed", "failedNodeids": fixed_1},
+        {"id": "S1C-029", "status": "fixed", "failedNodeids": [open_4[0]]},
+    ]
+    fake_repo = tmp_path / "wf_repo"
+    sha = "a" * 40
+    state: dict[str, bytes | None] = {
+        "reg": (json.dumps({"schema": 2, "causes": causes}) + "\n").encode("utf-8"),
+    }
+
+    def fake_git(repo_arg: Path, args: list[str], **_kwargs: Any) -> bytes:
+        assert repo_arg == fake_repo
+        if args == ["show", f"{sha}:docs/governance/s1-registry.json"]:
+            if state["reg"] is None:
+                raise ap.PipelineError(ap.EXIT_CHECK_FAIL, "GIT_FAILED", "missing")
+            return state["reg"]
+        if args == ["show", "-s", "--format=%cs", sha]:
+            return b"2026-12-24\n"
+        raise AssertionError(f"unexpected git args: {args}")
+
+    monkeypatch.setattr(ap, "_run_git_bounded", fake_git)
+
+    # WF_PASS (main + candidate)
+    det_p, dr_p = ap._evaluate_windows_full(
+        fake_repo, promoted_sha=sha, task_id="T1",
+        main_run_bytes=_wf_make_run_bytes(sha, run_id=1),
+        main_log_bytes=_wf_make_log_bytes(status="PASS"),
+        cand_run_bytes=_wf_make_run_bytes(sha, run_id=2, branch="batch/t1"),
+        cand_log_bytes=_wf_make_log_bytes(status="PASS"),
+    )
+    assert det_p["verdict"] == "WF_PASS" and det_p["d6_reset_required"] is False and dr_p is None
+    assert det_p["runs"][0]["reasons"] == [] and det_p["runs"][1]["reasons"] == []
+
+    # Half-pair candidate args to _evaluate_windows_full are ignored (only main evaluated)
+    for half_cr, half_cl in (
+        (_wf_make_run_bytes(sha, run_id=2, branch="batch/t1"), None),
+        (None, _wf_make_log_bytes(status="PASS")),
+    ):
+        det_h, dr_h = ap._evaluate_windows_full(
+            fake_repo, promoted_sha=sha, task_id="T1",
+            main_run_bytes=_wf_make_run_bytes(sha, run_id=1),
+            main_log_bytes=_wf_make_log_bytes(status="PASS"),
+            cand_run_bytes=half_cr,
+            cand_log_bytes=half_cl,
+        )
+        assert det_h["verdict"] == "WF_PASS" and det_h["candidate_main_same_failures"] is None and dr_h is None
+
+    # Rule b: identical known open failures -> WF_KNOWN_OPEN_NO_RESET, no draft (even if open_4[0] also in fixed cause S1C-029)
+    det_b, dr_b = ap._evaluate_windows_full(
+        fake_repo, promoted_sha=sha, task_id="T1",
+        main_run_bytes=_wf_make_run_bytes(sha, run_id=1, conclusion="failure"),
+        main_log_bytes=_wf_make_log_bytes(status="FAIL", failed=open_4, shards="3,4"),
+    )
+    assert det_b["verdict"] == "WF_KNOWN_OPEN_NO_RESET" and det_b["d6_reset_required"] is False and dr_b is None
+
+    # Rule c: same count (4) but 1 nodeid swapped -> WF_NEW_FAILURE
+    swapped = open_4[:3] + ["scripts/tests/test_other.py::test_new"]
+    det_c, dr_c = ap._evaluate_windows_full(
+        fake_repo, promoted_sha=sha, task_id="T1",
+        main_run_bytes=_wf_make_run_bytes(sha, run_id=1, conclusion="failure"),
+        main_log_bytes=_wf_make_log_bytes(status="FAIL", failed=swapped, shards="3,4"),
+    )
+    assert det_c["verdict"] == "WF_NEW_FAILURE" and det_c["d6_reset_required"] is True
+    assert det_c["new_failures"] == ["scripts/tests/test_other.py::test_new"]
+    assert dr_c is not None and dr_c["schema"] == 2 and dr_c["kind"] == "S1_REGISTRY_DRAFT"
+    assert dr_c["candidateOnly"] is True and dr_c["tasks"] == ["T1"] and dr_c["verified"]["date"] == "2026-12-24"
+    assert dr_c["newFailures"] == ["scripts/tests/test_other.py::test_new"]
+    assert dr_c["fixedRegressions"] == [] and dr_c["infraReasons"] == []
+    assert dr_c["confirmed"] is False and dr_c["class"] == "UNCLASSIFIED"
+
+    # Rule d: fixed cause nodeid recurs -> WF_FIXED_REGRESSION
+    det_d, dr_d = ap._evaluate_windows_full(
+        fake_repo, promoted_sha=sha, task_id="T1",
+        main_run_bytes=_wf_make_run_bytes(sha, run_id=1, conclusion="failure"),
+        main_log_bytes=_wf_make_log_bytes(status="FAIL", failed=fixed_1, shards="2"),
+    )
+    assert det_d["verdict"] == "WF_FIXED_REGRESSION" and det_d["d6_reset_required"] is True
+    assert det_d["fixed_regressions"] == fixed_1
+    assert dr_d is not None and dr_d["schema"] == 2 and dr_d["kind"] == "S1_REGISTRY_DRAFT"
+    assert dr_d["candidateOnly"] is True and dr_d["tasks"] == ["T1"] and dr_d["verified"]["date"] == "2026-12-24"
+    assert dr_d["newFailures"] == [] and dr_d["fixedRegressions"] == fixed_1 and dr_d["infraReasons"] == []
+
+    # Rule e: identical candidate & main failures -> 1 deduped draft
+    det_e, dr_e = ap._evaluate_windows_full(
+        fake_repo, promoted_sha=sha, task_id="T1",
+        main_run_bytes=_wf_make_run_bytes(sha, run_id=10, conclusion="failure"),
+        main_log_bytes=_wf_make_log_bytes(status="FAIL", failed=fixed_1, shards="2"),
+        cand_run_bytes=_wf_make_run_bytes(sha, run_id=11, branch="batch/t1", conclusion="failure"),
+        cand_log_bytes=_wf_make_log_bytes(status="FAIL", failed=fixed_1, shards="2"),
+    )
+    assert det_e["candidate_main_same_failures"] is True and dr_e is not None and dr_e["failedNodeids"] == fixed_1
+
+    # NB5: differing candidate & main failures -> union in 1 draft
+    extra_f = ["scripts/tests/test_cand_only.py::test_x"]
+    det_u, dr_u = ap._evaluate_windows_full(
+        fake_repo, promoted_sha=sha, task_id="T1",
+        main_run_bytes=_wf_make_run_bytes(sha, run_id=10, conclusion="failure"),
+        main_log_bytes=_wf_make_log_bytes(status="FAIL", failed=open_4, shards="3,4"),
+        cand_run_bytes=_wf_make_run_bytes(sha, run_id=11, branch="batch/t1", conclusion="failure"),
+        cand_log_bytes=_wf_make_log_bytes(status="FAIL", failed=extra_f, shards="1"),
+    )
+    assert det_u["verdict"] == "WF_NEW_FAILURE" and det_u["candidate_main_same_failures"] is False
+    assert dr_u is not None and dr_u["failedNodeids"] == sorted(open_4 + extra_f)
+    assert dr_u["schema"] == 2 and dr_u["kind"] == "S1_REGISTRY_DRAFT" and dr_u["candidateOnly"] is True
+    assert dr_u["tasks"] == ["T1"] and dr_u["verified"]["date"] == "2026-12-24"
+    assert dr_u["newFailures"] == extra_f and dr_u["fixedRegressions"] == [] and dr_u["infraReasons"] == []
+
+    # B2 negative (i): shard 1 timeout with 0 failures -> WF_INFRA_FAILURE (NOT WF_KNOWN_OPEN_NO_RESET)
+    det_b2a, dr_b2a = ap._evaluate_windows_full(
+        fake_repo, promoted_sha=sha, task_id="T1",
+        main_run_bytes=_wf_make_run_bytes(sha, run_id=20, conclusion="failure"),
+        main_log_bytes=_wf_make_log_bytes(status="FAIL", failed=[], shards="NONE", reasons="SHARD_1_TIMEOUT,SHARD_1_JUNIT_ERROR,TOTAL_COUNT_MISMATCH"),
+    )
+    assert det_b2a["verdict"] == "WF_INFRA_FAILURE" and det_b2a["d6_reset_required"] is True and dr_b2a is not None
+    assert "SHARD_1_TIMEOUT" in det_b2a["infra_reasons"]
+    assert "EMPTY_FAILED_NODEIDS" in det_b2a["infra_reasons"] and "EMPTY_FAILED_NODEIDS" in dr_b2a["infraReasons"]
+    assert dr_b2a["schema"] == 2 and dr_b2a["kind"] == "S1_REGISTRY_DRAFT" and dr_b2a["candidateOnly"] is True
+    assert dr_b2a["tasks"] == ["T1"] and dr_b2a["verified"]["date"] == "2026-12-24"
+    assert dr_b2a["newFailures"] == [] and dr_b2a["fixedRegressions"] == [] and "SHARD_1_TIMEOUT" in dr_b2a["infraReasons"]
+
+    # B2 negative (ii): known 4 failures on shards 3,4 PLUS shard 1 timeout -> WF_INFRA_FAILURE
+    mixed_rsn = "SHARD_1_TIMEOUT,SHARD_3_JOB_RESULT_failure,SHARD_3_NONZERO_RC,SHARD_3_FAILED_TESTS,SHARD_4_JOB_RESULT_failure,SHARD_4_NONZERO_RC,SHARD_4_FAILED_TESTS"
+    det_b2b, dr_b2b = ap._evaluate_windows_full(
+        fake_repo, promoted_sha=sha, task_id="T1",
+        main_run_bytes=_wf_make_run_bytes(sha, run_id=21, conclusion="failure"),
+        main_log_bytes=_wf_make_log_bytes(status="FAIL", failed=open_4, shards="3,4", reasons=mixed_rsn),
+    )
+    assert det_b2b["verdict"] == "WF_INFRA_FAILURE" and det_b2b["d6_reset_required"] is True and dr_b2b is not None
+    assert dr_b2b["infraReasons"] == ["SHARD_1_TIMEOUT"]
+
+    # NB2: same test body failure + teardown error (failures=1, errors=1, total=1, raw=2) passes parser cleanly
+    parsed_nb2 = ap._parse_wf_run_and_log(
+        _wf_make_run_bytes(sha, conclusion="failure"),
+        _wf_make_log_bytes(status="FAIL", failed=fixed_1, raw=2, failures=1, errors=1, shards="2"),
+        promoted_sha=sha,
+        is_candidate=False,
+    )
+    assert parsed_nb2["total"] == 1 and parsed_nb2["raw"] == 2
+
+    # Rule f / NB4 / NB5 WF_UNVERIFIABLE negatives
+    bad_pairs = [
+        (_wf_make_run_bytes(sha, status="in_progress", conclusion="success"), _wf_make_log_bytes()),
+        (_wf_make_run_bytes(sha, run_id=True), _wf_make_log_bytes()),
+        (_wf_make_run_bytes(sha, attempt=True), _wf_make_log_bytes()),
+        (_wf_make_run_bytes(sha, attempt=2), _wf_make_log_bytes()),
+        (json.dumps({"id": 1, "name": "Windows Full Tests", "path": ".github/workflows/windows-full.yml", "event": "push", "head_branch": "main", "head_sha": "0" * 40, "run_attempt": 1, "status": "completed", "conclusion": "success"}).encode(), _wf_make_log_bytes()),
+        (_wf_make_run_bytes(sha, branch="batch/wrong"), _wf_make_log_bytes()),
+        (_wf_make_run_bytes(sha, name="Other"), _wf_make_log_bytes()),
+        (_wf_make_run_bytes(sha, conclusion="cancelled"), _wf_make_log_bytes(status="PASS")),
+        (_wf_make_run_bytes(sha, conclusion="cancelled"), _wf_make_log_bytes(status="FAIL", failed=fixed_1, shards="2")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=fixed_1, truncated=True, shards="2")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=fixed_1, raw=9, failures=1, shards="2")),
+        (_wf_make_run_bytes(sha), b"no reconcile lines here\n"),
+        # Single-violation missing header only / missing reconcile only (guards explicit check without assert)
+        (_wf_make_run_bytes(sha), b"2026-12-24T06:27:15.0000000Z CI_WINDOWS_RECONCILE status=PASS shards=4/4 collected=4375 executed=4375 skipped=16 failures=0 errors=0 reasons=NONE\n"),
+        (_wf_make_run_bytes(sha), b"2026-12-24T06:27:15.0000000Z CI_WINDOWS_RECONCILE_FAILED total=0 raw=0 truncated=false shards=NONE\n"),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=[], shards="2")),
+        (b"{bad", _wf_make_log_bytes()),
+        (b"[]", _wf_make_log_bytes()),
+        (_wf_make_run_bytes(sha, run_id=0), _wf_make_log_bytes()),
+        (_wf_make_run_bytes(sha, path=".github/workflows/other.yml"), _wf_make_log_bytes()),
+        (_wf_make_run_bytes(sha, event="workflow_dispatch"), _wf_make_log_bytes()),
+        (_wf_make_run_bytes(sha), _wf_make_log_bytes(status="PASS") + _wf_make_log_bytes(status="PASS")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="PASS")),
+        (_wf_make_run_bytes(sha, conclusion="success"), _wf_make_log_bytes(status="FAIL", failed=fixed_1, shards="2")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=fixed_1, reasons="NONE", shards="2")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=fixed_1, shards="NONE", reasons="SHARD_1_FAILED_TESTS")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=fixed_1, shards="abc")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=fixed_1, shards="0")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=fixed_1, shards="2,2")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=["scripts/tests/a.py::t", "scripts/tests/a.py::t"], shards="2")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), (
+            "2026-12-24T06:27:15.0000000Z CI_WINDOWS_RECONCILE_FAILED total=1 raw=1 truncated=false shards=2\n"
+            "2026-12-24T06:27:15.0000000Z   FAILED scripts/tests/a.py::t\n"
+            "2026-12-24T06:27:15.0000000Z   FAILED scripts/tests/a.py::t\n"
+            "2026-12-24T06:27:15.0000000Z CI_WINDOWS_RECONCILE status=FAIL shards=4/4 collected=4375 executed=4375 skipped=16 failures=1 errors=0 reasons=SHARD_2_FAILED_TESTS\n"
+        ).encode("utf-8")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=[""], raw=1, failures=1, errors=0, shards="2")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=["scripts/tests/a.py::t "], shards="2")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=fixed_1, raw=1, failures=0, errors=0, shards="2")),
+        (_wf_make_run_bytes(sha, conclusion="failure"), _wf_make_log_bytes(status="FAIL", failed=[], raw=1, failures=1, errors=0, shards="NONE", reasons="SHARD_1_FAILED_TESTS")),
+        (_wf_make_run_bytes(sha, conclusion="success"), _wf_make_log_bytes(status="PASS", failed=["scripts/tests/a.py::t1"], raw=1, failures=1, errors=0, shards="1", reasons="NONE")),
+        (_wf_make_run_bytes(sha, conclusion="success"), _wf_make_log_bytes(status="PASS", failed=["scripts/tests/a.py::t1"], raw=1, failures=0, errors=1, shards="1", reasons="NONE")),
+        (_wf_make_run_bytes(sha, conclusion="success"), _wf_make_log_bytes(status="PASS", failed=[], raw=0, failures=1, errors=0, shards="NONE")),
+        (_wf_make_run_bytes(sha, conclusion="success"), _wf_make_log_bytes(status="PASS", reasons="SHARD_1_TIMEOUT")),
+        (_wf_make_run_bytes(sha, conclusion="success"), b"\xff"),
+    ]
+    for rb, lb in bad_pairs:
+        with pytest.raises(ap.PipelineError) as ei:
+            ap._parse_wf_run_and_log(rb, lb, promoted_sha=sha, is_candidate=False)
+        assert ei.value.reason_code == "WF_UNVERIFIABLE" and ei.value.exit_code == ap.EXIT_CHECK_FAIL
+
+    # Candidate branch == main or empty must fail WF_UNVERIFIABLE
+    for bad_br in ("main", ""):
+        with pytest.raises(ap.PipelineError) as ei_cb:
+            ap._parse_wf_run_and_log(_wf_make_run_bytes(sha, branch=bad_br), _wf_make_log_bytes(), promoted_sha=sha, is_candidate=True)
+        assert ei_cb.value.reason_code == "WF_UNVERIFIABLE"
+
+    # Non-list causes, invalid JSON, non-dict JSON -> WF_UNVERIFIABLE; non-dict/missing-field cause entries skipped safely
+    for bad_reg in (b'{"schema":2,"causes":"bad"}\n', b"{bad", b"[]", None):
+        state["reg"] = bad_reg
+        with pytest.raises(ap.PipelineError) as ei_bc:
+            ap._load_promoted_s1_registry(fake_repo, sha)
+        assert ei_bc.value.reason_code == "WF_UNVERIFIABLE"
+
+    state["reg"] = json.dumps({"schema": 2, "causes": [
+        "x",
+        {"id": 1, "status": "planned", "failedNodeids": ["scripts/tests/bad1.py::t"]},
+        {"id": "S1C-BAD", "status": "planned", "failedNodeids": "scripts/tests/bad2.py::t"},
+        {"id": "S1C-001", "status": "planned", "failedNodeids": [123, "scripts/tests/ok.py::t"]},
+    ]}).encode() + b"\n"
+    om, fm = ap._load_promoted_s1_registry(fake_repo, sha)
+    assert om == {"scripts/tests/ok.py::t": ["S1C-001"]} and fm == {}
+
+
+def test_fast_unit_wf_postmain_verify_exec_exit_and_draft(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """NB5: postmain-verify exits non-zero on WF_NEW_FAILURE/WF_INFRA_FAILURE while writing wf_s1_draft.json."""
+    fixed_1 = ["scripts/tests/test_old_fixed.py::test_reg"]
+    open_1 = ["scripts/tests/test_d5_td037_harden.py::test_open"]
+    repo = tmp_path / "wf_repo"
+    repo.mkdir()
+    sha = "a" * 40
+    reg_bytes = (json.dumps({"schema": 2, "causes": [
+        {"id": "S1C-030", "status": "fixed", "failedNodeids": fixed_1},
+        {"id": "S1C-031", "status": "planned", "failedNodeids": open_1},
+    ]}) + "\n").encode("utf-8")
+
+    def fake_git(repo_arg: Path, args: list[str], **_kwargs: Any) -> bytes:
+        assert repo_arg == repo
+        if args == ["rev-parse", "--is-shallow-repository"]:
+            return b"false\n"
+        if args == ["cat-file", "-t", f"{sha}^{{commit}}"]:
+            return b"commit\n"
+        if args == ["rev-parse", "HEAD"]:
+            return f"{sha}\n".encode("utf-8")
+        if args == ["status", "--porcelain=v1", "--untracked-files=all", "-z"]:
+            return b""
+        if args == ["show", f"{sha}:.nvmrc"]:
+            return b"24.21.0\n"
+        if args == ["show", f"{sha}:.node-lts-version"]:
+            return b"26.13.0\n"
+        if args == ["show", f"{sha}:docs/governance/s1-registry.json"]:
+            return reg_bytes
+        if args == ["show", "-s", "--format=%cs", sha]:
+            return b"2026-12-24\n"
+        raise AssertionError(f"unexpected git args: {args}")
+
+    dummy = tmp_path / "dummy.txt"
+    dummy.write_bytes(b"x\n")
+    wf_run = tmp_path / "wf_run.json"
+    wf_log = tmp_path / "wf_rec.log"
+    wf_run.write_bytes(_wf_make_run_bytes(sha, conclusion="failure"))
+    wf_log.write_bytes(_wf_make_log_bytes(status="FAIL", failed=fixed_1, shards="2"))
+    out_dir = tmp_path / "pm_out"
+    out_dir.mkdir()
+
+    monkeypatch.setattr(ap, "_run_git_bounded", fake_git)
+    monkeypatch.setattr(ap, "_parse_and_bind_postmain_prompts", lambda *a: {"task_id": "T1", "promote_task_id": "PROMOTE-T1", "base_oid": sha, "promoted_sha": sha})
+    monkeypatch.setattr(ap, "_run_postmain_reply_check", lambda *a, **k: {"reply_ci": {"run_id": 1, "run_attempt": 1}})
+    monkeypatch.setattr(ap, "_extract_reply_postmain_ci", lambda *a, **k: {"run_id": 1, "run_attempt": 1})
+    monkeypatch.setattr(ap, "_verify_postmain_ci_bindings", lambda **k: ({}, {}))
+    monkeypatch.setattr(ap, "_run_postmain_audit_packet", lambda *a, **k: {"packet": {}, "k_focused": None})
+    monkeypatch.setattr(ap, "_run_postmain_cap_count", lambda *a, **k: {"d6": {"match": True, "count": 0, "declared": 0}, "cap2": {}})
+
+    def _run_with_fixed_clock(ns_obj: argparse.Namespace) -> dict[str, Any]:
+        tick = {"val": 100.0}
+
+        def _mono() -> float:
+            cur = tick["val"]
+            tick["val"] = cur + 0.1111
+            return cur
+
+        with monkeypatch.context() as mp:
+            mp.setattr(ap.time, "monotonic", _mono)
+            return ap._postmain_verify_exec(ns_obj)
+
+    with _short_ascii_temp_dir(tmp_path) as td:
+        ns = ap.build_parser().parse_args([
+            "postmain-verify", "--repo", str(repo),
+            "--prod-prompt", str(dummy), "--promote-prompt", str(dummy),
+            "--promote-reply", str(dummy), "--remote-refs", str(dummy),
+            "--run-json", str(dummy), "--jobs-json", str(dummy),
+            "--verify-log", str(dummy), "--gateway-log", str(dummy),
+            "--wf-run-json", str(wf_run), "--wf-reconcile-log", str(wf_log),
+            "--out-dir", str(out_dir), "--temp-dir", td,
+        ])
+        rep = _run_with_fixed_clock(ns)
+    assert rep["exit_code"] == ap.EXIT_CHECK_FAIL
+    assert rep["overall_status"] == "WF_FIXED_REGRESSION"
+    assert 0.0 < rep["elapsed_sec"] < 10.0
+    wf_fail_chk = next(c for c in rep["checks"] if c["name"] == "windows_full")
+    assert wf_fail_chk["elapsed_sec"] == 0.111
+    draft_path = out_dir / "wf_s1_draft.json"
+    assert draft_path.is_file()
+    assert json.loads(draft_path.read_text(encoding="utf-8"))["candidateOnly"] is True
+
+    # Default getattr(ns, "require_windows_full", False) when attribute absent and no --wf-* args
+    with _short_ascii_temp_dir(tmp_path) as td:
+        ns_nowf = ap.build_parser().parse_args([
+            "postmain-verify", "--repo", str(repo),
+            "--prod-prompt", str(dummy), "--promote-prompt", str(dummy),
+            "--promote-reply", str(dummy), "--remote-refs", str(dummy),
+            "--run-json", str(dummy), "--jobs-json", str(dummy),
+            "--verify-log", str(dummy), "--gateway-log", str(dummy),
+            "--temp-dir", td,
+        ])
+        delattr(ns_nowf, "require_windows_full")
+        rep_nowf = ap._postmain_verify_exec(ns_nowf)
+    assert rep_nowf["exit_code"] == ap.EXIT_PASS and not any(c["name"] == "windows_full" for c in rep_nowf["checks"])
+
+    # Incomplete --wf-* flags (require-only, run-only, log-only) fail closed with WF_UNVERIFIABLE
+    for extra_args in (
+        ["--require-windows-full"],
+        ["--wf-run-json", str(wf_run)],
+        ["--wf-reconcile-log", str(wf_log)],
+    ):
+        with _short_ascii_temp_dir(tmp_path) as td:
+            ns_inc = ap.build_parser().parse_args([
+                "postmain-verify", "--repo", str(repo),
+                "--prod-prompt", str(dummy), "--promote-prompt", str(dummy),
+                "--promote-reply", str(dummy), "--remote-refs", str(dummy),
+                "--run-json", str(dummy), "--jobs-json", str(dummy),
+                "--verify-log", str(dummy), "--gateway-log", str(dummy),
+                *extra_args, "--temp-dir", td,
+            ])
+            rep_inc = ap._postmain_verify_exec(ns_inc)
+        assert rep_inc["exit_code"] == ap.EXIT_CHECK_FAIL and rep_inc["overall_status"] == "WF_UNVERIFIABLE", extra_args
+
+    # Half candidate args fail closed with WF_UNVERIFIABLE
+    with _short_ascii_temp_dir(tmp_path) as td:
+        ns_half = ap.build_parser().parse_args([
+            "postmain-verify", "--repo", str(repo),
+            "--prod-prompt", str(dummy), "--promote-prompt", str(dummy),
+            "--promote-reply", str(dummy), "--remote-refs", str(dummy),
+            "--run-json", str(dummy), "--jobs-json", str(dummy),
+            "--verify-log", str(dummy), "--gateway-log", str(dummy),
+            "--wf-run-json", str(wf_run), "--wf-reconcile-log", str(wf_log),
+            "--wf-candidate-run-json", str(wf_run), "--temp-dir", td,
+        ])
+        rep_half = ap._postmain_verify_exec(ns_half)
+    assert rep_half["exit_code"] == ap.EXIT_CHECK_FAIL and rep_half["overall_status"] == "WF_UNVERIFIABLE"
+
+    # WF_PASS exits 0, records windows_full check & postmain_summary.json, and writes no draft
+    out_pass = tmp_path / "pm_pass"
+    out_pass.mkdir()
+    wf_pass_run = tmp_path / "wf_pass_run.json"
+    wf_pass_log = tmp_path / "wf_pass.log"
+    wf_pass_run.write_bytes(_wf_make_run_bytes(sha, conclusion="success"))
+    wf_pass_log.write_bytes(_wf_make_log_bytes(status="PASS"))
+    with _short_ascii_temp_dir(tmp_path) as td:
+        ns_pass = ap.build_parser().parse_args([
+            "postmain-verify", "--repo", str(repo),
+            "--prod-prompt", str(dummy), "--promote-prompt", str(dummy),
+            "--promote-reply", str(dummy), "--remote-refs", str(dummy),
+            "--run-json", str(dummy), "--jobs-json", str(dummy),
+            "--verify-log", str(dummy), "--gateway-log", str(dummy),
+            "--wf-run-json", str(wf_pass_run), "--wf-reconcile-log", str(wf_pass_log),
+            "--out-dir", str(out_pass), "--temp-dir", td,
+        ])
+        rep_pass = _run_with_fixed_clock(ns_pass)
+    assert rep_pass["exit_code"] == ap.EXIT_PASS and rep_pass["overall_status"] == "PASS"
+    wf_pass_chk = next(c for c in rep_pass["checks"] if c["name"] == "windows_full")
+    assert wf_pass_chk["status"] == "PASS" and wf_pass_chk["reason_code"] == "WF_PASS" and wf_pass_chk["elapsed_sec"] == 0.111
+    assert not (out_pass / "wf_s1_draft.json").exists()
+    assert json.loads((out_pass / "postmain_summary.json").read_text(encoding="utf-8"))["windows_full"]["verdict"] == "WF_PASS"
+
+    # WF_KNOWN_OPEN_NO_RESET exits 0 without writing a draft
+    out_known = tmp_path / "pm_known"
+    out_known.mkdir()
+    wf_known_run = tmp_path / "wf_known_run.json"
+    wf_known_log = tmp_path / "wf_known.log"
+    wf_known_run.write_bytes(_wf_make_run_bytes(sha, conclusion="failure"))
+    wf_known_log.write_bytes(_wf_make_log_bytes(status="FAIL", failed=open_1, shards="3"))
+    with _short_ascii_temp_dir(tmp_path) as td:
+        ns_known = ap.build_parser().parse_args([
+            "postmain-verify", "--repo", str(repo),
+            "--prod-prompt", str(dummy), "--promote-prompt", str(dummy),
+            "--promote-reply", str(dummy), "--remote-refs", str(dummy),
+            "--run-json", str(dummy), "--jobs-json", str(dummy),
+            "--verify-log", str(dummy), "--gateway-log", str(dummy),
+            "--wf-run-json", str(wf_known_run), "--wf-reconcile-log", str(wf_known_log),
+            "--out-dir", str(out_known), "--temp-dir", td,
+        ])
+        rep_known = _run_with_fixed_clock(ns_known)
+    assert rep_known["exit_code"] == ap.EXIT_PASS and rep_known["overall_status"] == "PASS"
+    wf_known_chk = next(c for c in rep_known["checks"] if c["name"] == "windows_full")
+    assert wf_known_chk["status"] == "PASS" and wf_known_chk["reason_code"] == "WF_KNOWN_OPEN_NO_RESET" and wf_known_chk["elapsed_sec"] == 0.111
+    assert not (out_known / "wf_s1_draft.json").exists()
+    assert json.loads((out_known / "postmain_summary.json").read_text(encoding="utf-8"))["windows_full"]["verdict"] == "WF_KNOWN_OPEN_NO_RESET"
+
+    # FAIL without --out-dir still returns WF_FIXED_REGRESSION non-zero with draft in check details
+    with _short_ascii_temp_dir(tmp_path) as td:
+        ns_nodir = ap.build_parser().parse_args([
+            "postmain-verify", "--repo", str(repo),
+            "--prod-prompt", str(dummy), "--promote-prompt", str(dummy),
+            "--promote-reply", str(dummy), "--remote-refs", str(dummy),
+            "--run-json", str(dummy), "--jobs-json", str(dummy),
+            "--verify-log", str(dummy), "--gateway-log", str(dummy),
+            "--wf-run-json", str(wf_run), "--wf-reconcile-log", str(wf_log),
+            "--temp-dir", td,
+        ])
+        rep_nodir = ap._postmain_verify_exec(ns_nodir)
+    assert rep_nodir["exit_code"] == ap.EXIT_CHECK_FAIL and rep_nodir["overall_status"] == "WF_FIXED_REGRESSION"
+    wf_chk = next(c for c in rep_nodir["checks"] if c["name"] == "windows_full")
+    assert wf_chk["details"]["draft"]["candidateOnly"] is True and "draft_path" not in wf_chk["details"]
+
+
+def test_fast_unit_wf_git_show_ignores_dirty_worktree(tmp_path: Path) -> None:
+    repo, sha = _wf_init_reg_repo(tmp_path, [{"id": "S1C-031", "status": "planned", "failedNodeids": ["scripts/tests/a.py::t1"]}])
+    (repo / "docs/governance/s1-registry.json").write_bytes(b'{"schema":2,"causes":[]}\n')
+    open_map, fixed_map = ap._load_promoted_s1_registry(repo, sha)
+    assert open_map == {"scripts/tests/a.py::t1": ["S1C-031"]} and fixed_map == {}
+    with pytest.raises(ap.PipelineError) as ei:
+        ap._load_promoted_s1_registry(repo, "0" * 40)
+    assert ei.value.reason_code == "WF_UNVERIFIABLE"
+
+
 def test_fast_unit_repo_ast_guards_all_outcomes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Tests #9, #10, #11, #12, #18: exact nodeids, rc=4/rc=5/count mismatch/missing/timeout/violation."""
     assert ap.DEFAULT_AST_GUARD_TIMEOUT == 120.0
