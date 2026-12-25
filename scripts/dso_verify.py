@@ -33,7 +33,7 @@ import bounded_process  # noqa: E402
 
 SCHEMA_VERSION = 1
 TOOL_NAME = "dso_verify.py"
-TOOL_VERSION = "1.1.0"
+TOOL_VERSION = "1.2.0"
 
 EXIT_VERIFIED = 0
 EXIT_BLOCKING = 1
@@ -54,6 +54,7 @@ DEFAULT_STEP_TIMEOUTS: dict[str, float] = {
 }
 DEFAULT_OVERALL_BUDGET_SEC = 4500.0
 DEFAULT_MAX_MUTANTS = 120
+DEFAULT_MUTANT_MEMORY_LIMIT_MB = 1024
 
 _DEFAULT_MONOTONIC: Callable[[], float] = time.monotonic
 
@@ -818,6 +819,7 @@ def verify_pack(
     mutate_timeout_mode: str = "dynamic",
     mutate_timeout_factor: float = 1.5,
     mutate_timeout_constant: float = 15.0,
+    mutant_memory_limit_mb: int = DEFAULT_MUTANT_MEMORY_LIMIT_MB,
 ) -> tuple[int, dict[str, Any]]:
     """Run deterministic D-SO verification on a D-SO PACK.zip or unpacked directory."""
     clock = monotonic_fn if monotonic_fn is not None else _DEFAULT_MONOTONIC
@@ -886,6 +888,8 @@ def verify_pack(
             raise DsoVerifyError("INVALID_ARGS", "--mutate-timeout-constant must be a finite number >= 0")
         mt_factor = float(mutate_timeout_factor)
         mt_constant = float(mutate_timeout_constant)
+        if isinstance(mutant_memory_limit_mb, bool) or not isinstance(mutant_memory_limit_mb, int) or mutant_memory_limit_mb < 0:
+            raise DsoVerifyError("INVALID_ARGS", "--mutant-memory-limit-mb must be an integer >= 0")
         resolved_cache = (
             _validate_mutate_cache_dir(mutate_cache_dir, repo, pack_path)
             if mutate_cache_dir is not None
@@ -1114,6 +1118,7 @@ def verify_pack(
                 "--timeout-constant", str(mt_constant),
                 "--total-timeout", str(min(timeouts["diff_ast_mutate_total"], rem_sec)),
                 "--workers", workers_arg,
+                "--mutant-memory-limit-mb", str(mutant_memory_limit_mb),
                 "--json-out", str(mut_out),
                 "--work-parent", str(iso_root),
             ]
@@ -1141,6 +1146,7 @@ def verify_pack(
                 "full_run": m_doc.get("full_run"),
                 "workers": m_doc.get("workers"),
                 "cache": m_doc.get("cache"),
+                "memory_limit_mb": m_doc.get("memory_limit_mb"),
                 "timeout_policy": m_doc.get("timeout_policy"),
                 "env_slow": m_doc.get("env_slow"),
                 "mutants": m_doc.get("mutants", []),
@@ -1198,6 +1204,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--mutate-timeout-factor", type=float, default=1.5)
     ap.add_argument("--mutate-timeout-constant", type=float, default=15.0)
     ap.add_argument("--mutate-total-timeout", type=float, default=DEFAULT_STEP_TIMEOUTS["diff_ast_mutate_total"])
+    ap.add_argument("--mutant-memory-limit-mb", type=int, default=DEFAULT_MUTANT_MEMORY_LIMIT_MB, help="Per-process/job memory limit MB passed to diff_ast_mutate.py (default: 1024)")
     ap.add_argument("--overall-budget", type=float, default=DEFAULT_OVERALL_BUDGET_SEC)
     ap.add_argument("--json-out", help="Write JSON Schema v1 report to this path")
     return ap.parse_args(argv)
@@ -1227,6 +1234,7 @@ def main(argv: list[str] | None = None) -> int:
         mutate_timeout_mode=ns.mutate_timeout_mode,
         mutate_timeout_factor=ns.mutate_timeout_factor,
         mutate_timeout_constant=ns.mutate_timeout_constant,
+        mutant_memory_limit_mb=ns.mutant_memory_limit_mb,
     )
     if ns.json_out:
         out_p = Path(ns.json_out)

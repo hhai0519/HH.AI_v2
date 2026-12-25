@@ -165,7 +165,11 @@ ABLATE_FORBIDDEN_ENV_KEYS = frozenset({"TEMP", "TMP"})
 PYTEST_DURATION_LINE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s+(?:call|setup|teardown)\s+(\S+)")
 PYTEST_SKIPPED_RE = re.compile(r"\b([1-9]\d*)\s+skipped\b")
 EMX_PATCH_MAX_REL_LEN = 146
-DEFAULT_POSTMAIN_AUDIT_TIMEOUT = DEFAULT_PYTEST_TIMEOUT
+DEFAULT_POSTMAIN_AUDIT_TIMEOUT = 1800.0
+DEFAULT_MUTATE_TOTAL_TIMEOUT = dso_verify.DEFAULT_STEP_TIMEOUTS["diff_ast_mutate_total"]
+DEFAULT_DSO_OVERALL_BUDGET = dso_verify.DEFAULT_OVERALL_BUDGET_SEC
+DEFAULT_MUTATE_WORKERS = "2"
+DEFAULT_MUTANT_MEMORY_LIMIT_MB = diff_ast_mutate.DEFAULT_MUTANT_MEMORY_LIMIT_MB
 DEFAULT_POSTMAIN_TOOL_TIMEOUT = 120.0
 DEFAULT_POSTMAIN_CLEANUP_MIN_AGE_SEC = 3600.0
 POSTMAIN_WORKFLOW_NAME = "Verify"
@@ -1632,12 +1636,18 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
             v_env = _scrub_local_pytest_env(os.environ, extra={"TEMP": str(bt), "TMP": str(bt), **extra})
             v_cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", f"--basetemp={bt}", *test_targets]
             r = bounded_process.run_bounded(v_cmd, str(exec_dir), pytest_to, env=v_env, merge_stderr=True)
-            return {
+            is_to = r.timed_out or (r.launch_error is not None)
+            entry: dict[str, Any] = {
                 "name": name,
-                "timed_out": r.timed_out or (r.launch_error is not None),
+                "timed_out": is_to,
                 "rc": r.returncode,
                 "elapsed_sec": round(time.monotonic() - vt0, 3),
             }
+            if r.returncode != 0 and not is_to:
+                nids = _parse_pytest_failed_nodeids(r.stdout.decode("utf-8", errors="replace"))
+                entry["failed_nodeids"] = nids
+                entry["failed_nodeids_unparsed"] = len(nids) == 0
+            return entry
 
         par_results: list[dict[str, Any]] = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
@@ -1666,13 +1676,104 @@ def _env_matrix_exec(ns: argparse.Namespace) -> dict[str, Any]:
             "status": "PASS" if seq_ok else "FAIL",
             "reason_code": status_label if seq_ok else "OUTPUT_FORM_FAILED",
             "elapsed_sec": round(time.monotonic() - t0, 3),
-            "details": {"parallel": par_results, "sequential": seq_results, "exec_tree_oid": tested_tree_oid, "isolated_clone": isolated_clone},
+            "details": {"parallel": par_results, "sequential": seq_results, "parallel_failed_nodeids": _collect_parallel_failed_summary(par_results), "exec_tree_oid": tested_tree_oid, "isolated_clone": isolated_clone},
         }]
         return _build_envelope(
             subcommand="env-matrix", base_oid=base_oid, candidate_sha=None,
             overall_status=status_label, exit_code=EXIT_PASS if seq_ok else EXIT_CHECK_FAIL,
             elapsed_sec=time.monotonic() - t0, checks=checks,
         )
+
+
+_PYTEST_FAIL_LINE_RE = re.compile(r"^(FAILED|ERROR)\s+(\S.+)$")
+
+
+def _parse_pytest_failed_nodeids(output_text: str) -> list[str]:
+    """TD-211 / NB2: Extract sorted unique pytest FAILED/ERROR nodeids or collection files."""
+    found: set[str] = set()
+    for raw in ANSI_RE.sub("", output_text).splitlines():
+        m = _PYTEST_FAIL_LINE_RE.match(raw.strip())
+        if not m:
+            continue
+        target = m.group(2).split(" - ", 1)[0].strip()
+        if target:
+            found.add(target)
+    return sorted(found)
+
+
+def _collect_parallel_failed_summary(par_results: list[dict[str, Any]]) -> dict[str, Any]:
+    by_variant: dict[str, list[str]] = {}
+    union_set: set[str] = set()
+    unparsed: list[str] = []
+    for r in par_results:
+        if r.get("rc", 0) != 0 and not r.get("timed_out"):
+            nids = list(r.get("failed_nodeids") or [])
+            by_variant[r["name"]] = nids
+            union_set.update(nids)
+            if r.get("failed_nodeids_unparsed"):
+                unparsed.append(r["name"])
+    return {"by_variant": by_variant, "union": sorted(union_set), "unparsed_variants": unparsed}
+
+
+def _eval_mutate_budget_in_tree(
+    *,
+    cand_dir: Path,
+    td: Path,
+    base_tests: list[str],
+    elapsed: float,
+    mapping: dict[str, list[str]],
+    default_tests: list[str],
+    file_mutant_counts: dict[str, int],
+    mutate_total_timeout: float,
+    mutate_workers: str | int,
+    probe_to: float,
+    clock: Any,
+) -> tuple[str | None, dict[str, Any], float]:
+    total_to = _check_positive_timeout(mutate_total_timeout, "--mutate-total-timeout")
+    if total_to > DEFAULT_DSO_OVERALL_BUDGET:
+        raise PipelineError(EXIT_INVALID_ARGS, "INVALID_MUTATE_BUDGET", f"--mutate-total-timeout ({total_to}s) exceeds overall budget ({DEFAULT_DSO_OVERALL_BUDGET}s)")
+    try:
+        workers_int = diff_ast_mutate.resolve_workers(mutate_workers)
+    except diff_ast_mutate.ToolError as exc:
+        raise PipelineError(EXIT_INVALID_ARGS, exc.code, exc.detail) from None
+    groups_map: dict[tuple[str, ...], int] = {}
+    for rel, cnt in sorted(file_mutant_counts.items()):
+        if cnt <= 0:
+            continue
+        try:
+            tup = tuple(sorted({t.replace("\\", "/") for t in diff_ast_mutate.resolve_tests_for_file(rel, mapping, default_tests)}))
+        except diff_ast_mutate.ToolError as exc:
+            raise PipelineError(EXIT_CHECK_FAIL, exc.code, exc.detail) from None
+        groups_map[tup] = groups_map.get(tup, 0) + int(cnt)
+    rows: list[dict[str, Any]] = []
+    if len(groups_map) == 1 and list(next(iter(groups_map))) == base_tests:
+        only_tup, only_cnt = next(iter(groups_map.items()))
+        rows.append({"tests": list(only_tup), "mutants": only_cnt, "baseline_sec": elapsed, "group_est_sec": round(elapsed * only_cnt / workers_int + elapsed, 3)})
+    elif groups_map:
+        for g_idx, (tup, m_cnt) in enumerate(sorted(groups_map.items())):
+            gbt = td / f"bt_{g_idx}"
+            gbt.mkdir()
+            gt0 = clock()
+            gcmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", f"--basetemp={gbt}", *tup]
+            gr = bounded_process.run_bounded(gcmd, str(cand_dir), probe_to, env=_build_dso_baseline_env(td), merge_stderr=True)
+            gel = round(max(0.0, clock() - gt0), 3)
+            if gr.launch_error is not None or gr.timed_out or gr.returncode != 0:
+                return "TEST_MAP_BASELINE_FAILED", {"failed_group": {"tests": list(tup), "rc": gr.returncode, "timed_out": gr.timed_out}}, gel
+            rows.append({"tests": list(tup), "mutants": m_cnt, "baseline_sec": gel, "group_est_sec": round(gel * m_cnt / workers_int + gel, 3)})
+    est_total = round(sum(r["baseline_sec"] * r["mutants"] for r in rows) / workers_int + sum(r["baseline_sec"] for r in rows), 3)
+    exceeded = est_total > total_to
+    mb: dict[str, Any] = {
+        "groups": rows,
+        "workers": workers_int,
+        "estimated_total_sec": est_total,
+        "mutate_total_timeout": total_to,
+        "overall_budget_sec": float(DEFAULT_DSO_OVERALL_BUDGET),
+        "exceeded": exceeded,
+    }
+    if exceeded:
+        mb["hint"] = "shrink test-map or raise --mutate-total-timeout / --mutate-workers"
+        return "MUTATE_BUDGET_EXCEEDED", {"mutate_budget": mb}, elapsed
+    return None, {"mutate_budget": mb}, elapsed
 
 
 def parse_pytest_durations_by_file(output_text: str) -> list[dict[str, Any]]:
@@ -1726,6 +1827,9 @@ def check_test_map_baseline_budget(
     probe_timeout: float = DEFAULT_BASELINE_PROBE_TIMEOUT,
     temp_dir: str | Path | None = None,
     monotonic_fn: Any = None,
+    file_mutant_counts: dict[str, int] | None = None,
+    mutate_total_timeout: float | None = None,
+    mutate_workers: str | int = DEFAULT_MUTATE_WORKERS,
 ) -> dict[str, Any]:
     """TD-157 (7): Probe mapped baseline runtime on isolated tree and fail if > baseline_max_sec."""
     max_sec = _check_positive_timeout(baseline_max_sec, "--baseline-max-sec")
@@ -1774,24 +1878,34 @@ def check_test_map_baseline_budget(
         cmd = [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", "-q", "--durations=0", f"--basetemp={bt_dir}", *base_tests]
         res = bounded_process.run_bounded(cmd, str(cand_dir), probe_to, env=_build_dso_baseline_env(Path(td)), merge_stderr=True)
         elapsed = round(max(0.0, clock() - t0), 3)
-
-    out_txt = res.stdout.decode("utf-8", errors="replace")
-    slowest = parse_pytest_durations_by_file(out_txt)[:10]
-    details: dict[str, Any] = {
-        "mapped_test_files": base_tests,
-        "rc": res.returncode,
-        "elapsed_sec": elapsed,
-        "baseline_max_sec": max_sec,
-        "slowest_files": slowest,
-    }
-    if res.launch_error is not None or res.timed_out:
-        details["output_tail"] = out_txt.splitlines()[-10:]
-        return {"status": "ERROR", "reason_code": "TEST_MAP_BASELINE_TIMEOUT", "exit_code": EXIT_INTERNAL, "elapsed_sec": elapsed, "details": details}
-    if res.returncode != 0:
-        details["output_tail"] = out_txt.splitlines()[-15:]
-        return {"status": "FAIL", "reason_code": "TEST_MAP_BASELINE_FAILED", "exit_code": EXIT_CHECK_FAIL, "elapsed_sec": elapsed, "details": details}
-    if elapsed > max_sec:
-        return {"status": "FAIL", "reason_code": "TEST_MAP_BASELINE_EXCEEDED", "exit_code": EXIT_CHECK_FAIL, "elapsed_sec": elapsed, "details": details}
+        out_txt = res.stdout.decode("utf-8", errors="replace")
+        slowest = parse_pytest_durations_by_file(out_txt)[:10]
+        details: dict[str, Any] = {
+            "mapped_test_files": base_tests,
+            "rc": res.returncode,
+            "elapsed_sec": elapsed,
+            "baseline_max_sec": max_sec,
+            "slowest_files": slowest,
+        }
+        if res.launch_error is not None or res.timed_out:
+            details["output_tail"] = out_txt.splitlines()[-10:]
+            return {"status": "ERROR", "reason_code": "TEST_MAP_BASELINE_TIMEOUT", "exit_code": EXIT_INTERNAL, "elapsed_sec": elapsed, "details": details}
+        if res.returncode != 0:
+            details["output_tail"] = out_txt.splitlines()[-15:]
+            return {"status": "FAIL", "reason_code": "TEST_MAP_BASELINE_FAILED", "exit_code": EXIT_CHECK_FAIL, "elapsed_sec": elapsed, "details": details}
+        if elapsed > max_sec:
+            return {"status": "FAIL", "reason_code": "TEST_MAP_BASELINE_EXCEEDED", "exit_code": EXIT_CHECK_FAIL, "elapsed_sec": elapsed, "details": details}
+        if file_mutant_counts is not None and mutate_total_timeout is not None:
+            b_err, b_patch, b_el = _eval_mutate_budget_in_tree(
+                cand_dir=cand_dir, td=Path(td), base_tests=base_tests, elapsed=elapsed,
+                mapping=mapping, default_tests=default_tests,
+                file_mutant_counts=file_mutant_counts,
+                mutate_total_timeout=mutate_total_timeout,
+                mutate_workers=mutate_workers, probe_to=probe_to, clock=clock,
+            )
+            details.update(b_patch)
+            if b_err is not None:
+                return {"status": "FAIL", "reason_code": b_err, "exit_code": EXIT_CHECK_FAIL, "elapsed_sec": b_el, "details": details}
     return {"status": "PASS", "reason_code": "OK", "exit_code": EXIT_PASS, "elapsed_sec": elapsed, "details": details}
 
 
@@ -1813,6 +1927,8 @@ def _run_docker_dso_verify(
     mutate_timeout_factor: float | None = None,
     mutate_timeout_constant: float | None = None,
     mutate_per_mutant_timeout: float | None = None,
+    mutate_total_timeout: float | None = None,
+    mutant_memory_limit_mb: int | None = None,
 ) -> dict[str, Any]:
     """Run Base dso_verify inside offline 2-CPU Linux container using git bundle and unconditional finally docker cp."""
     dt0 = time.monotonic()
@@ -1849,6 +1965,8 @@ def _run_docker_dso_verify(
             ("--mutate-timeout-factor", mutate_timeout_factor),
             ("--mutate-timeout-constant", mutate_timeout_constant),
             ("--mutate-per-mutant-timeout", mutate_per_mutant_timeout),
+            ("--mutate-total-timeout", mutate_total_timeout),
+            ("--mutant-memory-limit-mb", mutant_memory_limit_mb),
         ):
             if val is not None:
                 extra_args.append(f"{flag} {shlex.quote(str(val))}")
@@ -1971,6 +2089,8 @@ def _run_host_dso_verify_unlocked(
     mutate_timeout_factor: float | None = None,
     mutate_timeout_constant: float | None = None,
     mutate_per_mutant_timeout: float | None = None,
+    mutate_total_timeout: float | None = None,
+    mutant_memory_limit_mb: int | None = None,
 ) -> dict[str, Any]:
     """Execute Base dso_verify on the host with optional bounded --work-parent."""
     ht0 = time.monotonic()
@@ -1990,6 +2110,8 @@ def _run_host_dso_verify_unlocked(
             ("--mutate-timeout-factor", mutate_timeout_factor),
             ("--mutate-timeout-constant", mutate_timeout_constant),
             ("--mutate-per-mutant-timeout", mutate_per_mutant_timeout),
+            ("--mutate-total-timeout", mutate_total_timeout),
+            ("--mutant-memory-limit-mb", mutant_memory_limit_mb),
         ):
             if val is not None:
                 cmd.extend([flag, str(val)])
@@ -2091,6 +2213,7 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
 
     # 4. TD-153 (1) Base diff_ast_mutate.py --list pre-check when --patch provided
     mutant_count: int | None = None
+    file_mutant_counts: dict[str, int] = {}
     if ns.patch:
         t_ml = time.monotonic()
         ml_out = stage_dir / "_list_precheck.json"
@@ -2108,13 +2231,30 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
             raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_LIST_FAILED", ml_res.stdout.decode("utf-8", errors="replace"))
         ml_doc = json.loads(ml_out.read_text(encoding="utf-8"))
         mutant_count = int(ml_doc["summary"]["total"])
+        while_step_count = int(ml_doc["summary"].get("while_loop_step_count", 0))
+        for mrec in ml_doc.get("mutants", []):
+            mf = mrec.get("file")
+            if isinstance(mf, str):
+                file_mutant_counts[mf] = file_mutant_counts.get(mf, 0) + 1
         ml_out.unlink(missing_ok=True)
-        checks.append({"name": "mutate_list_precheck", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t_ml, 3), "details": {"mutant_list_count": mutant_count}})
+        checks.append({"name": "mutate_list_precheck", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t_ml, 3), "details": {"mutant_list_count": mutant_count, "while_loop_step_count": while_step_count}})
 
     # 5. TD-157 (7) --test-map baseline runtime guard (> baseline_max_sec => FAIL with slowest_files)
     test_map_p = Path(ns.test_map).resolve() if ns.test_map else None
     accept_p = Path(ns.accept).resolve() if ns.accept else None
     tmap_details: dict[str, Any] | None = None
+    eff_mt_total = getattr(ns, "mutate_total_timeout", DEFAULT_MUTATE_TOTAL_TIMEOUT)
+    eff_mt_workers = getattr(ns, "mutate_workers", DEFAULT_MUTATE_WORKERS)
+    eff_mem_mb = getattr(ns, "mutant_memory_limit_mb", DEFAULT_MUTANT_MEMORY_LIMIT_MB)
+    if eff_mt_total is None:
+        eff_mt_total = DEFAULT_MUTATE_TOTAL_TIMEOUT
+    if eff_mt_total <= 0 or eff_mt_total > DEFAULT_DSO_OVERALL_BUDGET:
+        raise PipelineError(EXIT_INVALID_ARGS, "INVALID_MUTATE_BUDGET", f"--mutate-total-timeout must be in (0, {DEFAULT_DSO_OVERALL_BUDGET}]")
+    try:
+        diff_ast_mutate.resolve_memory_limit_mb(eff_mem_mb)
+        diff_ast_mutate.resolve_workers(eff_mt_workers)
+    except diff_ast_mutate.ToolError as exc:
+        raise PipelineError(EXIT_INVALID_ARGS, exc.code, exc.detail) from None
     if test_map_p is not None:
         tmap_res = check_test_map_baseline_budget(
             repo_p=repo_p,
@@ -2125,6 +2265,9 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
             baseline_max_sec=ns.baseline_max_sec,
             probe_timeout=ns.baseline_probe_timeout,
             temp_dir=ns.temp_dir,
+            file_mutant_counts=file_mutant_counts if ns.patch else None,
+            mutate_total_timeout=eff_mt_total if ns.patch else None,
+            mutate_workers=eff_mt_workers,
         )
         tmap_details = tmap_res["details"]
         checks.append({"name": "test_map_baseline_guard", "status": tmap_res["status"], "reason_code": tmap_res["reason_code"], "elapsed_sec": tmap_res["elapsed_sec"], "details": tmap_details})
@@ -2264,6 +2407,9 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
             "mutate_timeout_factor": getattr(ns, "mutate_timeout_factor", None),
             "mutate_timeout_constant": getattr(ns, "mutate_timeout_constant", None),
             "mutate_per_mutant_timeout": getattr(ns, "mutate_per_mutant_timeout", None),
+            "mutate_total_timeout": eff_mt_total,
+            "mutate_workers": str(eff_mt_workers),
+            "mutant_memory_limit_mb": eff_mem_mb,
         }
 
         def _run_host_dso() -> dict[str, Any]:
@@ -2298,7 +2444,12 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
             "status": "PASS" if parity else "FAIL",
             "reason_code": "OK" if parity else "DUAL_CANONICAL_MISMATCH_OR_FAIL",
             "elapsed_sec": round(time.monotonic() - t0, 3),
-            "details": {"parallel_dual": bool(ns.parallel_dual), "parallel_dual_timings": {"host_sec": h_res["elapsed_sec"], "docker_sec": d_res["elapsed_sec"]}, "host": h_res, "docker": d_res},
+            "details": {
+                "parallel_dual": bool(ns.parallel_dual),
+                "parallel_dual_timings": {"host_sec": h_res["elapsed_sec"], "docker_sec": d_res["elapsed_sec"]},
+                "estimated_total_sec": ((tmap_details or {}).get("mutate_budget") or {}).get("estimated_total_sec"),
+                "host": h_res, "docker": d_res,
+            },
         })
         if not parity:
             return _build_envelope(subcommand="dso-pack", base_oid=base_oid, candidate_sha=None, overall_status="CHECK_FAIL", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
@@ -2431,6 +2582,9 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
         "pytest_timeout": DEFAULT_PYTEST_TIMEOUT, "docker_timeout": DEFAULT_DOCKER_TIMEOUT,
         "baseline_max_sec": DEFAULT_BASELINE_MAX_SEC, "baseline_probe_timeout": DEFAULT_BASELINE_PROBE_TIMEOUT,
         "dso_verify_timeout": DEFAULT_DSO_VERIFY_TIMEOUT,
+        "mutate_total_timeout": DEFAULT_MUTATE_TOTAL_TIMEOUT,
+        "mutate_workers": DEFAULT_MUTATE_WORKERS,
+        "mutant_memory_limit_mb": DEFAULT_MUTANT_MEMORY_LIMIT_MB,
         "prepare_deps_volume": 0, "allow_not_run_platform": 0, "require_linux": 0,
         "run_dual_dso_verify": 0, "parallel_dual": 0,
     })
@@ -2488,11 +2642,13 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
         cand_mat_p = out_dir / "cand_matrix.json"
         cand_mat_p.write_bytes((json.dumps(linux_rep, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
         stage_dir_arg = base_ns["stage_dir"] or str(out_dir / "dso_stage")
-        _step(
+        dp_rep = _step(
             "dso_pack",
             _dso_pack_exec(_sub_ns(stage_dir=stage_dir_arg, out_zip=str(plan["target_zip"]), cand_matrix_json=str(cand_mat_p), collect_from_pb_out=base_ns["pb_out"], run_dual_dso_verify=0)),
             details={"out_zip": str(plan["target_zip"])},
         )
+        dp_tmap = next((c for c in dp_rep.get("checks", []) if c.get("name") == "test_map_baseline_guard"), {})
+        est_total = ((dp_tmap.get("details") or {}).get("mutate_budget") or {}).get("estimated_total_sec")
     except _Gate1Halt as halt:
         return _ret(halt.status_label, halt.code)
 
@@ -2507,6 +2663,9 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
         "mutate_timeout_factor": base_ns["mutate_timeout_factor"],
         "mutate_timeout_constant": base_ns["mutate_timeout_constant"],
         "mutate_per_mutant_timeout": base_ns["mutate_per_mutant_timeout"],
+        "mutate_total_timeout": base_ns["mutate_total_timeout"],
+        "mutate_workers": str(base_ns["mutate_workers"]),
+        "mutant_memory_limit_mb": base_ns["mutant_memory_limit_mb"],
     }
     dinfo = validate_docker_image_ref(base_ns["docker_image"] or "")
 
@@ -2514,7 +2673,7 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
         scr_json = out_dir / "dso_linux_screen.json"
         d_res = _run_docker_dso_verify(**dso_common, base_oid=base_oid, docker_info=dinfo, out_json_path=scr_json)
         scr_ok = _dso_verified_ok(d_res)
-        det = {"delivery_ready": bool(), "screen_zip": str(plan["target_zip"]), "json_path": d_res["json_path"], "survived_ids": d_res["survived_ids"], "docker": d_res}
+        det = {"delivery_ready": bool(), "screen_zip": str(plan["target_zip"]), "json_path": d_res["json_path"], "survived_ids": d_res["survived_ids"], "estimated_total_sec": est_total, "actual_sec": {"docker_sec": d_res["elapsed_sec"]}, "docker": d_res}
         checks.append(_gate1_chk("dso_linux_screen", scr_ok, "SCREEN_PASS_NOT_DELIVERY_READY", "SCREEN_DSO_FAILED", d_res["elapsed_sec"], det))
         return _ret("SCREEN_PASS_NOT_DELIVERY_READY", EXIT_PASS) if scr_ok else _ret("CHECK_FAIL", EXIT_CHECK_FAIL)
 
@@ -2526,7 +2685,7 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
 
     h_res = _run_host_dso_verify(**dso_common, work_parent=td_path, out_json_path=out_dir / "dso_host.json")
     parity = _check_dual_dso_parity(h_res, d_res)
-    checks.append(_gate1_chk("dual_dso_verify", parity, "OK", "DUAL_CANONICAL_MISMATCH_OR_FAIL", h_res["elapsed_sec"], {"delivery_ready": parity, "host": h_res, "docker": d_res}))
+    checks.append(_gate1_chk("dual_dso_verify", parity, "OK", "DUAL_CANONICAL_MISMATCH_OR_FAIL", h_res["elapsed_sec"], {"delivery_ready": parity, "estimated_total_sec": est_total, "actual_sec": {"host_sec": h_res["elapsed_sec"], "docker_sec": d_res["elapsed_sec"]}, "host": h_res, "docker": d_res}))
     return _ret("PASS", EXIT_PASS) if parity else _ret("DUAL_CANONICAL_MISMATCH_OR_FAIL", EXIT_CHECK_FAIL)
 
 
@@ -3476,7 +3635,7 @@ def _parse_wf_run_and_log(
 
     if truncated:
         raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "failed_nodeids truncated")
-    conclusion = run_obj["conclusion"]
+    conclusion = run_obj.get("conclusion")
     if rec_status == "PASS" and not (conclusion == "success" and reasons_raw == "NONE" and failures == 0 and errors == 0):
         raise PipelineError(EXIT_CHECK_FAIL, "WF_UNVERIFIABLE", "reconcile PASS inconsistent with run")
     if rec_status == "FAIL" and not (conclusion == "failure" and reasons_raw != "NONE"):
@@ -4021,6 +4180,9 @@ _GATE1_ARG_SPECS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (("--mutate-timeout-factor",), {"type": float, "default": None}),
     (("--mutate-timeout-constant",), {"type": float, "default": None}),
     (("--mutate-per-mutant-timeout",), {"type": float, "default": None}),
+    (("--mutate-total-timeout",), {"type": float, "default": DEFAULT_MUTATE_TOTAL_TIMEOUT}),
+    (("--mutate-workers",), {"default": DEFAULT_MUTATE_WORKERS}),
+    (("--mutant-memory-limit-mb",), {"type": int, "default": DEFAULT_MUTANT_MEMORY_LIMIT_MB}),
     (("--affected-timeout",), {"type": float, "default": affected_tests.DEFAULT_AFFECTED_TIMEOUT_SEC}),
     (("--json-out",), {}),
 )
@@ -4098,6 +4260,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_dp.add_argument("--mutate-timeout-factor", type=float, default=None)
     p_dp.add_argument("--mutate-timeout-constant", type=float, default=None)
     p_dp.add_argument("--mutate-per-mutant-timeout", type=float, default=None)
+    p_dp.add_argument("--mutate-total-timeout", type=float, default=DEFAULT_MUTATE_TOTAL_TIMEOUT)
+    p_dp.add_argument("--mutate-workers", default=DEFAULT_MUTATE_WORKERS)
+    p_dp.add_argument("--mutant-memory-limit-mb", type=int, default=DEFAULT_MUTANT_MEMORY_LIMIT_MB)
     p_dp.add_argument("--mutate-test-cmd")
     p_dp.add_argument("--accept")
     p_dp.add_argument("--host-dso-json-out")

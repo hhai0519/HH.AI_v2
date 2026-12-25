@@ -2027,6 +2027,22 @@
      "unit_bytes": 1607
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0072.md",
+   "batch": "B117-TD211-TD212-MUTATE-OOM-ANNOT-R1-261225",
+   "checkpoint_oid": "a698f2dd49c389c451b8a2c3e06cedf077dbdb95",
+   "file_sha256": "9c2c0113cb1858c3652d66000371fb23cacac4945d654461dc16b61131346cfa",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-SEC04-INC2-MCP-PS1-E2E-R1-261221",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "d011abab9c9a2571978c62bf8f97d258c6d9a123832c431af26b5f639b19c64b",
+     "unit_bytes": 2017
+    }
+   ]
   }
  ]
 }

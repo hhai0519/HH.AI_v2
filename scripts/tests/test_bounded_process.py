@@ -10,6 +10,7 @@ deadline, namespace and PID-identity guards, and a liveness probe that never rep
 query as a dead process.
 """
 
+import ctypes
 import os
 import signal
 import sys
@@ -764,7 +765,7 @@ def test_g6_fast_unit_job_helpers_branches_and_bounds(monkeypatch):
     # _default_win32_job_ops keys and terminate_quick
     ops = bp._default_win32_job_ops()
     assert set(ops.keys()) == {
-        "create", "assign", "resume", "terminate_and_verify", "terminate_quick", "sweep_if_active", "close",
+        "create", "assign", "resume", "terminate_and_verify", "terminate_quick", "sweep_if_active", "query_peak_memory", "close",
     }
     k_tq, _, ev_tq, _ = _make_fake_job_kernel32()
     with monkeypatch.context() as mp:
@@ -1723,3 +1724,277 @@ def test_g6_win32_live_job_normal_exit_sweeps_orphan_grandchild(tmp_path):
     assert pid_file.exists(), "orphan grandchild PID file missing"
     grandchild = int(pid_file.read_text(encoding="utf-8").strip())
     assert wait_dead(grandchild, bp.WIN_POST_KILL_VERIFY_SEC), "orphan grandchild survived Job Object normal-exit sweep"
+
+
+# ---- TD-212(a) / B1 / B4 memory limit tests ----
+
+def test_classify_memory_limit_exceeded_b4():
+    assert bp.classify_memory_limit_exceeded(0, False, b"MemoryError") is False
+    assert bp.classify_memory_limit_exceeded(1, False, b"Traceback\nMemoryError\n") is True
+    assert bp.classify_memory_limit_exceeded(1, False, b"fatal: out of memory") is True
+    assert bp.classify_memory_limit_exceeded(1, False, b"AssertionError") is None
+    assert bp.classify_memory_limit_exceeded(-9, False, b"") is None
+    assert bp.classify_memory_limit_exceeded(None, True, b"MemoryError") is None
+    assert bp.classify_memory_limit_exceeded(None, False, b"MemoryError") is None
+    assert bp.classify_memory_limit_exceeded(1, True, b"MemoryError") is None
+
+
+def test_run_bounded_memory_limit_validation_and_posix_prlimit(tmp_path, monkeypatch):
+    for bad in (0, -1, True, False, 1.5, "64"):
+        with pytest.raises(ValueError, match="memory_limit_bytes"):
+            bp.run_bounded([sys.executable, "-c", "pass"], str(tmp_path), 10.0, memory_limit_bytes=bad)
+
+    calls = []
+
+    def _prl_ok(pid, res_id, limits):
+        calls.append((pid, res_id, limits))
+
+    monkeypatch.setattr(bp, "resource", types.SimpleNamespace(RLIMIT_DATA=2))
+    r_ok = bp.run_bounded(
+        [sys.executable, "-c", "print('ok')"], str(tmp_path), 10.0,
+        is_windows=False, memory_limit_bytes=64 * 1024 * 1024, prlimit_fn=_prl_ok,
+    )
+    assert_child_returncode(r_ok, 0)
+    assert r_ok.launch_error is None and r_ok.timed_out is False
+    assert r_ok.memory_limit_exceeded is False
+    assert len(calls) == 1 and calls[0][1] == 2 and calls[0][2] == (64 * 1024 * 1024, 64 * 1024 * 1024)
+
+    class _FakeProcPosix:
+        def __init__(self, sink):
+            self.pid = 54321
+            self._handle = 222
+            self._sink = sink
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            self._sink.append(1)
+
+    with monkeypatch.context() as mp_min:
+        mp_min.setattr(bp.subprocess, "Popen", lambda *a, **kw: _FakeProcPosix([]))
+        r_min = bp.run_bounded(
+            [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+            is_windows=False, memory_limit_bytes=1, prlimit_fn=_prl_ok,
+        )
+        assert_child_returncode(r_min, 0)
+        assert calls[-1][2] == (1, 1)
+
+    with monkeypatch.context() as mp_none:
+        mp_none.setattr(bp, "resource", types.SimpleNamespace())
+        mp_none.setattr(bp.subprocess, "Popen", lambda *a, **kw: _FakeProcPosix([]))
+        r_none = bp.run_bounded(
+            [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+            is_windows=False, memory_limit_bytes=None,
+        )
+        assert_child_returncode(r_none, 0)
+        assert r_none.launch_error is None and r_none.memory_limit_exceeded is None
+
+    def _prl_gone(pid, res_id, limits):
+        raise ProcessLookupError("gone")
+
+    r_gone = bp.run_bounded(
+        [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+        is_windows=False, memory_limit_bytes=64 * 1024 * 1024, prlimit_fn=_prl_gone,
+    )
+    assert_child_returncode(r_gone, 0)
+    assert r_gone.launch_error is None
+
+    def _prl_err(pid, res_id, limits):
+        raise PermissionError("denied")
+
+    killed_err = []
+    with monkeypatch.context() as mp_err:
+        mp_err.setattr(bp.subprocess, "Popen", lambda *a, **kw: _FakeProcPosix(killed_err))
+        r_err = bp.run_bounded(
+            [sys.executable, "-c", "import time; time.sleep(5)"], str(tmp_path), 10.0,
+            is_windows=False, memory_limit_bytes=64 * 1024 * 1024, prlimit_fn=_prl_err,
+        )
+    assert r_err.returncode is None and r_err.launch_error == "MemoryLimitError:PermissionError", format_child_output(r_err)
+    assert r_err.timed_out is False and len(killed_err) == 1
+
+    monkeypatch.undo()
+    # Real child OOM check on current OS (Win32 Job Object or Linux RLIMIT_DATA)
+    r_oom = bp.run_bounded(
+        [sys.executable, "-c", "buf = bytearray(128 * 1024 * 1024); print(len(buf))"],
+        str(tmp_path), 15.0, merge_stderr=True, memory_limit_bytes=64 * 1024 * 1024,
+    )
+    assert r_oom.launch_error is None and r_oom.returncode != 0, format_child_output(r_oom)
+    assert r_oom.memory_limit_exceeded is True
+
+
+def test_run_bounded_win32_job_memory_fail_closed_b4(tmp_path, monkeypatch):
+    killed = []
+
+    class _FakeProc:
+        pid = 12345
+        _handle = 111
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            killed.append(1)
+
+    assert bp.JOB_OBJECT_LIMIT_JOB_MEMORY == 0x200
+    assert bp._default_win32_job_ops()["query_peak_memory"] is bp._win32_query_job_peak_memory
+    monkeypatch.setattr(bp.subprocess, "Popen", lambda *a, **kw: _FakeProc())
+    create_kwargs = []
+
+    def _create_fail(**kw):
+        create_kwargs.append(kw)
+        return None
+
+    ops_create_fail = {
+        "create": _create_fail,
+        "assign": lambda j, p: True,
+        "resume": lambda pid: True,
+        "terminate_and_verify": lambda j, g: (True, 0, True),
+        "terminate_quick": lambda j: None,
+        "sweep_if_active": lambda j, g: False,
+        "close": lambda j: None,
+    }
+    r1 = bp.run_bounded(
+        [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+        is_windows=True, job_ops=ops_create_fail, memory_limit_bytes=64 * 1024 * 1024,
+    )
+    assert r1.launch_error == "Win32JobMemoryLimitError" and r1.returncode is None and r1.timed_out is False, format_child_output(r1)
+    assert create_kwargs == [{"memory_limit_bytes": 64 * 1024 * 1024}]
+
+    r1_none = bp.run_bounded(
+        [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+        is_windows=True, job_ops=ops_create_fail, memory_limit_bytes=None,
+    )
+    assert_child_returncode(r1_none, 0)
+    assert r1_none.launch_error is None
+
+    r_nk_none = bp.run_bounded(
+        [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+        is_windows=True, killer=lambda p, g: True, memory_limit_bytes=None,
+    )
+    assert_child_returncode(r_nk_none, 0)
+    assert r_nk_none.launch_error is None
+
+    # Mocked non-default killer with memory_limit_bytes on Windows must fail closed
+    r_nokiller = bp.run_bounded(
+        [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+        is_windows=True, killer=lambda p, g: True, memory_limit_bytes=64 * 1024 * 1024,
+    )
+    assert r_nokiller.launch_error == "Win32JobMemoryLimitError" and r_nokiller.timed_out is False
+
+    # Assign failure with memory_limit_bytes must kill child and return Win32JobMemoryLimitError
+    closed = []
+    ops_assign_fail = {
+        "create": lambda **kw: 999,
+        "assign": lambda j, p: False,
+        "resume": lambda pid: True,
+        "terminate_and_verify": lambda j, g: (True, 0, True),
+        "terminate_quick": lambda j: None,
+        "sweep_if_active": lambda j, g: False,
+        "close": lambda j: closed.append(j),
+    }
+    killed.clear()
+    r2 = bp.run_bounded(
+        [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+        is_windows=True, job_ops=ops_assign_fail, memory_limit_bytes=64 * 1024 * 1024,
+    )
+    assert r2.launch_error == "Win32JobMemoryLimitError" and closed == [999] and r2.timed_out is False and len(killed) >= 1
+
+    def _fake_k32(set_fn=None, query_fn=None):
+        return types.SimpleNamespace(
+            CreateJobObjectW=lambda *a: 42,
+            SetInformationJobObject=set_fn or (lambda *a: 1),
+            AssignProcessToJobObject=lambda *a: 1,
+            TerminateJobObject=lambda *a: 1,
+            QueryInformationJobObject=query_fn or (lambda *a: 1),
+            CreateToolhelp32Snapshot=lambda *a: 1,
+            Thread32First=lambda *a: 0,
+            Thread32Next=lambda *a: 0,
+            OpenThread=lambda *a: 0,
+            ResumeThread=lambda *a: 1,
+            CloseHandle=lambda *a: 1,
+        )
+
+    # Unit check: _win32_create_kill_on_close_job sets JOB_OBJECT_LIMIT_JOB_MEMORY & JobMemoryLimit
+    seen_info = {}
+    job = bp._win32_create_kill_on_close_job(kernel32=_fake_k32(
+        set_fn=lambda j, c, p, s: (seen_info.update({
+            "flags": int(ctypes.cast(p, ctypes.POINTER(bp._JOBOBJECT_EXTENDED_LIMIT_INFORMATION)).contents.BasicLimitInformation.LimitFlags),
+            "job_mem": int(ctypes.cast(p, ctypes.POINTER(bp._JOBOBJECT_EXTENDED_LIMIT_INFORMATION)).contents.JobMemoryLimit),
+        }) or 1),
+    ), memory_limit_bytes=128 * 1024 * 1024)
+    assert job == 42
+    assert seen_info["flags"] == (bp.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | bp.JOB_OBJECT_LIMIT_JOB_MEMORY)
+    assert seen_info["job_mem"] == 128 * 1024 * 1024
+
+    # _win32_query_job_peak_memory: k32 None, ok=0, ok=1
+    assert bp._win32_query_job_peak_memory(42, dll_factory=lambda *a, **kw: None) is None
+    assert bp._win32_query_job_peak_memory(42, kernel32=_fake_k32(query_fn=lambda *a: 0)) is None
+
+    def _query_ok(j, cls, ptr, sz, ret):
+        ctypes.cast(ptr, ctypes.POINTER(bp._JOBOBJECT_EXTENDED_LIMIT_INFORMATION)).contents.PeakJobMemoryUsed = 123456
+        return 1
+
+    assert bp._win32_query_job_peak_memory(42, kernel32=_fake_k32(query_fn=_query_ok)) == 123456
+
+    # query_peak_memory wired into run_bounded result
+    ops_peak = {
+        "create": lambda **kw: 777,
+        "assign": lambda j, p: True,
+        "resume": lambda pid: True,
+        "terminate_and_verify": lambda j, g: (True, 0, True),
+        "terminate_quick": lambda j: None,
+        "sweep_if_active": lambda j, g: False,
+        "query_peak_memory": lambda j: 654321,
+        "close": lambda j: None,
+    }
+    r_peak = bp.run_bounded(
+        [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+        is_windows=True, job_ops=ops_peak,
+    )
+    assert_child_returncode(r_peak, 0)
+    assert r_peak.peak_memory_bytes == 654321
+
+    ops_no_peak = {k: v for k, v in ops_peak.items() if k != "query_peak_memory"}
+    r_nopeak = bp.run_bounded(
+        [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+        is_windows=True, job_ops=ops_no_peak,
+    )
+    assert_child_returncode(r_nopeak, 0)
+    assert r_nopeak.peak_memory_bytes is None
+
+
+def test_run_bounded_posix_unsupported_platform(tmp_path, monkeypatch):
+    killed = []
+
+    class _FakeProc:
+        pid = 9999
+        _handle = 333
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            killed.append(1)
+
+    assert bp.JOB_OBJECT_LIMIT_JOB_MEMORY == 0x200
+    assert bp._default_win32_job_ops()["query_peak_memory"] is bp._win32_query_job_peak_memory
+    monkeypatch.setattr(bp.subprocess, "Popen", lambda *a, **kw: _FakeProc())
+    for res_obj in (types.SimpleNamespace(RLIMIT_DATA=2), types.SimpleNamespace(prlimit=lambda *a: None)):
+        killed.clear()
+        monkeypatch.setattr(bp, "resource", res_obj)
+        r_unsup = bp.run_bounded(
+            [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+            is_windows=False, memory_limit_bytes=64 * 1024 * 1024, prlimit_fn=None,
+        )
+        assert r_unsup.returncode is None and r_unsup.launch_error == "MemoryLimitError:UnsupportedPlatform", format_child_output(r_unsup)
+        assert r_unsup.timed_out is False and len(killed) == 1

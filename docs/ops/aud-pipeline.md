@@ -149,3 +149,8 @@ JSON 報告強制包含 15 項頂層欄位（無值填 `null`）：
 - **`RUN-REPORT` 檢核**：檔名須符合 `HHAI_<代號>_RUN-REPORT_RECV-YYMMDD-HHMM_YYMMDD-HHMM.md`，內容須為 UTF-8 LF、無 BOM、無隱藏 HTML 註解、首行有 `產出時間：`、圍欄外具四個 `## ` 核心段（步驟起訖時間／最耗時步驟與原因／未完成與預估／第二意見協助）且依序、各段非空；傳入 `--run-report` 時不論是否逾 2 小時皆先驗檔。符號連結與 Windows reparse point（本體或任一祖先）一律拒絕（`RUN_REPORT_UNREADABLE`）。
 - **綁定本輪（`R2`）**：檔名 `RECV-YYMMDD-HHMM` 須等於收件時間換算台灣時間取至分鐘，且檔名末段產出時間不得早於收件分鐘，否則 `RUN_REPORT_NOT_THIS_ROUND`（前輪舊報告重傳必 FAIL）。
 - **逾 2 小時聲明（`Q2`）**：逾時回覆之 `# 第一層：` 至 `# 第二層：` 之間（圍欄外）第一條 `- ` 項目須為 `本輪工作超過 2 小時（約 N 分鐘）` 且 `N >= 120`，與實際經過時間之差須 `<= 5` 分鐘（否則 `RUN_REPORT_NOTICE_DURATION_MISMATCH`），且回覆須含 `RUN-REPORT` 檔名（`RUN_REPORT_NOT_REFERENCED_IN_REPLY`）；缺聲明為 `RUN_REPORT_NOTICE_MISSING`。
+
+### 11. `TD-211`、`TD-212(c)`、`NB2` 與 `NB5` 補充
+- `env-matrix --mode output-form`：對 `rc != 0` 且未逾時之平行變體擷取 ANSI 清除後之 `FAILED`/`ERROR` nodeid（含無 `::` 之收集階段錯誤、去除 ` - 訊息`），寫入 `parallel_failed_nodeids`。
+- `dso-pack`／`gate1`：新增 `--mutate-total-timeout`（預設 `dso_verify.DEFAULT_STEP_TIMEOUTS['diff_ast_mutate_total']=3600s`，上限 `4500s`）、`--mutate-workers`（預設 `2`）、`--mutant-memory-limit-mb`（預設 `1024`），與實際傳給本機／Docker `dso_verify.py` 之參數完全相同；單一群組直接複用基線秒數，超標回 `MUTATE_BUDGET_EXCEEDED`。
+- `DEFAULT_POSTMAIN_AUDIT_TIMEOUT` 調升為 `1800.0` 秒（`NB5`）；`_parse_wf_run_and_log` 缺 `conclusion` 回 `WF_UNVERIFIABLE`（`NB2`）。

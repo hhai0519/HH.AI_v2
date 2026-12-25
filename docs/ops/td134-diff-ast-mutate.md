@@ -1,6 +1,6 @@
 # TD-134／TD-144a：差異範圍確定性 AST 突變工具（`scripts/diff_ast_mutate.py`）
 
-> 本文件定義 `scripts/diff_ast_mutate.py`（`TOOL_VERSION=1.3.0`、`SCHEMA_VERSION=1`）之操作契約、14 項確定性 AST 突變運算子、無偏移突變 ID、豁免檔 `--accept`、測試映射 `--test-map`、平行執行 `--workers`、等時限單執行緒重試（M2）、內容定址快取 `--cache-dir`（M3）、`--checkpoint-dir` 逐筆中斷續跑（A3/N-3）、`-U0` 實際變更行／純刪除錨點與 Myers 交叉驗證（A2/B-M4/N-1）、開發用 `--only-survived-from` 與退出碼及 JSON Schema v1。工具僅依賴 Python 3.14 標準函式庫與同目錄 `bounded_process.py`（`run_bounded`），不引入任何外部套件，嚴格唯讀對待呼叫端倉庫。
+> 本文件定義 `scripts/diff_ast_mutate.py`（`TOOL_VERSION=1.4.0`、`SCHEMA_VERSION=1`）之操作契約、14 項確定性 AST 突變運算子、無偏移突變 ID、豁免檔 `--accept`、測試映射 `--test-map`、平行執行 `--workers`、等時限單執行緒重試（M2）、內容定址快取 `--cache-dir`（M3）、`--checkpoint-dir` 逐筆中斷續跑（A3/N-3）、`-U0` 實際變更行／純刪除錨點與 Myers 交叉驗證（A2/B-M4/N-1）、開發用 `--only-survived-from` 與退出碼及 JSON Schema v1。工具僅依賴 Python 3.14 標準函式庫與同目錄 `bounded_process.py`（`run_bounded`），不引入任何外部套件，嚴格唯讀對待呼叫端倉庫。
 
 ---
 
@@ -165,7 +165,7 @@ python scripts/diff_ast_mutate.py --repo <repo> --base <base_oid> --only-survive
 | `1` | 有未豁免之 `SURVIVED` 突變 | `MUTANTS_SURVIVED` |
 | `2` | Fail-Closed 錯誤 | `BASELINE_FAILED`、`MUTANT_CAP_EXCEEDED`、`ACCEPT_FILE_INVALID`、`ACCEPT_STALE_ENTRIES`、`TEST_MAP_INVALID`、`TEST_MAP_UNMAPPED`、`QUALNAME_UNMATCHED`、`SURVIVED_SOURCE_INVALID`、`TOTAL_TIMEOUT_EXCEEDED`、`MUTANT_SYNTAX_INVALID`、`RESTORE_FAILED`、`INVALID_ARGS`、`GIT_ERROR`、`PATCH_ERROR`、`TEST_LAUNCH_ERROR`、`TARGET_PARSE_ERROR` |
 
-### 退出碼 2（Fail-Closed）判定優先序（`diff_ast_mutate.py 1.3.0`）
+### 退出碼 2（Fail-Closed）判定優先序（`diff_ast_mutate.py 1.4.0`）
 
 當執行期間同時滿足多個錯誤條件時，`execute_mutation_run` 依下列嚴格決定性順序回報最優先之 `reason`（由 `scripts/tests/test_diff_ast_mutate.py::test_n1_exit2_precedence_order` 表格驅動測試機械鎖定）：
 
@@ -177,7 +177,7 @@ python scripts/diff_ast_mutate.py --repo <repo> --base <base_oid> --only-survive
 {
   "schema_version": 1,
   "tool": "diff_ast_mutate.py",
-  "tool_version": "1.3.0",
+  "tool_version": "1.4.0",
   "tool_sha256": "<64-hex>",
   "mode": "list | run",
   "full_run": true,
@@ -249,3 +249,10 @@ python scripts/diff_ast_mutate.py --repo <repo> --base <base_oid> --only-survive
   ]
 }
 ```
+
+## TD-212 記憶體上限與 `while` 迴圈步進標記（`1.4.0`）
+
+- `--mutant-memory-limit-mb`（預設 `1024`，`0` 停用）：套用於基線、確認重跑與全部突變子程序（`B2`），並納入快取／checkpoint key。
+- 平台機制（`B1`/`B4`）：POSIX/Linux 於 `Popen` 後呼叫 `resource.prlimit(pid, RLIMIT_DATA, ...)`（絕不在多執行緒用 `preexec_fn`；每行程獨立計算，非整棵樹合計）；Windows 於既有 Win32 Job Object 設 `JOB_OBJECT_LIMIT_JOB_MEMORY`（建置或指派失敗即回 `launch_error`，絕不靜默無上限）。
+- `memory_limit_exceeded` 判定（`B4`）：`rc == 0` 為 `false`；非 0、非逾時且輸出含 `MemoryError`/`out of memory` 為 `true`；其餘為 `null`。狀態維持 `CAUGHT`，`summary` 記錄 `memory_limit_exceeded_count`／`memory_limit_exceeded_ids`。
+- `while_loop_step` 風險標記（`NB3`）：涵蓋 `while` 條件變數及直接 `break` 條件變數（不含巢狀 `def`/`class`）之步進賦值，不改變 `MutantCandidate.id`。

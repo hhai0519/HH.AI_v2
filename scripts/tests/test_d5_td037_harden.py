@@ -263,21 +263,29 @@ def test_fast_unit_short_ascii_temp_dir_boundary_34_vs_35(tmp_path: Path, monkey
 
 
 def test_fast_unit_short_ascii_temp_dir_absent_hhaud_real(tmp_path: Path) -> None:
-    """S1C-031: when C:/hhaud is absent and TEMP is a short ASCII dir, chosen root passes ensure_safe_temp_dir."""
+    """S1C-031 / NB1: clean up self-created empty short root; never remove pre-existing or non-empty dirs."""
     fallback = tmp_path / "fallback_long"
     absent_hh = tmp_path / "absent_hhaud"
     real_short = Path(tempfile.gettempdir())
     if not _temp_root_fits_max_path(real_short):
         real_short = Path("C:/t17") if os.name == "nt" else Path("/tmp")
+    created_root = not real_short.exists()
     real_short.mkdir(parents=True, exist_ok=True)
-    chosen = _choose_short_ascii_root(fallback, is_nt=True, hhaud_root=absent_hh, system_temp=real_short)
-    assert chosen == real_short
-    td = Path(tempfile.mkdtemp(prefix="d5u-", dir=str(chosen)))
+    td = None
     try:
+        chosen = _choose_short_ascii_root(fallback, is_nt=True, hhaud_root=absent_hh, system_temp=real_short)
+        assert chosen == real_short
+        td = Path(tempfile.mkdtemp(prefix="d5u-", dir=str(chosen)))
         resolved, _info = ap.ensure_safe_temp_dir(str(td), [REPO_ROOT], max_rel_len=ap.EMX_PATCH_MAX_REL_LEN)
         assert resolved.is_dir()
     finally:
-        shutil.rmtree(td, ignore_errors=True)
+        if td is not None:
+            shutil.rmtree(td, ignore_errors=True)
+        if created_root:
+            try:
+                real_short.rmdir()
+            except OSError:
+                pass
 
 
 def test_fast_unit_c1_verifier_tools_ast_closure_and_guard(tmp_path: Path) -> None:

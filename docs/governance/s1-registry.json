@@ -1175,19 +1175,19 @@
       "tasks": [
         "B117-G6-WIN-CI-TESTS-SHARD-R1-261222"
       ],
-      "status": "planned",
+      "status": "fixed",
       "class": "C",
       "plannedIn": "G6 第二切片（TD-223：程式碼修正與 D4 反向驗證證據已於 B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224 備妥；待 GitHub windows-full PASS 後於下一批轉為 fixed 並寫入 fixedCommit）",
       "watch": [
         "windows-full:WINDOWS_FULL_NOT_PASS"
       ],
       "evidence": "Windows Full Tests 候選 Run 51336166964 與 main Run 51346669705（reconcile 日誌 SHA-256 9EAC8FB7178A73F8B011FCE9A1EE3509E880768B7053D5EDA44C2EA81FB6CC06，collected=4371、executed=4371、failures=4、errors=0）於 scripts/tests/test_d5_td037_harden.py 失敗 3 項：test_fast_unit_t1a_t1c_dso_pack_d5_check_parity_and_c2_readonly_git、test_fast_unit_t1c_d5_check_fail_closed_negatives、test_fast_unit_t2c_postmain_next_warm_cmd；L78 僅於 C:/hhaud 存在時用 C:/hhaud/t04，GitHub runner 無 C:/hhaud 退回較長 tmp_path 致 MAX_PATH_EXCEEDED。USER 2026-12-23 22:40 決定立即登記為 S1 並歸零 D6。",
-      "fixedIn": null,
+      "fixedIn": "B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224",
       "by": "審查官 AUD-GEMINI-261217（依 USER 2026-12-23 22:40 決定與 M-261224-0359-SO-1 登記）",
       "verified": {
         "by": "審查官 AUD-GEMINI-261217",
-        "date": "2026-12-24",
-        "basis": "獨立核對 Run 51336166964 與 Run 51346669705（reconcile 日誌 SHA-256 9EAC8FB7178A73F8B011FCE9A1EE3509E880768B7053D5EDA44C2EA81FB6CC06）原始日誌確認 3 項 test_d5_td037_harden.py 失敗（collected=4371、executed=4371、failures=4、errors=0）；對應 TODO-LEDGER TD-223（G6 第二切片）。"
+        "date": "2026-12-25",
+        "basis": "已完成 D4 reverseVerification（B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224）且 GitHub Windows Full Tests 候選 Run 51611064230（reconcile SHA-256 BC31E0795948DD6B1D61791F4E15636AC1CB2CC4644F72367359E472E774631B）與主幹 Run 51619092755（reconcile SHA-256 06D61FAD8FF9512FC34A81DE9759BD87A680866922587260FCB475B9FE098B70）皆 4385/4385、failures=0、errors=0 全綠通過（postmain-verify --require-windows-full WF_PASS）；經 M-261225-0103-SO-1 同意轉為 fixed。"
       },
       "confirmed": true,
       "todoIds": [
@@ -1197,7 +1197,23 @@
         "scripts/tests/test_d5_td037_harden.py::test_fast_unit_t1a_t1c_dso_pack_d5_check_parity_and_c2_readonly_git",
         "scripts/tests/test_d5_td037_harden.py::test_fast_unit_t1c_d5_check_fail_closed_negatives",
         "scripts/tests/test_d5_td037_harden.py::test_fast_unit_t2c_postmain_next_warm_cmd"
-      ]
+      ],
+      "fixedCommit": "a698f2dd49c389c451b8a2c3e06cedf077dbdb95",
+      "reverseVerification": {
+        "fixTask": "B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224",
+        "injectable": true,
+        "injectionMethod": "NB6 distinct old vs mutant with C:/hhaud mocked absent: old: new regression tests + restored Base _short_ascii_temp_dir logic (returns fallback_root when hhaud absent); new: _choose_short_ascii_root using ap.validate_temp_dir_max_path; mutant: replace _temp_root_fits_max_path with buggy len(str(cand)) <= 40 heuristic (B3 bug)",
+        "mutantOutputSha256": "e5c3fd3bfbce9f11fa9d95b65084b34707ac11c02c2dec3782bef9c95abad69d",
+        "mutantResult": "FAIL",
+        "newOutputSha256": "92e5aed97577acfa530bf03768b0af735a150a8e6ca79d0db664054c278c9966",
+        "newResult": "PASS",
+        "oldOutputSha256": "4b3ec77e53a1ba43a5cd0a748aba33a7a5513d6c138a211581d24a572ffe28f0",
+        "oldResult": "FAIL",
+        "regressionTests": [
+          "scripts/tests/test_d5_td037_harden.py::test_fast_unit_short_ascii_temp_dir_boundary_34_vs_35",
+          "scripts/tests/test_d5_td037_harden.py::test_fast_unit_short_ascii_temp_dir_absent_hhaud_real"
+        ]
+      }
     },
     {
       "id": "S1C-032",
@@ -1205,19 +1221,19 @@
       "tasks": [
         "B117-G6-WIN-CI-TESTS-SHARD-R1-261222"
       ],
-      "status": "planned",
+      "status": "fixed",
       "class": "C",
       "plannedIn": "G6 第二切片（TD-222：程式碼修正與 D4 反向驗證證據已於 B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224 備妥；待 GitHub windows-full PASS 後於下一批轉為 fixed 並寫入 fixedCommit）",
       "watch": [
         "windows-full:WINDOWS_FULL_NOT_PASS"
       ],
       "evidence": "Windows Full Tests 候選 Run 51336166964 與 main Run 51346669705（reconcile 日誌 SHA-256 9EAC8FB7178A73F8B011FCE9A1EE3509E880768B7053D5EDA44C2EA81FB6CC06，collected=4371、executed=4371、failures=4、errors=0）於 scripts/tests/test_draft_precheck.py::test_c3_git_apply_introduced_symlink_rejected_before_generate 失敗；Windows core.symlinks=false 下 git apply 將 mode 120000 寫為一般檔，而 draft_precheck.py 未檢查 patch mode（已於本機實測重現）。USER 2026-12-23 22:40 決定立即登記為 S1 並歸零 D6。",
-      "fixedIn": null,
+      "fixedIn": "B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224",
       "by": "審查官 AUD-GEMINI-261217（依 USER 2026-12-23 22:40 決定與 M-261224-0359-SO-1 登記）",
       "verified": {
         "by": "審查官 AUD-GEMINI-261217",
-        "date": "2026-12-24",
-        "basis": "獨立核對 Run 51336166964 與 Run 51346669705（reconcile 日誌 SHA-256 9EAC8FB7178A73F8B011FCE9A1EE3509E880768B7053D5EDA44C2EA81FB6CC06）原始日誌及本機 Windows 120000 symlink 繞過重現確認失敗（collected=4371、executed=4371、failures=4、errors=0）；對應 TODO-LEDGER TD-222（G6 第二切片）。"
+        "date": "2026-12-25",
+        "basis": "已完成 D4 reverseVerification（B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224）且 GitHub Windows Full Tests 候選 Run 51611064230（reconcile SHA-256 BC31E0795948DD6B1D61791F4E15636AC1CB2CC4644F72367359E472E774631B）與主幹 Run 51619092755（reconcile SHA-256 06D61FAD8FF9512FC34A81DE9759BD87A680866922587260FCB475B9FE098B70）皆 4385/4385、failures=0、errors=0 全綠通過（postmain-verify --require-windows-full WF_PASS）；經 M-261225-0103-SO-1 同意轉為 fixed。"
       },
       "confirmed": true,
       "distinctFrom": [
@@ -1229,7 +1245,23 @@
       ],
       "failedNodeids": [
         "scripts/tests/test_draft_precheck.py::test_c3_git_apply_introduced_symlink_rejected_before_generate"
-      ]
+      ],
+      "fixedCommit": "a698f2dd49c389c451b8a2c3e06cedf077dbdb95",
+      "reverseVerification": {
+        "fixTask": "B117-G6-SLICE2-WINFULL-S1-AUTO-R1-261224",
+        "injectable": true,
+        "injectionMethod": "old: restore Base 4eec7bdd scripts/draft_precheck.py (lacking validate_patch_modes) with core.symlinks=false; new: patched scripts/draft_precheck.py with pre-apply ALLOWED_PATCH_MODES={100644,100755}; mutant: widen ALLOWED_PATCH_MODES to include 120000",
+        "mutantOutputSha256": "c019d5c7f7d3c61e8cb83f6bb5d006026f93c65da7a11df57380bee6399e3280",
+        "mutantResult": "FAIL",
+        "newOutputSha256": "0922468f41e3a0a45dc4d2ba1cb7e4c4b8763dc8660f8692108711d8cfa20ad5",
+        "newResult": "PASS",
+        "oldOutputSha256": "b9c52a969b1eb34ca847365266b974b56697e04513fd6b1de97407d45da011a9",
+        "oldResult": "FAIL",
+        "regressionTests": [
+          "scripts/tests/test_draft_precheck.py::test_c3_git_apply_introduced_symlink_rejected_before_generate",
+          "scripts/tests/test_draft_precheck.py::test_fast_unit_validate_patch_modes_all_guards_and_nb1"
+        ]
+      }
     }
   ]
 }

@@ -59,6 +59,11 @@ import ctypes
 from ctypes import wintypes
 import io
 import os
+import re
+try:
+    import resource
+except ImportError:
+    resource = None
 import signal
 import subprocess
 import tempfile
@@ -79,6 +84,8 @@ CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_SUSPENDED = 0x00000004
 THREAD_SUSPEND_RESUME = 0x0002
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x00002000
+JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
+_OOM_OUTPUT_RE = re.compile(r"(?:memoryerror|out of memory)", re.IGNORECASE)
 JobObjectBasicAccountingInformation = 1
 JobObjectExtendedLimitInformation = 9
 WIN_JOB_TERMINATE_EXIT_CODE = 1
@@ -105,6 +112,17 @@ class BoundedResult:
     kill_status: str
     kill_returncode: Optional[int] = None
     kill_method: Optional[str] = None
+    peak_memory_bytes: Optional[int] = None
+    memory_limit_exceeded: Optional[bool] = None
+
+
+def classify_memory_limit_exceeded(returncode: Optional[int], timed_out: bool, output: bytes) -> Optional[bool]:
+    """B4: True only on nonzero non-timeout exit with MemoryError/OOM text; False on rc==0; else None."""
+    if returncode == 0:
+        return False
+    if returncode is not None and not timed_out and _OOM_OUTPUT_RE.search(output.decode("utf-8", errors="replace")):
+        return True
+    return None
 
 
 def _group_kwargs(extra_flags: int = 0, *, is_windows: Optional[bool] = None):
@@ -450,7 +468,7 @@ def _win32_close_handle(handle, *, kernel32=None, dll_factory=None) -> None:
     k32.CloseHandle(handle)
 
 
-def _win32_create_kill_on_close_job(*, kernel32=None, dll_factory=None) -> Optional[int]:
+def _win32_create_kill_on_close_job(*, kernel32=None, dll_factory=None, memory_limit_bytes: Optional[int] = None) -> Optional[int]:
     k32 = _win32_get_kernel32_job(kernel32, dll_factory)
     if k32 is None:
         return None
@@ -458,7 +476,11 @@ def _win32_create_kill_on_close_job(*, kernel32=None, dll_factory=None) -> Optio
     if not job:
         return None
     info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
-    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if memory_limit_bytes is not None:
+        flags |= JOB_OBJECT_LIMIT_JOB_MEMORY
+        info.JobMemoryLimit = memory_limit_bytes
+    info.BasicLimitInformation.LimitFlags = flags
     ok = k32.SetInformationJobObject(
         job,
         JobObjectExtendedLimitInformation,
@@ -597,6 +619,17 @@ def _win32_sweep_job_if_active(
     return True
 
 
+def _win32_query_job_peak_memory(job_handle, *, kernel32=None, dll_factory=None) -> Optional[int]:
+    k32 = _win32_get_kernel32_job(kernel32, dll_factory)
+    if k32 is None:
+        return None
+    info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    ok = k32.QueryInformationJobObject(
+        job_handle, JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info), None
+    )
+    return int(info.PeakJobMemoryUsed) if ok else None
+
+
 def _default_win32_job_ops():
     def _term_quick(job_handle):
         k32 = _win32_get_kernel32_job()
@@ -610,6 +643,7 @@ def _default_win32_job_ops():
         "terminate_and_verify": _win32_terminate_job_and_verify,
         "terminate_quick": _term_quick,
         "sweep_if_active": _win32_sweep_job_if_active,
+        "query_peak_memory": _win32_query_job_peak_memory,
         "close": _win32_close_handle,
     }
 
@@ -714,19 +748,28 @@ def run_bounded(
     *,
     is_windows: Optional[bool] = None,
     job_ops=None,
+    memory_limit_bytes: Optional[int] = None,
+    prlimit_fn=None,
 ):
+    if memory_limit_bytes is not None and (isinstance(memory_limit_bytes, bool) or not isinstance(memory_limit_bytes, int) or memory_limit_bytes <= 0):
+        raise ValueError("memory_limit_bytes must be a positive int")
     # G11 / B-100 R-M: caller-owned, task-local durable raw output. An interrupted
     # invocation retains partial evidence, but NEVER a gate completion marker.
     # The OS descriptor is opened exclusively before launch; no pipe is used.
     win = (os.name == "nt") if is_windows is None else bool(is_windows)
     use_job = win and (killer is kill_tree) and (job_ops is not None or subprocess.Popen is _ORIG_POPEN)
     ops = (_default_win32_job_ops() if job_ops is None else job_ops) if use_job else None
+    if win and memory_limit_bytes is not None and ops is None:
+        return BoundedResult(None, False, "Win32JobMemoryLimitError", b"", b"", KILL_NOT_NEEDED)
     job_handle = None
+    peak_mem: Optional[int] = None
     out = open(capture_path, "x+b", buffering=0) if capture_path is not None else tempfile.TemporaryFile()
     err = out if merge_stderr else tempfile.TemporaryFile()
     try:
         if ops is not None:
-            job_handle = ops["create"]()
+            job_handle = ops["create"](memory_limit_bytes=memory_limit_bytes) if memory_limit_bytes is not None else ops["create"]()
+            if memory_limit_bytes is not None and job_handle is None:
+                return BoundedResult(None, False, "Win32JobMemoryLimitError", b"", b"", KILL_NOT_NEEDED)
         extra_flags = CREATE_SUSPENDED if job_handle is not None else 0
         try:
             proc = subprocess.Popen(
@@ -740,6 +783,9 @@ def run_bounded(
                 if not ops["assign"](job_handle, int(proc._handle)):
                     ops["close"](job_handle)
                     job_handle = None
+                    if memory_limit_bytes is not None:
+                        _kill_reap_proc(proc, grace)
+                        return BoundedResult(None, False, "Win32JobMemoryLimitError", b"", b"", KILL_NOT_NEEDED)
                 resumed = ops["resume"](proc.pid)
             except BaseException:
                 if job_handle is not None:
@@ -751,6 +797,20 @@ def run_bounded(
                     ops["terminate_quick"](job_handle)
                 _kill_reap_proc(proc, grace)
                 return BoundedResult(None, False, "Win32ResumeThreadError", b"", b"", KILL_NOT_NEEDED)
+        elif memory_limit_bytes is not None:
+            # B1: apply RLIMIT_DATA per-process via prlimit after Popen (never preexec_fn in multi-threaded callers).
+            prl = prlimit_fn if prlimit_fn is not None else getattr(resource, "prlimit", None)
+            rlim_data = getattr(resource, "RLIMIT_DATA", None)
+            if prl is None or rlim_data is None:
+                _kill_reap_proc(proc, grace)
+                return BoundedResult(None, False, "MemoryLimitError:UnsupportedPlatform", b"", b"", KILL_NOT_NEEDED)
+            try:
+                prl(proc.pid, rlim_data, (memory_limit_bytes, memory_limit_bytes))
+            except ProcessLookupError:
+                pass
+            except (OSError, ValueError) as exc:
+                _kill_reap_proc(proc, grace)
+                return BoundedResult(None, False, f"MemoryLimitError:{type(exc).__name__}", b"", b"", KILL_NOT_NEEDED)
         # Wait in bounded increments and fsync the child's raw output while it
         # is running. No seek/read occurs while the child holds the write handle.
         deadline = time.monotonic() + timeout
@@ -795,13 +855,17 @@ def run_bounded(
         if not timed_out and job_handle is not None:
             if ops["sweep_if_active"](job_handle, grace):
                 kill_method = KILL_METHOD_WIN32_JOB_SWEEP
+        if job_handle is not None and "query_peak_memory" in ops:
+            peak_mem = ops["query_peak_memory"](job_handle)
         if capture_path is not None:
             os.fsync(out.fileno())
         stdout = _read_all(out)
         stderr = b"" if merge_stderr else _read_all(err)
+        mem_exceeded = classify_memory_limit_exceeded(code, timed_out, stdout + stderr) if memory_limit_bytes is not None else None
         return BoundedResult(
             code, timed_out, None, stdout, stderr, kill_status,
             kill_returncode=kill_rc, kill_method=kill_method,
+            peak_memory_bytes=peak_mem, memory_limit_exceeded=mem_exceeded,
         )
     finally:
         if job_handle is not None:

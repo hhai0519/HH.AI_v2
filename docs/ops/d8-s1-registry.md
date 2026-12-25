@@ -28,7 +28,7 @@
 
 `scripts/check_consistency.py` 之 **CHECK 31** 委由 `scripts/s1_registry.py` 執行，失敗即阻止過關（fail-closed）：
 
-1. UTF-8、無 BOM、僅 LF 換行，且符合 `schema: 2` 頂層與每筆原因必填欄位、狀態相依欄位（`fixed` 必含 `fixedIn`／`fixedCommit`、`planned` 必含 `plannedIn`、`unplanned` 必含 `followUp` 物件（含非空 `plannedIn` 與 `note`）、`accepted` 必含 `reason`）、`watch` 正規式、`fixedBy`／`outcomes` 鍵值對齊 `tasks`、`distinctFrom`／`distinctBy` 一致性、`class` 屬於 `A`–`F`／`UNCLASSIFIED`，、`todoIds` 全部存在於 `docs/TODO-LEDGER.md`，以及選填陣列 `failedNodeids`（非空、不重複且符合 `<path>.py::<node>` 格式）。
+1. UTF-8、無 BOM、僅 LF 換行，且符合 `schema: 2` 頂層與每筆原因必填欄位、狀態相依欄位（`fixed` 必含 `fixedIn`／`fixedCommit`、`planned` 必含 `plannedIn`、`unplanned` 必含 `followUp` 物件（含非空 `plannedIn` 與 `note`）、`accepted` 必含 `reason`）、`watch` 正規式、`fixedBy`／`outcomes` 鍵值對齊 `tasks`、`distinctFrom`／`distinctBy` 一致性、`class` 屬於 `A`–`F`／`UNCLASSIFIED`、`todoIds` 全部存在於 `docs/TODO-LEDGER.md`，以及選填陣列 `failedNodeids`（非空、不重複且符合 `<path>.py::<node>` 格式）。
 2. **只增不減比對**：讀取 `docs/refactor-backlog.md` 第 5.1 節 `上次核對通過的 HEAD：<40 hex>` 指向之 Git 提交；當該提交已存在 `docs/governance/s1-registry.json` 時，禁止刪除既有 `S1C-nnn`、禁止從 `tasks` 撤回既有 `TASK_ID`，並禁止將已確認之 `confirmed: true` 退回為 `false`。若 checkpoint 提交尚無本檔（例如首次建立本檔之批次），只輸出 INFO 並略過歷史差集。
 3. **不在 CI 以日期判失敗**：依與 `TODO-LEDGER` 過期提醒相同之決定性原則，CHECK 31 不讀取目前日曆時間。超過 7 天未重核之未結案（非 `fixed` 且非 `accepted`）項目僅由 `scripts/s1_registry.py summary` 與 `scripts/draft_precheck.py` 以資訊行提醒。
 

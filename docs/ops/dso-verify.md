@@ -1,6 +1,6 @@
 # TD-136b／TD-139／TD-144a：D-SO 一鍵複核工具（`scripts/dso_verify.py`）
 
-> 本文件定義 `scripts/dso_verify.py`（`TOOL_VERSION=1.1.0`、`SCHEMA_VERSION=1`）之規格、三態退出碼、禁止自我驗證（驗證工具版本＝Base 版本，M1）、`DSO-REQ` 最終 `PACK.zip` 打包契約（`4a`）、安全解壓契約（`TD-139`）、明確契約質名清單 `CONTRACT_QUALNAMES_BY_FILE`、白名單 `canonical_sha256` 與 `content_canonical_sha256`、依 Windows 實測乘 2 校準之步驟逾時預算，以及與 `scripts/diff_ast_mutate.py`（`TD-134`／`TD-144a`）相依之輸出 JSON Schema v1。工具嚴格僅依賴 Python 3.14 標準函式庫與同目錄 `bounded_process.py`，全程對呼叫端 `--repo` 嚴格唯讀。
+> 本文件定義 `scripts/dso_verify.py`（`TOOL_VERSION=1.2.0`、`SCHEMA_VERSION=1`）之規格、三態退出碼、禁止自我驗證（驗證工具版本＝Base 版本，M1）、`DSO-REQ` 最終 `PACK.zip` 打包契約（`4a`）、安全解壓契約（`TD-139`）、明確契約質名清單 `CONTRACT_QUALNAMES_BY_FILE`、白名單 `canonical_sha256` 與 `content_canonical_sha256`、依 Windows 實測乘 2 校準之步驟逾時預算，以及與 `scripts/diff_ast_mutate.py`（`TD-134`／`TD-144a`）相依之輸出 JSON Schema v1。工具嚴格僅依賴 Python 3.14 標準函式庫與同目錄 `bounded_process.py`，全程對呼叫端 `--repo` 嚴格唯讀。
 
 ---
 
@@ -84,3 +84,7 @@ python scripts/dso_verify.py --repo <clean-base-clone> --pack <DSO-PACK.zip> --q
 | `overall_budget_sec` | 循序四步加總 = `120 + 60 + 300 + 3600 = 4080s` | `4500s` | 強制 invariant：`overall_budget > sum(sequential_steps)`（裕度 `+420s`） |
 
 `verify_pack` 啟動即檢核所有逾時大於 0 且 `overall_budget > git_clone + patch_apply + fast_precheck + diff_ast_mutate_total`，不符即以 exit `2`（`INVALID_TIMEOUT_BUDGET`） fail-closed 中止；並於 `evidence_manifest.runs[*]` 寫入每步實際 `elapsed_sec`。
+
+## 記憶體上限轉傳（`1.2.0`／`B3`）
+
+- `--mutant-memory-limit-mb`（整數 `>= 0`，預設 `1024`，對齊 Docker `--memory=3g` × 2 workers 餘裕）：直接轉傳至 `diff_ast_mutate.py`，並將 `memory_limit_mb` 記錄於 `mutation` 區塊（不納入 `canonical_sha256` 白名單）。

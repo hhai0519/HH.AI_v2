@@ -29,6 +29,8 @@ DEFAULT_PYTEST_TIMEOUT = 3000.0
 SHARD_OUTPUT_ARGS = ("-q", "--durations=25", "--force-short-summary", "--color=no", "-rfEs", "--no-fold-skipped")
 MAX_SKIP_REASON_LEN = 120
 MAX_FAILED_NODEIDS_CHARS = 12000
+MAX_GH_ANNOTATION_ITEMS = 20
+MAX_GH_ANNOTATION_CHARS = 3500
 _SUMMARY_KEYS = frozenset({
     "schema_version", "shard_index", "shard_count", "plan_sha256", "collected_total",
     "files", "rc", "timed_out", "launch_error", "junit_error", "elapsed_sec",
@@ -46,6 +48,29 @@ def build_gate4_env(base_env=None):
     env["PYTHONIOENCODING"] = "utf-8"
     env["PYTHONUNBUFFERED"] = "1"
     return env
+
+
+def _escape_gh_annotation_data(text):
+    return str(text).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _format_failed_tests_annotation(failed_sorted, *, max_items=MAX_GH_ANNOTATION_ITEMS, max_chars=MAX_GH_ANNOTATION_CHARS):
+    """N2: Format single-line GitHub Actions error annotation for failed nodeids."""
+    total = len(failed_sorted)
+    chosen = []
+    used = 0
+    for item in failed_sorted[:max_items]:
+        esc = _escape_gh_annotation_data(item)
+        add_len = len(esc) + (3 if chosen else 0)
+        if chosen and used + add_len > max_chars:
+            break
+        chosen.append(esc)
+        used += add_len
+    body = "%0A".join(chosen)
+    omitted = total - len(chosen)
+    if omitted > 0:
+        body = "%s%%0A... (+%d more; total=%d)" % (body, omitted, total)
+    return "::error title=FAILED_TESTS::%s" % body
 
 
 def _decode(data):
@@ -506,6 +531,8 @@ def reconcile_shards(
     )
     for nid in failed_sorted:
         emit("  FAILED %s" % nid)
+    if failed_sorted:
+        emit(_format_failed_tests_annotation(failed_sorted))
     skipped_items.sort(key=lambda item: (item["nodeid"], item["reason"]))
     emit("CI_WINDOWS_RECONCILE_SKIPPED total=%d" % skipped_sum)
     for item in skipped_items:

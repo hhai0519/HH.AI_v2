@@ -812,3 +812,59 @@ def test_reconcile_failed_nodeids_emit_and_fail_closed_guards():
 
     rc_u, res_u = cws.reconcile_shards(2, [json.dumps(dict(s1, failed_nodeids=["scripts/tests/test_a.py::test_1"])), json.dumps(s2)], runner=_fail_if_called, out=lambda m: None)
     assert rc_u == 1 and "SHARD_1_FAILED_NODEIDS_UNEXPECTED" in res_u["reasons"]
+
+
+def test_reconcile_failed_tests_gh_annotation_n2():
+    s1, s2 = _sample_summaries()
+    # 0 failures -> no annotation emitted
+    lines_ok = []
+    rc_ok, res_ok = cws.reconcile_shards(2, [json.dumps(s1), json.dumps(s2)], runner=_fail_if_called, out=lines_ok.append)
+    assert rc_ok == 0 and res_ok["failed_shards"] == [] and res_ok["reasons"] == []
+    assert not any(ln.startswith("::error title=FAILED_TESTS::") for ln in lines_ok)
+
+    # Escaping order: % must be escaped before CR/LF
+    ann = cws._format_failed_tests_annotation(["t.py::test_a%20b\r\nline2", "t.py::test_c"])
+    assert ann == "::error title=FAILED_TESTS::t.py::test_a%2520b%0D%0Aline2%0At.py::test_c"
+
+    # Truncation by max_items (20 exact vs 21 vs 25)
+    exact20 = [f"t.py::test_{i:02d}" for i in range(20)]
+    ann_20 = cws._format_failed_tests_annotation(exact20)
+    assert "more; total=" not in ann_20 and "test_19" in ann_20
+    plus1 = [f"t.py::test_{i:02d}" for i in range(21)]
+    ann_21 = cws._format_failed_tests_annotation(plus1)
+    assert ann_21.endswith("%0A... (+1 more; total=21)")
+    many = [f"t.py::test_{i:02d}" for i in range(25)]
+    ann_many = cws._format_failed_tests_annotation(many)
+    assert ann_many.endswith("%0A... (+5 more; total=25)")
+    assert "test_19" in ann_many and "test_20" not in ann_many
+
+    # Single long item exceeding max_chars is still included
+    single_long = ["t.py::" + ("z" * 100)]
+    ann_single_long = cws._format_failed_tests_annotation(single_long, max_items=20, max_chars=10)
+    assert ann_single_long == "::error title=FAILED_TESTS::" + single_long[0]
+
+    # Exact max_chars boundary fits both items (len("a") + 3 + len("b") == 5)
+    ann_exact = cws._format_failed_tests_annotation(["a", "b"], max_items=20, max_chars=5)
+    assert ann_exact == "::error title=FAILED_TESTS::a%0Ab"
+    ann_over1 = cws._format_failed_tests_annotation(["a", "b"], max_items=20, max_chars=4)
+    assert ann_over1 == "::error title=FAILED_TESTS::a%0A... (+1 more; total=2)"
+    # 3-item boundary (len("a%0Ab%0Ac") == 9 vs 8) kills `if chosen -> if not chosen`
+    assert cws._format_failed_tests_annotation(["a", "b", "c"], max_items=20, max_chars=9) == "::error title=FAILED_TESTS::a%0Ab%0Ac"
+    assert cws._format_failed_tests_annotation(["a", "b", "c"], max_items=20, max_chars=8) == "::error title=FAILED_TESTS::a%0Ab%0A... (+1 more; total=3)"
+    # Default MAX_GH_ANNOTATION_CHARS=3500 exact boundary: 18*194=3492 (18th ends at 3489) + 3 + 8 = 3500 vs 9 = 3501
+    items_3500 = ["x" * 191 for _ in range(18)] + ["y" * 8]
+    items_3501 = ["x" * 191 for _ in range(18)] + ["y" * 9]
+    assert "more; total=" not in cws._format_failed_tests_annotation(items_3500)
+    assert cws._format_failed_tests_annotation(items_3501).endswith("%0A... (+1 more; total=19)")
+
+    # Truncation by max_chars
+    long_items = ["t.py::" + ("x" * 200) for _ in range(5)]
+    ann_long = cws._format_failed_tests_annotation(long_items, max_items=20, max_chars=450)
+    assert ann_long.endswith("%0A... (+3 more; total=5)")
+
+    # reconcile_shards emits annotation without changing rc/reasons
+    s1_fail = dict(s1, failures=1, failed_nodeids=["scripts/tests/test_a.py::test_x"], failed_raw_count=1)
+    lines_fail = []
+    rc_f, res_f = cws.reconcile_shards(2, [json.dumps(s1_fail), json.dumps(s2)], runner=_fail_if_called, out=lines_fail.append)
+    assert rc_f == 1 and "SHARD_1_FAILED_TESTS" in res_f["reasons"]
+    assert "::error title=FAILED_TESTS::scripts/tests/test_a.py::test_x" in lines_fail

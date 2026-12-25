@@ -50,13 +50,14 @@ if str(SCRIPT_DIR) not in sys.path:
 import bounded_process  # noqa: E402
 
 TOOL_NAME = "diff_ast_mutate.py"
-TOOL_VERSION = "1.3.0"
+TOOL_VERSION = "1.4.0"
 SCHEMA_VERSION = 1
 
 DEFAULT_MAX_MUTANTS = 120
 DEFAULT_PER_MUTANT_TIMEOUT = 300.0
 DEFAULT_TOTAL_TIMEOUT = 900.0
 DEFAULT_BASELINE_TIMEOUT = 120.0
+DEFAULT_MUTANT_MEMORY_LIMIT_MB = 1024
 DEFAULT_TIMEOUT_MODE = "dynamic"
 VALID_TIMEOUT_MODES: frozenset[str] = frozenset({"dynamic", "fixed"})
 DEFAULT_TIMEOUT_FACTOR = 1.5
@@ -79,6 +80,13 @@ def _validate_finite_float(name: str, value: float, *, allow_zero: bool = False)
     elif fval <= 0.0:
         raise ToolError("INVALID_ARGS", f"{name} must be > 0")
     return fval
+
+
+def resolve_memory_limit_mb(raw: int = DEFAULT_MUTANT_MEMORY_LIMIT_MB) -> int:
+    """Validate --mutant-memory-limit-mb (int >= 0; 0 disables) fail-closed."""
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        raise ToolError("INVALID_ARGS", "--mutant-memory-limit-mb must be an integer >= 0")
+    return raw
 
 
 def resolve_timeout_policy(
@@ -192,6 +200,7 @@ class MutantCandidate:
     start_byte: int
     end_byte: int
     replacement_bytes: bytes
+    risk_flags: tuple[str, ...] = ()
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -606,6 +615,36 @@ def _find_gap_operator(
     return op_start, op_end, m.group(1)
 
 
+def _collect_while_control_names(while_node: ast.While) -> frozenset[str]:
+    """NB3: Collect names in while.test plus direct break-guard if.test inside while.body."""
+    names = _expr_name_ids(while_node.test)
+
+    def _walk(stmts: list[ast.stmt]) -> bool:
+        has_brk = False
+        for st in stmts:
+            if isinstance(st, ast.Break):
+                has_brk = True
+            elif isinstance(st, ast.If):
+                hit = _walk(st.body) | _walk(st.orelse)
+                if hit:
+                    names.update(_expr_name_ids(st.test))
+                    has_brk = True
+            elif isinstance(st, (ast.Try, ast.With, ast.AsyncWith)):
+                has_brk = _walk(list(st.body)) or has_brk
+        return has_brk
+
+    _walk(while_node.body)
+    return frozenset(names)
+
+
+def _expr_name_ids(expr: ast.expr) -> set[str]:
+    return {n.id for n in ast.walk(expr) if isinstance(n, ast.Name)}
+
+
+def _target_name_ids(target: ast.expr) -> set[str]:
+    return {n.id for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+
 class _FileMutantCollector:
     """Deterministic AST scanner with scope-local occurrence numbering & diff-line filtering."""
 
@@ -619,6 +658,8 @@ class _FileMutantCollector:
         self.mutants: list[MutantCandidate] = []
         self.skipped_nodes = 0
         self.invalid_count = 0
+        self._while_names_stack: list[frozenset[str]] = []
+        self._in_while_step = False
 
     def _qualname(self) -> str:
         return ".".join(self.scope_stack) if self.scope_stack else "<module>"
@@ -673,18 +714,32 @@ class _FileMutantCollector:
                 start_byte=start_byte,
                 end_byte=end_byte,
                 replacement_bytes=replacement_bytes,
+                risk_flags=("while_loop_step",) if self._in_while_step else (),
             )
         )
 
     def collect(self, tree: ast.Module) -> None:
         self._visit_block(tree.body)
 
+    def _is_while_step_stmt(self, stmt: ast.stmt) -> bool:
+        active = set().union(*self._while_names_stack)
+        if isinstance(stmt, (ast.AugAssign, ast.AnnAssign)):
+            return bool(_target_name_ids(stmt.target) & active)
+        if isinstance(stmt, ast.Assign):
+            return any(_target_name_ids(t) & active for t in stmt.targets)
+        return False
+
     def _visit_block(self, stmts: list[ast.stmt]) -> None:
         for idx, stmt in enumerate(stmts):
             if idx == 0 and _is_docstring_stmt(stmt):
                 self.skipped_nodes += 1
                 continue
-            self._visit_stmt(stmt)
+            prev = self._in_while_step
+            self._in_while_step = self._is_while_step_stmt(stmt)
+            try:
+                self._visit_stmt(stmt)
+            finally:
+                self._in_while_step = prev
 
     def _visit_stmt(self, stmt: ast.stmt) -> None:
         qual = self._qualname()
@@ -694,9 +749,12 @@ class _FileMutantCollector:
             for base in stmt.bases:
                 self._visit_expr(base)
             self.scope_stack.append(stmt.name)
+            saved_wn = self._while_names_stack
+            self._while_names_stack = []
             try:
                 self._visit_block(stmt.body)
             finally:
+                self._while_names_stack = saved_wn
                 self.scope_stack.pop()
             return
 
@@ -709,9 +767,12 @@ class _FileMutantCollector:
                 if dflt is not None:
                     self._visit_expr(dflt)
             self.scope_stack.append(stmt.name)
+            saved_wn = self._while_names_stack
+            self._while_names_stack = []
             try:
                 self._visit_block(stmt.body)
             finally:
+                self._while_names_stack = saved_wn
                 self.scope_stack.pop()
             return
 
@@ -734,7 +795,11 @@ class _FileMutantCollector:
                 stmt.test,
                 skip_const_bool=(isinstance(stmt.test, ast.Constant) and isinstance(stmt.test.value, bool)),
             )
-            self._visit_block(stmt.body)
+            self._while_names_stack.append(_collect_while_control_names(stmt))
+            try:
+                self._visit_block(stmt.body)
+            finally:
+                self._while_names_stack.pop()
             self._visit_block(stmt.orelse)
             return
 
@@ -1356,6 +1421,7 @@ def compute_cache_key(
     timeout_mode: str = DEFAULT_TIMEOUT_MODE,
     timeout_factor: float = DEFAULT_TIMEOUT_FACTOR,
     timeout_constant: float = DEFAULT_TIMEOUT_CONSTANT,
+    memory_limit_mb: int = DEFAULT_MUTANT_MEMORY_LIMIT_MB,
     exclude_globs: list[str],
     tool_sha: str,
     caller_tool_sha: str,
@@ -1384,6 +1450,7 @@ def compute_cache_key(
         "timeout_mode": str(timeout_mode),
         "timeout_factor": float(timeout_factor),
         "timeout_constant": float(timeout_constant),
+        "memory_limit_mb": int(memory_limit_mb),
         "include_globs": sorted(include_globs),
         "exclude_globs": sorted(exclude_globs),
         "tool_sha256": tool_sha,
@@ -2074,7 +2141,10 @@ def _mutant_record(
         "effective_timeout_sec": effective_timeout_sec,
         "timeout_confirmed": bool(timeout_confirmed),
         "confirm_timeout_sec": confirm_timeout_sec,
+        "risk_flags": list(m.risk_flags),
         "fresh_baseline_sec": fresh_baseline_sec,
+        "memory_limit_exceeded": m_res.memory_limit_exceeded,
+        "peak_memory_bytes": m_res.peak_memory_bytes,
         "accept_reason": accept_entry[0] if status == "ACCEPTED" and accept_entry else None,
         "accept_batch": accept_entry[1] if status == "ACCEPTED" and accept_entry else None,
     }
@@ -2082,6 +2152,18 @@ def _mutant_record(
 
 
 def execute_mutation_run(
+    *,
+    mutant_memory_limit_mb: int = DEFAULT_MUTANT_MEMORY_LIMIT_MB,
+    **kwargs: Any,
+) -> tuple[int, dict[str, Any]]:
+    """Core orchestrator wrapper enforcing B2 memory_limit_mb across all reports."""
+    resolved_mem_mb = resolve_memory_limit_mb(mutant_memory_limit_mb)
+    rc, rep = _execute_mutation_run_core(mutant_memory_limit_mb=resolved_mem_mb, **kwargs)
+    rep["memory_limit_mb"] = resolved_mem_mb
+    return rc, rep
+
+
+def _execute_mutation_run_core(
     *,
     repo: Path,
     scope_kind: str,
@@ -2112,6 +2194,7 @@ def execute_mutation_run(
     timeout_mode: str = DEFAULT_TIMEOUT_MODE,
     timeout_factor: float = DEFAULT_TIMEOUT_FACTOR,
     timeout_constant: float = DEFAULT_TIMEOUT_CONSTANT,
+    mutant_memory_limit_mb: int = DEFAULT_MUTANT_MEMORY_LIMIT_MB,
 ) -> tuple[int, dict[str, Any]]:
     """Core orchestrator returning (exit_code, report_dict)."""
     q_filters: list[str] = []
@@ -2121,6 +2204,8 @@ def execute_mutation_run(
         q_filters.append(raw_q.strip())
 
     resolved_workers = resolve_workers(workers)
+    resolved_mem_mb = mutant_memory_limit_mb
+    mem_limit_bytes: int | None = (resolved_mem_mb * 1024 * 1024) if resolved_mem_mb > 0 else None
     timeout_policy = resolve_timeout_policy(
         mode=timeout_mode,
         factor=timeout_factor,
@@ -2366,6 +2451,7 @@ def execute_mutation_run(
             timeout_mode=timeout_policy["mode"],
             timeout_factor=timeout_policy["factor"],
             timeout_constant=timeout_policy["constant"],
+            memory_limit_mb=resolved_mem_mb,
             include_globs=inc,
             exclude_globs=exc,
             tool_sha=tool_sha,
@@ -2431,7 +2517,7 @@ def execute_mutation_run(
                 )
             argv_t = _build_cmd_argv(cmd_template, list(tup))
             t0 = clock()
-            br = bounded_process.run_bounded(_inject_pytest_basetemp(argv_t, bt_dir), str(work_dir), baseline_timeout, env=env_b, merge_stderr=True)
+            br = bounded_process.run_bounded(_inject_pytest_basetemp(argv_t, bt_dir), str(work_dir), baseline_timeout, env=env_b, merge_stderr=True, memory_limit_bytes=mem_limit_bytes)
             dt = clock() - t0
             raw_els.append(dt)
             tnet[tup] = round(dt, 3)
@@ -2498,7 +2584,7 @@ def execute_mutation_run(
             if tup not in fresh_net:
                 fb_argv = _build_cmd_argv(cmd_template, list(tup))
                 fb0 = clock()
-                fb_res = bounded_process.run_bounded(_inject_pytest_basetemp(fb_argv, bt_dir), str(work_dir), baseline_timeout, env=env_c, merge_stderr=True)
+                fb_res = bounded_process.run_bounded(_inject_pytest_basetemp(fb_argv, bt_dir), str(work_dir), baseline_timeout, env=env_c, merge_stderr=True, memory_limit_bytes=mem_limit_bytes)
                 fb_el = round(clock() - fb0, 3)
                 if fb_res.launch_error is not None or fb_res.timed_out or fb_res.returncode != 0:
                     return _es(), _perr(idx, "BASELINE_FAILED", True)
@@ -2515,7 +2601,7 @@ def execute_mutation_run(
             r0 = clock()
             try:
                 tp.write_bytes(ob[:m.start_byte] + m.replacement_bytes + ob[m.end_byte:])
-                r_res = bounded_process.run_bounded(m_argv, str(work_dir), c_to, env=env_c, merge_stderr=True)
+                r_res = bounded_process.run_bounded(m_argv, str(work_dir), c_to, env=env_c, merge_stderr=True, memory_limit_bytes=mem_limit_bytes)
             finally:
                 tp.write_bytes(ob)
                 if _sha256_bytes(tp.read_bytes()) != orig_shas[m.file]:
@@ -2621,7 +2707,7 @@ def execute_mutation_run(
                     m0 = clock()
                     try:
                         target_path.write_bytes(mut_bytes)
-                        m_res = bounded_process.run_bounded(m_argv, str(iso_dir), file_timeout[m.file], env=run_env, merge_stderr=True)
+                        m_res = bounded_process.run_bounded(m_argv, str(iso_dir), file_timeout[m.file], env=run_env, merge_stderr=True, memory_limit_bytes=mem_limit_bytes)
                     finally:
                         target_path.write_bytes(orig_bytes)
                         if _sha256_bytes(target_path.read_bytes()) != orig_shas[m.file]:
@@ -2702,6 +2788,7 @@ def execute_mutation_run(
                     cache=cache_meta_default,
                     checkpoint=cp_meta,
                     timeout_policy=timeout_policy,
+                    memory_limit_mb=resolved_mem_mb,
                     env_slow=seq_env_slow,
                 )
                 if resolved_cache_dir is not None and cache_key is not None:
@@ -2820,7 +2907,7 @@ def execute_mutation_run(
                         try:
                             target_path.write_bytes(mut_bytes)
                             m_res = bounded_process.run_bounded(
-                                m_argv, str(w_dir), file_timeout[m.file], env=slot_envs[slot_id], merge_stderr=True
+                                m_argv, str(w_dir), file_timeout[m.file], env=slot_envs[slot_id], merge_stderr=True, memory_limit_bytes=mem_limit_bytes
                             )
                         finally:
                             target_path.write_bytes(orig_bytes)
@@ -2942,6 +3029,7 @@ def execute_mutation_run(
                 cache=cache_meta_default,
                 checkpoint=cp_meta,
                 timeout_policy=timeout_policy,
+                memory_limit_mb=resolved_mem_mb,
                 env_slow=pool_env_slow,
             )
             if resolved_cache_dir is not None and cache_key is not None:
@@ -2980,7 +3068,10 @@ def _listed_record(
         "effective_timeout_sec": None,
         "timeout_confirmed": False,
         "confirm_timeout_sec": None,
+        "risk_flags": list(m.risk_flags),
         "fresh_baseline_sec": None,
+        "memory_limit_exceeded": None,
+        "peak_memory_bytes": None,
         "accept_reason": acc[0] if acc else None,
         "accept_batch": acc[1] if acc else None,
     }
@@ -3007,11 +3098,14 @@ def _build_report(
     checkpoint: dict[str, Any] | None = None,
     timeout_policy: dict[str, Any] | None = None,
     env_slow: dict[str, Any] | None = None,
+    memory_limit_mb: int = DEFAULT_MUTANT_MEMORY_LIMIT_MB,
 ) -> dict[str, Any]:
     caught = sum(1 for r in mutants_records if r["status"] == "CAUGHT")
     caught_timeout = sum(1 for r in mutants_records if r["status"] == "CAUGHT_TIMEOUT")
     survived = sum(1 for r in mutants_records if r["status"] == "SURVIVED")
     accepted = sum(1 for r in mutants_records if r["status"] == "ACCEPTED")
+    mem_exc_ids = [r["id"] for r in mutants_records if r.get("memory_limit_exceeded") is True]
+    while_step_ids = [r["id"] for r in mutants_records if "while_loop_step" in (r.get("risk_flags") or ())]
     oos = list(out_of_scope_accepted or [])
     cache_block = cache if cache is not None else {
         "enabled": False,
@@ -3036,6 +3130,7 @@ def _build_report(
         "workers": int(workers),
         "cache": cache_block,
         "checkpoint": cp_block,
+        "memory_limit_mb": int(memory_limit_mb),
         "timeout_policy": timeout_policy if timeout_policy is not None else resolve_timeout_policy(),
         "env_slow": env_slow if env_slow is not None else {
             "detected": False,
@@ -3051,6 +3146,10 @@ def _build_report(
             "survived": survived,
             "accepted": accepted,
             "invalid": invalid_count,
+            "memory_limit_exceeded_count": len(mem_exc_ids),
+            "memory_limit_exceeded_ids": mem_exc_ids,
+            "while_loop_step_count": len(while_step_ids),
+            "while_loop_step_ids": while_step_ids,
             "skipped_nodes": skipped_nodes,
             "stale_accepted_count": len(stale_accepted),
             "unnecessary_accepted_count": len(unnecessary_accepted),
@@ -3090,6 +3189,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--timeout-constant", type=float, default=DEFAULT_TIMEOUT_CONSTANT, help="Dynamic timeout additive constant seconds (default: 15.0)")
     ap.add_argument("--total-timeout", type=float, default=DEFAULT_TOTAL_TIMEOUT)
     ap.add_argument("--baseline-timeout", type=float, default=DEFAULT_BASELINE_TIMEOUT)
+    ap.add_argument("--mutant-memory-limit-mb", type=int, default=DEFAULT_MUTANT_MEMORY_LIMIT_MB, help="Per-process/job memory limit in MB (0 disables; default: 1024)")
     ap.add_argument("--workers", default="1", help="Parallel worker count 1..8 or 'auto' (default: 1)")
     ap.add_argument("--only-survived-from", help="Dev-only rerun of SURVIVED mutant IDs from a prior report (sets full_run=false)")
     ap.add_argument("--cache-dir", help="External content-addressed cache directory strictly outside --repo")
@@ -3139,6 +3239,7 @@ def main(argv: list[str] | None = None) -> int:
             timeout_constant=ns.timeout_constant,
             total_timeout=ns.total_timeout,
             baseline_timeout=ns.baseline_timeout,
+            mutant_memory_limit_mb=ns.mutant_memory_limit_mb,
             work_parent=Path(ns.work_parent).resolve() if ns.work_parent else None,
             qualnames=ns.qualname,
             workers=ns.workers,

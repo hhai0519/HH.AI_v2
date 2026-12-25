@@ -4387,6 +4387,532 @@ def test_fast_unit_parse_ci_artifacts_b5() -> None:
 # --- Slower Git / CLI / Subprocess Integration Tests ---
 
 
+# ---- TD-211 / TD-212(c) / B5 / NB2 / NB4 / NB5 tests ----
+
+def test_fast_unit_td211_output_form_failed_nodeids_and_nb5() -> None:
+    assert ap.DEFAULT_POSTMAIN_AUDIT_TIMEOUT == 1800.0
+    sample = (
+        "\x1b[31mFAILED\x1b[0m scripts/tests/test_a.py::test_one - AssertionError: boom\n"
+        "ERROR scripts/tests/test_collect.py\n"
+        "FAILED scripts/tests/test_a.py::test_one - duplicate\n"
+    )
+    assert ap._parse_pytest_failed_nodeids(sample) == [
+        "scripts/tests/test_a.py::test_one",
+        "scripts/tests/test_collect.py",
+    ]
+    par = [
+        {"name": "CLEAN", "rc": 0, "timed_out": False},
+        {"name": "CI_TRUE", "rc": 1, "timed_out": False, "failed_nodeids": ["scripts/tests/test_a.py::test_one"], "failed_nodeids_unparsed": False},
+        {"name": "FORCE_COLOR", "rc": 1, "timed_out": False, "failed_nodeids": [], "failed_nodeids_unparsed": True},
+        {"name": "PY_COLORS", "rc": 1, "timed_out": True},
+    ]
+    summ = ap._collect_parallel_failed_summary(par)
+    assert summ == {
+        "by_variant": {"CI_TRUE": ["scripts/tests/test_a.py::test_one"], "FORCE_COLOR": []},
+        "union": ["scripts/tests/test_a.py::test_one"],
+        "unparsed_variants": ["FORCE_COLOR"],
+    }
+    assert ap._parse_pytest_failed_nodeids("noise line\nFAILED a.py::t1\n") == ["a.py::t1"]
+    assert ap._collect_parallel_failed_summary([{"name": "NO_RC"}]) == {"by_variant": {}, "union": [], "unparsed_variants": []}
+
+
+def test_fast_unit_td211_env_matrix_output_form_captures_all_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    exec_d = tmp_path / "ex"
+    exec_d.mkdir()
+    monkeypatch.setattr(ap, "_prepare_local_env_matrix_exec_dir", lambda *a, **kw: contextlib.nullcontext((exec_d, "a" * 40, True)))
+    monkeypatch.setattr(ap, "validate_temp_dir_max_path", lambda p, m: {"ok": True})
+    monkeypatch.setattr(ap, "ensure_safe_temp_dir", lambda td, forb, max_rel_len=146, label="--temp-dir": (tmp_path, {}))
+
+    responses = {
+        "CLEAN": ap.bounded_process.BoundedResult(0, False, None, b"ok", b"", "NOT_NEEDED"),
+        "CI_TRUE": ap.bounded_process.BoundedResult(1, False, None, b"FAILED a.py::t1 - boom\n", b"", "NOT_NEEDED"),
+        "FORCE_COLOR": ap.bounded_process.BoundedResult(1, False, None, b"crash no marker", b"", "NOT_NEEDED"),
+        "PY_COLORS": ap.bounded_process.BoundedResult(0, True, None, b"", b"", "TIMEOUT"),
+    }
+
+    def _fake_rb(cmd, cwd, timeout, env=None, merge_stderr=False):
+        bt_arg = next(a for a in cmd if str(a).startswith("--basetemp="))
+        for vn, resp in responses.items():
+            if bt_arg.endswith(vn):
+                return resp
+        return ap.bounded_process.BoundedResult(0, False, None, b"", b"", "NOT_NEEDED")
+
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_rb)
+    ns_of = argparse.Namespace(mode="output-form", repo=str(tmp_path), base="HEAD", patch=None, tests=["t.py"], pytest_timeout=60.0, docker_timeout=60.0, temp_dir=str(tmp_path))
+    monkeypatch.setattr(ap, "_run_git_bounded", lambda *a, **kw: (b"a" * 40))
+    rep_to = ap._env_matrix_exec(ns_of)
+    par_to = {r["name"]: r for r in rep_to["checks"][0]["details"]["parallel"]}
+    assert par_to["PY_COLORS"]["timed_out"] is True and "failed_nodeids" not in par_to["PY_COLORS"]
+    assert par_to["CI_TRUE"]["failed_nodeids"] == ["a.py::t1"] and par_to["CI_TRUE"]["failed_nodeids_unparsed"] is False
+    assert par_to["FORCE_COLOR"]["failed_nodeids"] == [] and par_to["FORCE_COLOR"]["failed_nodeids_unparsed"] is True
+    assert "failed_nodeids" not in par_to["CLEAN"]
+
+    # launch_error alone (timed_out=False) still marks is_to=True and skips failed_nodeids
+    responses["PY_COLORS"] = ap.bounded_process.BoundedResult(1, False, "OSError", b"FAILED x.py::t", b"", "NOT_NEEDED")
+    rep_le = ap._env_matrix_exec(ns_of)
+    par_le = {r["name"]: r for r in rep_le["checks"][0]["details"]["parallel"]}
+    assert par_le["PY_COLORS"]["timed_out"] is True and "failed_nodeids" not in par_le["PY_COLORS"]
+
+
+def test_fast_unit_wf_nb2_missing_conclusion_and_nb4_annotation() -> None:
+    sha = "a" * 40
+    log_ok = (
+        "2026-12-25T00:00:00Z CI_WINDOWS_RECONCILE_FAILED total=0 raw=0 truncated=false shards=NONE\n"
+        "2026-12-25T00:00:00Z CI_WINDOWS_RECONCILE status=PASS shards=4/4 collected=10 executed=10 skipped=0 failures=0 errors=0 reasons=NONE\n"
+    ).encode("utf-8")
+    run_no_conc = {
+        "id": 123, "name": ap.WF_WORKFLOW_NAME, "path": ap.WF_WORKFLOW_PATH,
+        "event": "push", "head_sha": sha, "head_branch": "main",
+        "run_attempt": 1, "status": "completed",
+    }
+    with pytest.raises(ap.PipelineError) as ei:
+        ap._parse_wf_run_and_log(json.dumps(run_no_conc).encode("utf-8"), log_ok, promoted_sha=sha, is_candidate=False)
+    assert ei.value.reason_code == "WF_UNVERIFIABLE" and ei.value.exit_code == ap.EXIT_CHECK_FAIL
+
+    # NB4: raw and GitHub-expanded error annotations must not alter parsing
+    run_fail = {**run_no_conc, "conclusion": "failure"}
+    log_ann = (
+        "2026-12-25T00:00:00Z CI_WINDOWS_RECONCILE_FAILED total=1 raw=1 truncated=false shards=1\n"
+        "2026-12-25T00:00:00Z   FAILED scripts/tests/test_x.py::test_y\n"
+        "2026-12-25T00:00:00Z ::error title=FAILED_TESTS::scripts/tests/test_x.py::test_y\n"
+        "2026-12-25T00:00:00Z ##[error]scripts/tests/test_x.py::test_y\n"
+        "2026-12-25T00:00:00Z CI_WINDOWS_RECONCILE status=FAIL shards=4/4 collected=10 executed=10 skipped=0 failures=1 errors=0 reasons=SHARD_1_FAILED_TESTS\n"
+    ).encode("utf-8")
+    parsed = ap._parse_wf_run_and_log(json.dumps(run_fail).encode("utf-8"), log_ann, promoted_sha=sha, is_candidate=False)
+    assert parsed["status"] == "FAIL" and parsed["failed_nodeids"] == ["scripts/tests/test_x.py::test_y"]
+
+
+def test_fast_unit_td212c_budget_single_reuse_and_b5_param_parity(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ap, "validate_temp_dir_max_path", lambda p, m: {"ok": True})
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    (repo / "src" / "a.py").write_text("x = 1\n", encoding="utf-8", newline="\n")
+    (repo / "test_a.py").write_text("def test_a(): pass\n", encoding="utf-8", newline="\n")
+    subprocess.check_call(["git", "init", "-q", str(repo)])
+    subprocess.check_call(["git", "-C", str(repo), "config", "user.email", "t@example.com"])
+    subprocess.check_call(["git", "-C", str(repo), "config", "user.name", "t"])
+    subprocess.check_call(["git", "-C", str(repo), "add", "."])
+    subprocess.check_call(["git", "-C", str(repo), "commit", "-q", "-m", "init"])
+    base_oid = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    tmap = tmp_path / "tmap.json"
+    tmap.write_text(json.dumps({"schema_version": 1, "map": {"src/a.py": ["test_a.py"]}}), encoding="utf-8", newline="\n")
+
+    # Single-group reuse: run_bounded called exactly ONCE (no duplicate clone/run)
+    def _real_git(cmd, cwd, timeout, env=None, merge_stderr=False):
+        p = subprocess.run(cmd, cwd=cwd, env=env, timeout=timeout, capture_output=True, check=False)
+        out = (p.stdout + p.stderr) if merge_stderr else p.stdout
+        return ap.bounded_process.BoundedResult(p.returncode, False, None, out, b"" if merge_stderr else p.stderr, "NOT_NEEDED")
+
+    calls = []
+    t_vals = iter([0.0, 10.0, 10.0, 10.0])
+
+    def _fake_rb(cmd, cwd, timeout, env=None, merge_stderr=False):
+        calls.append(cmd)
+        return ap.bounded_process.BoundedResult(0, False, None, b"1 passed", b"", "NOT_NEEDED")
+
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_rb)
+    res_ok = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid, patch_path=None, changed_paths=["src/a.py"],
+        test_map_path=tmap, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: next(t_vals, 10.0),
+        file_mutant_counts={"src/a.py": 10}, mutate_total_timeout=3600.0, mutate_workers="2",
+    )
+    assert res_ok["status"] == "PASS" and len([c for c in calls if "pytest" in c]) == 1
+    assert res_ok["details"]["mutate_budget"]["estimated_total_sec"] == 60.0
+
+    # Over budget fails fast with MUTATE_BUDGET_EXCEEDED + hint
+    t_vals2 = iter([0.0, 10.0])
+    res_ex = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid, patch_path=None, changed_paths=["src/a.py"],
+        test_map_path=tmap, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: next(t_vals2, 10.0),
+        file_mutant_counts={"src/a.py": 100}, mutate_total_timeout=100.0, mutate_workers="2",
+    )
+    assert res_ex["status"] == "FAIL" and res_ex["reason_code"] == "MUTATE_BUDGET_EXCEEDED"
+    assert "hint" in res_ex["details"]["mutate_budget"]
+
+    # Exceeding overall_budget (4500s) is rejected
+    t_vals3 = iter([0.0, 1.0])
+    with pytest.raises(ap.PipelineError) as ei:
+        ap.check_test_map_baseline_budget(
+            repo_p=repo, base_oid=base_oid, patch_path=None, changed_paths=["src/a.py"],
+            test_map_path=tmap, baseline_max_sec=120.0, temp_dir=tmp_path,
+            monotonic_fn=lambda: next(t_vals3, 1.0),
+            file_mutant_counts={"src/a.py": 1}, mutate_total_timeout=5000.0, mutate_workers="2",
+        )
+    assert ei.value.reason_code == "INVALID_MUTATE_BUDGET"
+
+    # B5: Host & Docker forwarding parity for --mutate-total-timeout / --mutate-workers / --mutant-memory-limit-mb
+    seen_host_cmd = []
+
+    def _fake_host_rb(cmd, cwd, timeout, merge_stderr=False):
+        seen_host_cmd.extend(cmd)
+        out_idx = cmd.index("--json-out") + 1
+        Path(cmd[out_idx]).write_text(json.dumps({
+            "overall_status": "VERIFIED", "exit_code": 0, "canonical_sha256": "a" * 64,
+            "content_canonical_sha256": "b" * 64, "inputs": {"k": "v"},
+        }), encoding="utf-8", newline="\n")
+        return ap.bounded_process.BoundedResult(0, False, None, b"", b"", "NOT_NEEDED")
+
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_host_rb)
+    ap._run_host_dso_verify_unlocked(
+        repo_p=repo, out_zip=tmp_path / "p.zip", dso_timeout=60.0,
+        mutate_workers="2", mutate_total_timeout=3600.0, mutant_memory_limit_mb=1024,
+    )
+    assert seen_host_cmd[seen_host_cmd.index("--mutate-workers") + 1] == "2"
+    assert seen_host_cmd[seen_host_cmd.index("--mutate-total-timeout") + 1] == "3600.0"
+    assert seen_host_cmd[seen_host_cmd.index("--mutant-memory-limit-mb") + 1] == "1024"
+    # Verify CLI defaults match dso_verify defaults on dso-pack and gate1 (B5)
+    p = ap.build_parser()
+    ns_dp = p.parse_args(["dso-pack", "--task-id", "T", "--stage-dir", "s", "--out-zip", "z.zip"])
+    assert ns_dp.mutate_total_timeout == ap.dso_verify.DEFAULT_STEP_TIMEOUTS["diff_ast_mutate_total"]
+    assert ns_dp.mutate_workers == "2"
+    assert ns_dp.mutant_memory_limit_mb == 1024
+    ns_g1 = p.parse_args(["gate1", "--mode", "full", "--task-id", "T", "--out-dir", "o"])
+    assert ns_g1.mutate_total_timeout == ap.dso_verify.DEFAULT_STEP_TIMEOUTS["diff_ast_mutate_total"]
+    assert ns_g1.mutate_workers == "2"
+    assert ns_g1.mutant_memory_limit_mb == 1024
+
+    # Multi-group (len==2) reuses single clone and detects TEST_MAP_BASELINE_FAILED
+    (repo / "src" / "b.py").write_text("y = 2\n", encoding="utf-8", newline="\n")
+    (repo / "test_b.py").write_text("def test_b(): pass\n", encoding="utf-8", newline="\n")
+    subprocess.check_call(["git", "-C", str(repo), "add", "."])
+    subprocess.check_call(["git", "-C", str(repo), "commit", "-q", "-m", "add b"])
+    base_oid2 = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+    tmap2 = tmp_path / "tmap2.json"
+    tmap2.write_text(json.dumps({"schema_version": 1, "map": {"src/a.py": ["test_a.py"], "src/b.py": ["test_b.py"]}}), encoding="utf-8", newline="\n")
+
+    clone_calls = []
+    orig_clone = ap._clone_isolated
+
+    def _spy_clone(*a, **kw):
+        clone_calls.append(a[1])
+        return orig_clone(*a, **kw)
+
+    monkeypatch.setattr(ap, "_clone_isolated", _spy_clone)
+    mg_calls = []
+    t_mg = iter([0.0, 5.0, 5.0, 7.0, 7.0, 10.0])
+
+    def _fake_mg_rb(cmd, cwd, timeout, env=None, merge_stderr=False):
+        mg_calls.append(list(cmd))
+        return ap.bounded_process.BoundedResult(0, False, None, b"1 passed", b"", "NOT_NEEDED")
+
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_mg_rb)
+    res_mg = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py", "src/b.py"],
+        test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: next(t_mg, 10.0),
+        file_mutant_counts={"src/a.py": 4, "src/b.py": 6}, mutate_total_timeout=3600.0, mutate_workers="2",
+    )
+    assert res_mg["status"] == "PASS"
+    assert len(clone_calls) == 1 and len([c for c in mg_calls if "pytest" in c]) == 3
+    assert len(res_mg["details"]["mutate_budget"]["groups"]) == 2
+    assert res_mg["details"]["mutate_budget"]["estimated_total_sec"] == 18.0
+
+    # Multi-group failure returns TEST_MAP_BASELINE_FAILED
+    fail_seq = iter([0, 0, 1])
+
+    def _fake_mg_fail(cmd, cwd, timeout, env=None, merge_stderr=False):
+        rc_v = next(fail_seq) if "pytest" in cmd else 0
+        return ap.bounded_process.BoundedResult(rc_v, False, None, b"fail", b"", "NOT_NEEDED")
+
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_mg_fail)
+    res_mg_fail = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py", "src/b.py"],
+        test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: 1.0,
+        file_mutant_counts={"src/a.py": 4, "src/b.py": 6}, mutate_total_timeout=3600.0, mutate_workers="2",
+    )
+    assert res_mg_fail["status"] == "FAIL" and res_mg_fail["reason_code"] == "TEST_MAP_BASELINE_FAILED"
+    assert "failed_group" in res_mg_fail["details"]
+
+    # Docker forwarding parity (B5): verify docker shell command carries exact same flags
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _real_git)
+    seen_sh = []
+
+    def _fake_dri(**kw):
+        seen_sh.append(kw["sh_cmd"])
+        out_stage = Path(kw["out_dir_dest"])
+        out_stage.mkdir(parents=True, exist_ok=True)
+        (out_stage / "dso_out.json").write_text(json.dumps({
+            "overall_status": "VERIFIED", "exit_code": 0, "canonical_sha256": "a" * 64,
+            "content_canonical_sha256": "b" * 64, "inputs": {"k": "v"},
+        }), encoding="utf-8", newline="\n")
+        return {"rc": 0, "probe_metrics": {}}
+
+    monkeypatch.setattr(ap, "_docker_run_isolated", _fake_dri)
+    d_out = tmp_path / "docker_out.json"
+    d_info = {"image_id": "sha256:" + "d" * 64, "ref": "hhai-verify-runner@sha256:" + "d" * 64}
+    ap._run_docker_dso_verify(
+        repo_p=repo, base_oid=base_oid2, out_zip=tmp_path / "p.zip",
+        docker_info=d_info, dso_timeout=60.0,
+        mutate_workers="2", mutate_total_timeout=3600.0, mutant_memory_limit_mb=1024,
+        out_json_path=d_out,
+    )
+    run_cmd_str = seen_sh[0]
+    assert "--mutate-workers 2" in run_cmd_str
+    assert "--mutate-total-timeout 3600.0" in run_cmd_str
+    assert "--mutant-memory-limit-mb 1024" in run_cmd_str
+
+    # Extra edge boundaries on _eval_mutate_budget_in_tree (cnt<=0, cnt==1, total_to==4500, est_total==total_to, fractional rounding, multi-group where first==base_tests, group != base_tests, launch/timeout fail)
+    t_frac = iter([0.0, 0.1111, 0.1111, 0.3333])
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", lambda cmd, cwd, timeout, env=None, merge_stderr=False: _real_git(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr) if Path(str(cmd[0])).name.lower().startswith("git") else ap.bounded_process.BoundedResult(0, False, None, b"1 passed", b"", "NOT_NEEDED"))
+    res_fr = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py"],
+        test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: next(t_frac, 1.0),
+        file_mutant_counts={"src/a.py": 3, "src/b.py": 0}, mutate_total_timeout=4500.0, mutate_workers="2",
+    )
+    assert res_fr["status"] == "PASS"
+    assert res_fr["details"]["mutate_budget"]["groups"][0]["group_est_sec"] == round(0.111 * 3 / 2 + 0.111, 3)
+
+    # cnt==1 is NOT skipped (kills cnt <= 0 -> cnt <= 1); None args skip budget evaluation
+    res_one = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py"],
+        test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: 1.0,
+        file_mutant_counts={"src/a.py": 1}, mutate_total_timeout=60.0, mutate_workers="2",
+    )
+    assert res_one["status"] == "PASS" and res_one["details"]["mutate_budget"]["groups"][0]["mutants"] == 1
+    for no_b_kw in (
+        {"file_mutant_counts": {"src/a.py": 1}, "mutate_total_timeout": None},
+        {"file_mutant_counts": None, "mutate_total_timeout": 60.0},
+    ):
+        res_nb = ap.check_test_map_baseline_budget(
+            repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py"],
+            test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+            monotonic_fn=lambda: 1.0, **no_b_kw,
+        )
+        assert res_nb["status"] == "PASS" and "mutate_budget" not in res_nb["details"]
+
+    # Exact est_total == total_to boundary is NOT exceeded
+    t_eq = iter([0.0, 10.0])
+    res_eq = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py"],
+        test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: next(t_eq, 10.0),
+        file_mutant_counts={"src/a.py": 10}, mutate_total_timeout=60.0, mutate_workers="2",
+    )
+    assert res_eq["status"] == "PASS" and res_eq["details"]["mutate_budget"]["exceeded"] is False
+
+    # Single group whose tests != base_tests runs group probe with mkdir, merge_stderr=True, and 3-decimal rounding
+    t_diff_seen = []
+    def _fake_diff_rb(cmd, cwd, timeout, env=None, merge_stderr=False):
+        if Path(str(cmd[0])).name.lower().startswith("git"):
+            return _real_git(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr)
+        assert merge_stderr is True
+        bt_arg = next(a for a in cmd if str(a).startswith("--basetemp=")).split("=", 1)[1]
+        assert Path(bt_arg).is_dir()
+        t_diff_seen.append(list(cmd))
+        return ap.bounded_process.BoundedResult(0, False, None, b"1 passed", b"", "NOT_NEEDED")
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_diff_rb)
+    t_grp = iter([0.0, 0.1, 0.0, 0.1111])
+    res_diff = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py", "src/b.py"],
+        test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: next(t_grp, 1.0),
+        file_mutant_counts={"src/a.py": 3}, mutate_total_timeout=3600.0, mutate_workers="2",
+    )
+    assert res_diff["status"] == "PASS" and len([c for c in t_diff_seen if "pytest" in c]) == 2
+    g0 = res_diff["details"]["mutate_budget"]["groups"][0]
+    assert g0["baseline_sec"] == 0.111 and g0["group_est_sec"] == round(0.111 * 3 / 2 + 0.111, 3)
+    assert res_diff["details"]["mutate_budget"]["estimated_total_sec"] == round(0.111 * 3 / 2 + 0.111, 3)
+
+    # 2 groups where first group's tests == base_tests must NOT reuse single-group shortcut
+    t_diff_seen.clear()
+    res_mg_eq = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py"],
+        test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: 1.0,
+        file_mutant_counts={"src/a.py": 2, "src/b.py": 1}, mutate_total_timeout=3600.0, mutate_workers="2",
+    )
+    assert res_mg_eq["status"] == "PASS" and len(res_mg_eq["details"]["mutate_budget"]["groups"]) == 2
+    assert len([c for c in t_diff_seen if "pytest" in c]) == 3
+
+    # Base probe error/cap branches: slowest[:10], launch_error/timed_out + tail[:10], rc!=0 + tail[:15], elapsed==max_sec vs >max_sec
+    dur11 = "".join(f"{0.1 + i * 0.01:.2f}s call     f{i:02d}.py::test_x\n" for i in range(11)).encode("utf-8")
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", lambda cmd, cwd, timeout, env=None, merge_stderr=False: _real_git(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr) if Path(str(cmd[0])).name.lower().startswith("git") else ap.bounded_process.BoundedResult(0, False, None, dur11, b"", "NOT_NEEDED"))
+    t_b_eq = iter([0.0, 120.0])
+    res_d11 = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py"],
+        test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: next(t_b_eq, 120.0),
+    )
+    assert res_d11["status"] == "PASS" and len(res_d11["details"]["slowest_files"]) == 10
+
+    t_b_gt = iter([0.0, 120.1])
+    res_gt = ap.check_test_map_baseline_budget(
+        repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py"],
+        test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+        monotonic_fn=lambda: next(t_b_gt, 120.1),
+    )
+    assert res_gt["status"] == "FAIL" and res_gt["reason_code"] == "TEST_MAP_BASELINE_EXCEEDED" and res_gt["exit_code"] == ap.EXIT_CHECK_FAIL
+
+    tail16 = "\n".join(f"line {i}" for i in range(16)).encode("utf-8")
+    for bad_br, exp_rc_code, exp_exit, exp_status, exp_tail in (
+        (ap.bounded_process.BoundedResult(0, False, "OSError", tail16, b"", "NOT_NEEDED"), "TEST_MAP_BASELINE_TIMEOUT", ap.EXIT_INTERNAL, "ERROR", 10),
+        (ap.bounded_process.BoundedResult(0, True, None, tail16, b"", "TIMEOUT"), "TEST_MAP_BASELINE_TIMEOUT", ap.EXIT_INTERNAL, "ERROR", 10),
+        (ap.bounded_process.BoundedResult(1, False, None, tail16, b"", "NOT_NEEDED"), "TEST_MAP_BASELINE_FAILED", ap.EXIT_CHECK_FAIL, "FAIL", 15),
+    ):
+        monkeypatch.setattr(ap.bounded_process, "run_bounded", lambda cmd, cwd, timeout, env=None, merge_stderr=False, _r=bad_br: _real_git(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr) if Path(str(cmd[0])).name.lower().startswith("git") else _r)
+        res_badb = ap.check_test_map_baseline_budget(
+            repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py"],
+            test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+            monotonic_fn=lambda: 1.0,
+        )
+        assert res_badb["status"] == exp_status and res_badb["reason_code"] == exp_rc_code and res_badb["exit_code"] == exp_exit
+        assert len(res_badb["details"]["output_tail"]) == exp_tail
+
+    # Group timed_out / launch_error fail closed as TEST_MAP_BASELINE_FAILED
+    for bad_gr in (
+        ap.bounded_process.BoundedResult(0, True, None, b"", b"", "TIMEOUT"),
+        ap.bounded_process.BoundedResult(0, False, "OSError", b"", b"", "NOT_NEEDED"),
+    ):
+        seq_g = iter([ap.bounded_process.BoundedResult(0, False, None, b"1 passed", b"", "NOT_NEEDED"), bad_gr])
+        monkeypatch.setattr(ap.bounded_process, "run_bounded", lambda cmd, cwd, timeout, env=None, merge_stderr=False, _s=seq_g: _real_git(cmd, cwd, timeout, env=env, merge_stderr=merge_stderr) if Path(str(cmd[0])).name.lower().startswith("git") else next(_s))
+        res_badg = ap.check_test_map_baseline_budget(
+            repo_p=repo, base_oid=base_oid2, patch_path=None, changed_paths=["src/a.py", "src/b.py"],
+            test_map_path=tmap2, baseline_max_sec=120.0, temp_dir=tmp_path,
+            monotonic_fn=lambda: 1.0,
+            file_mutant_counts={"src/a.py": 2}, mutate_total_timeout=3600.0, mutate_workers="2",
+        )
+        assert res_badg["status"] == "FAIL" and res_badg["reason_code"] == "TEST_MAP_BASELINE_FAILED"
+
+
+def test_fast_unit_td212c_dso_pack_and_gate1_budget_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    orig_dp = ap._dso_pack_exec
+    calls = _setup_gate1_mocks(monkeypatch, tmp_path, is_win=True)
+    orig_host_dso = ap._run_host_dso_verify
+    orig_docker_dso = ap._run_docker_dso_verify
+    seen_dso_kw: list[tuple[str, dict[str, Any]]] = []
+
+    def _cap_host(**kw: Any) -> dict[str, Any]:
+        seen_dso_kw.append(("host", kw))
+        return orig_host_dso(**kw)
+
+    def _cap_docker(**kw: Any) -> dict[str, Any]:
+        seen_dso_kw.append(("docker", kw))
+        return orig_docker_dso(**kw)
+
+    monkeypatch.setattr(ap, "_run_host_dso_verify", _cap_host)
+    monkeypatch.setattr(ap, "_run_docker_dso_verify", _cap_docker)
+    # _gate1_exec captures estimated_total_sec from test_map_baseline_guard (even with multiple checks)
+    dp_checks = [
+        {"name": "mutate_list_precheck", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.1, "details": {}},
+        {"name": "test_map_baseline_guard", "status": "PASS", "reason_code": "OK", "elapsed_sec": 0.2, "details": {"mutate_budget": {"estimated_total_sec": 123.4}}},
+    ]
+    monkeypatch.setattr(ap, "_dso_pack_exec", lambda ns: {"exit_code": 0, "overall_status": "PASS", "elapsed_sec": 0.5, "checks": dp_checks})
+    rep_full = ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "g1_full_est"))
+    dual_det = next(c for c in rep_full["checks"] if c["name"] == "dual_dso_verify")["details"]
+    assert dual_det["estimated_total_sec"] == 123.4 and set(dual_det["actual_sec"]) == {"host_sec", "docker_sec"}
+
+    rep_scr = ap._gate1_exec(_g1_ns(calls["repo"], tmp_path / "g1_scr_est", mode="linux-fast-screen", out_zip=None))
+    scr_det = next(c for c in rep_scr["checks"] if c["name"] == "dso_linux_screen")["details"]
+    assert scr_det["estimated_total_sec"] == 123.4 and "docker_sec" in scr_det["actual_sec"]
+
+    # _dso_pack_exec arg guards + mutate_list_precheck counting + dual_dso_verify estimated_total_sec
+    monkeypatch.setattr(ap, "_dso_pack_exec", orig_dp)
+    repo = calls["repo"]
+    patch_p = tmp_path / "p.patch"
+    patch_p.write_text("diff --git a/scripts/m.py b/scripts/m.py\n", encoding="utf-8", newline="\n")
+    tmap_p = tmp_path / "tm.json"
+    tmap_p.write_text(json.dumps({"schema_version": 1, "map": {"scripts/m.py": ["t.py"]}}), encoding="utf-8", newline="\n")
+
+    def _mk_dp_ns(**over: Any) -> argparse.Namespace:
+        st = tmp_path / ("dp_st_" + str(over.get("tag", "0")))
+        (st / "evidence").mkdir(parents=True, exist_ok=True)
+        base = dict(
+            repo=str(repo), base="HEAD", task_id="T-DP", stage_dir=str(st), out_zip=str(tmp_path / "out.zip"),
+            patch=str(patch_p), collect_from_pb_out=None, plan=None, definition=None, prompt=None,
+            e24_discover=None, spec_review_ref="M-1", spec_file_sha256="A" * 64, closed_loop_exempt=None,
+            changed_files=[], base_matrix_json=None, allow_not_run_platform=0,
+            test_files=None, fast_tests=None, cand_matrix_json=None, evidence_files=[],
+            qualnames=["*"], max_mutants=400, test_map=str(tmap_p), baseline_max_sec=120.0,
+            baseline_probe_timeout=300.0, mutate_test_cmd=None, accept=None, zip_entry_time="fixed",
+            temp_dir=str(tmp_path), run_dual_dso_verify=0, parallel_dual=0, docker_image="img@sha256:" + "1" * 64,
+            dso_verify_timeout=60.0, host_dso_json_out=None, docker_dso_json_out=None,
+            mutate_total_timeout=3600.0, mutate_workers="2", mutant_memory_limit_mb=1024,
+        )
+        for k, v in over.items():
+            if k != "tag":
+                base[k] = v
+        return argparse.Namespace(**base)
+
+    monkeypatch.setattr(ap, "validate_temp_dir_max_path", lambda p, m: {"ok": True})
+    monkeypatch.setattr(ap, "ensure_safe_temp_dir", lambda td, forb, max_rel_len=146, label="--temp-dir": (tmp_path, {}))
+    monkeypatch.setattr(ap, "build_reproducible_pack", lambda *a, **kw: {"sha256": "0" * 64, "bytes": 1})
+    seen_tmap_kw = []
+
+    def _fake_tmap(**kw):
+        seen_tmap_kw.append(kw)
+        return {"status": "PASS", "reason_code": "OK", "exit_code": 0, "elapsed_sec": 1.0, "details": {"mutate_budget": {"estimated_total_sec": 77.5}}}
+
+    monkeypatch.setattr(ap, "check_test_map_baseline_budget", _fake_tmap)
+
+    def _fake_ml_rb(cmd, cwd, timeout, env=None, merge_stderr=False):
+        if "--json-out" in cmd:
+            j_out = Path(cmd[cmd.index("--json-out") + 1])
+            j_out.write_text(json.dumps({
+                "summary": {"total": 2, "while_loop_step_count": 1},
+                "mutants": [{"file": "scripts/m.py"}, {"file": 123}],
+            }), encoding="utf-8", newline="\n")
+        return ap.bounded_process.BoundedResult(0, False, None, b"", b"", "NOT_NEEDED")
+
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_ml_rb)
+    monkeypatch.setattr(ap, "_run_git_bounded", lambda *a, **kw: (b"a" * 40))
+
+    # Rejects 0, 4501, -1 MB, workers="0"
+    for bad_kw in (
+        {"mutate_total_timeout": 0.0, "tag": "b0"},
+        {"mutate_total_timeout": 4501.0, "tag": "b1"},
+        {"mutant_memory_limit_mb": -1, "tag": "b2"},
+        {"mutate_workers": "0", "tag": "b3"},
+    ):
+        with pytest.raises(ap.PipelineError) as ei:
+            ap._dso_pack_exec(_mk_dp_ns(**bad_kw))
+        assert ei.value.exit_code == ap.EXIT_INVALID_ARGS
+
+    # None defaults to 3600.0; valid patch counts only str file entries and records while_loop_step_count
+    seen_dso_kw.clear()
+    rep_dp = ap._dso_pack_exec(_mk_dp_ns(mutate_total_timeout=None, run_dual_dso_verify=1, tag="ok1"))
+    assert rep_dp["exit_code"] == 0
+    ml_chk = next(c for c in rep_dp["checks"] if c["name"] == "mutate_list_precheck")
+    assert ml_chk["details"] == {"mutant_list_count": 2, "while_loop_step_count": 1}
+    assert seen_tmap_kw[-1]["file_mutant_counts"] == {"scripts/m.py": 1}
+    assert seen_tmap_kw[-1]["mutate_total_timeout"] == 3600.0
+    dual_dp = next(c for c in rep_dp["checks"] if c["name"] == "dual_dso_verify")
+    assert dual_dp["details"]["estimated_total_sec"] == 77.5
+    assert {side for side, _ in seen_dso_kw} == {"host", "docker"}
+    for _side, kw in seen_dso_kw:
+        assert kw["mutate_total_timeout"] == 3600.0
+        assert kw["mutate_workers"] == "2"
+        assert kw["mutant_memory_limit_mb"] == 1024
+
+    # Exact 4500.0 allowed; ns.patch=None passes None counts/timeout to budget guard
+    seen_tmap_kw.clear()
+    rep_dp_np = ap._dso_pack_exec(_mk_dp_ns(patch=None, mutate_total_timeout=4500.0, tag="np"))
+    assert rep_dp_np["exit_code"] == 0
+    assert seen_tmap_kw[-1]["file_mutant_counts"] is None and seen_tmap_kw[-1]["mutate_total_timeout"] is None
+
+    # Missing while_loop_step_count defaults to 0, elapsed_sec rounds to 3 decimals, and mutate_total_timeout=1.0 is accepted
+    def _fake_ml_rb_nowh(cmd, cwd, timeout, env=None, merge_stderr=False):
+        if "--json-out" in cmd:
+            j_out = Path(cmd[cmd.index("--json-out") + 1])
+            j_out.write_text(json.dumps({"summary": {"total": 2}, "mutants": [{"file": "scripts/m.py"}]}), encoding="utf-8", newline="\n")
+        return ap.bounded_process.BoundedResult(0, False, None, b"", b"", "NOT_NEEDED")
+
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_ml_rb_nowh)
+    t_dp = iter([10.0, 10.0, 10.1111, 10.5, 11.0])
+    monkeypatch.setattr(ap.time, "monotonic", lambda: next(t_dp, 12.0))
+    seen_tmap_kw.clear()
+    rep_dp_one = ap._dso_pack_exec(_mk_dp_ns(mutate_total_timeout=1.0, tag="one"))
+    assert rep_dp_one["exit_code"] == 0
+    ml_one = next(c for c in rep_dp_one["checks"] if c["name"] == "mutate_list_precheck")
+    assert ml_one["details"]["while_loop_step_count"] == 0 and ml_one["elapsed_sec"] == 0.111
+    assert seen_tmap_kw[-1]["mutate_total_timeout"] == 1.0
+
+
 def test_integration_tested_tree_oid_added_and_modified_bm3_bm5(tmp_path: Path) -> None:
     """B-M3 + B-M5: tested_tree_oid captures both modified and added files and asserts change."""
     repo = tmp_path / "repo"

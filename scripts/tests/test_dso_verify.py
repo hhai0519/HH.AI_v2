@@ -166,7 +166,7 @@ def test_td144a_fast_unit_workers_cache_dir_and_content_canonical(tmp_path: Path
     assert dv._dir_prefixes_for_casefold("a/b/c") == ["a", "a/b"]
 
     rep_a = {
-        "schema_version": 1, "tool": "dso_verify", "tool_version": "1.1.0",
+        "schema_version": 1, "tool": "dso_verify", "tool_version": "1.2.0",
         "base_oid": "a" * 40, "task_id": "T1", "overall_status": "VERIFIED", "exit_code": 0,
         "skip_fast": False, "qualname_filter": [],
         "inputs": {"author_patch_sha256": "1" * 64, "pack_sha256": "9" * 64},
@@ -611,7 +611,7 @@ def _sample_report() -> dict[str, Any]:
     return {
         "schema_version": 1,
         "tool": "dso_verify.py",
-        "tool_version": "1.1.0",
+        "tool_version": "1.2.0",
         "tool_sha256": "a" * 64,
         "pack_mode": "zip",
         "base_oid": "9" * 40,
@@ -1221,3 +1221,37 @@ def test_verify_pack_end_to_end_verified_skipfast_blocking_and_cli(tmp_path: Pat
     assert rep_sv["overall_status"] == "BLOCKING"
     assert rep_sv["mutation"]["summary"]["survived"] >= 1
     assert len(rep_sv["mutation"]["survived"]) == rep_sv["mutation"]["summary"]["survived"]
+
+
+def test_td212_dso_verify_memory_limit_arg_and_forwarding_b3(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert dv.TOOL_VERSION == "1.2.0"
+    assert dv.DEFAULT_MUTANT_MEMORY_LIMIT_MB == 1024
+    ns = dv.parse_args(["--repo", str(tmp_path), "--pack", str(tmp_path / "p.zip")])
+    assert ns.mutant_memory_limit_mb == 1024
+    ns2 = dv.parse_args(["--repo", str(tmp_path), "--pack", str(tmp_path / "p.zip"), "--mutant-memory-limit-mb", "512"])
+    assert ns2.mutant_memory_limit_mb == 512
+
+    for bad in (-1, True, False, "1024", 1.5):
+        rc, rep = dv.verify_pack(repo=tmp_path, pack_path=tmp_path / "p.zip", mutant_memory_limit_mb=bad)
+        assert rc == dv.EXIT_INCOMPLETE
+        assert rep["checks"][0]["reason_code"] == "INVALID_ARGS"
+
+    # 0 is valid (disables memory limit) and must pass arg validation
+    _rc0, rep0 = dv.verify_pack(repo=tmp_path, pack_path=tmp_path / "missing.zip", mutant_memory_limit_mb=0)
+    assert rep0["checks"][0]["reason_code"] != "INVALID_ARGS"
+
+    repo, pack_zip, _base = _make_synthetic_pack(tmp_path)
+    with mock.patch.object(dv.bounded_process, "run_bounded", wraps=dv.bounded_process.run_bounded) as spy_rb:
+        rc, rep = dv.verify_pack(
+            repo=repo, pack_path=pack_zip, work_parent=tmp_path, mutant_memory_limit_mb=512,
+        )
+    seen_cmds = [
+        list(c.args[0] if c.args else c.kwargs["cmd"])
+        for c in spy_rb.call_args_list
+        if any("diff_ast_mutate.py" in str(tok) for tok in (c.args[0] if c.args else c.kwargs["cmd"]))
+    ]
+    assert rc == dv.EXIT_VERIFIED, f"unexpected rc={rc}: {rep['checks']}"
+    assert len(seen_cmds) == 1
+    cmd = seen_cmds[0]
+    assert "--mutant-memory-limit-mb" in cmd and cmd[cmd.index("--mutant-memory-limit-mb") + 1] == "512"
+    assert "memory_limit_mb" in rep["mutation"]
