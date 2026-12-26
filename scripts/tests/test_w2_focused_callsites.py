@@ -63,6 +63,7 @@ def test_real_batch_constructor_checks_the_flag_binding(tmp_path, monkeypatch):
     monkeypatch.setattr(br, "load_spec", lambda *args: spec)
     monkeypatch.setattr(br, "base_supports_native_preview", lambda *args: False)
     monkeypatch.setattr(br, "base_supports_w2_focused", lambda *args: True)
+    monkeypatch.setattr(br, "base_supports_prompt_brief", lambda *args: False)
     with pytest.raises(br.Halt, match="^W2_FOCUSED_SPEC_MISMATCH$"):
         br.Batch(str(tmp_path), "FIXTURE")
     spec["w2_focused"] = False

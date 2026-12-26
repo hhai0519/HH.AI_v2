@@ -306,6 +306,7 @@ def test_real_batch_constructor_rejects_missing_preview_flag(tmp_path, source, m
     spec = {'kind': 'production', 'base_oid': 'a' * 40, 'authors': {'scripts/tool.py': {}}}
     monkeypatch.setattr(br, 'load_spec', lambda *args: spec)
     monkeypatch.setattr(br, 'base_supports_native_preview', lambda *args: True)
+    monkeypatch.setattr(br, 'base_supports_prompt_brief', lambda *args: False)
     with pytest.raises(br.Halt, match='^NATIVE_PREVIEW_SPEC_MISMATCH$'):
         br.Batch(str(source), 'FIXTURE')
     spec['native_preview'] = True

@@ -886,6 +886,79 @@ def test_source_directory_metadata_alone_is_not_a_modification(tmp_path):
     assert len(entries["f.txt"]) == 4
 
 
+
+def test_td207_sim_intake_passes_brief_flag_and_checks_files(tmp_path):
+    from test_batch_runner import production_blocks, production_spec, prompt as mk_prompt
+    spec_t = production_spec(task_id=TASK)
+    spec_t["prompt_brief"] = True
+    data_t = ("一、目標\nTASK_ID=" + TASK + "\n" + mk_prompt(production_blocks(spec_t))).encode("utf-8")
+    expected_brief = br.derive_prompt_brief(data_t, TASK)
+
+    seen_args = []
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    wd = tmp_path / "sim_wd"
+    sim = bs.Sim(str(src_dir), str(wd), "utf8", out=lambda s: None)
+    work = Path(sim.work)
+    (work / ".git").mkdir(parents=True)
+
+    def _fake_py(*args):
+        seen_args.append(args)
+        (work / ".git" / (TASK + "-brief.txt")).write_bytes(expected_brief)
+        return 0, b""
+
+    sim.py = _fake_py
+    sim.intake(TASK, data_t)
+    assert "--brief" in seen_args[-1]
+
+    # Tampered brief fails closed
+    def _bad_py(*args):
+        (work / ".git" / (TASK + "-brief.txt")).write_bytes(b"tampered\n")
+        return 0, b""
+
+    sim.py = _bad_py
+    assert _code(sim.intake, TASK, data_t) == "BRIEF_SIM_MISMATCH"
+
+    # Missing brief file fails closed; non-dict spec fails closed
+    sim.py = lambda *a: ((work / ".git" / (TASK + "-brief.txt")).unlink() if (work / ".git" / (TASK + "-brief.txt")).exists() else None, (0, b""))[1]
+    assert _code(sim.intake, TASK, data_t) == "BRIEF_SIM_MISMATCH"
+    bad_spec_data = b"<<<BEGIN BATCH_SPEC_JSON>>>\n[]\n<<<END BATCH_SPEC_JSON>>>\n"
+    assert _code(sim.intake, TASK, bad_spec_data) == "INTAKE_SPEC_INVALID"
+
+    # promotion with prompt_brief=True/False and production with omitted prompt_brief never require/forbid brief
+    seen_p = []
+    for p_spec in (
+        {"schema_version": 1, "task_id": TASK, "kind": "promotion", "prompt_brief": True},
+        {"schema_version": 1, "task_id": TASK, "kind": "promotion", "prompt_brief": False},
+        production_spec(task_id=TASK),
+    ):
+        p_data = ("<<<BEGIN BATCH_SPEC_JSON>>>\n" + json.dumps(p_spec) + "\n<<<END BATCH_SPEC_JSON>>>\n").encode("utf-8")
+        (work / ".git" / (TASK + "-brief.txt")).write_bytes(b"stray\n")
+        sim.py = lambda *a: (seen_p.append(a) or (0, b""))
+        sim.intake(TASK, p_data)
+        assert "--brief" not in seen_p[-1]
+
+    # prompt_brief=False forbids --brief and rejects lingering brief file
+    spec_f = production_spec(task_id=TASK)
+    spec_f["prompt_brief"] = False
+    data_f = ("一、目標\nTASK_ID=" + TASK + "\n" + mk_prompt(production_blocks(spec_f))).encode("utf-8")
+    seen_f = []
+
+    def _clean_py(*args):
+        seen_f.append(args)
+        bp = work / ".git" / (TASK + "-brief.txt")
+        if bp.exists():
+            bp.unlink()
+        return 0, b""
+
+    sim.py = _clean_py
+    sim.intake(TASK, data_f)
+    assert "--brief" not in seen_f[-1]
+    (work / ".git" / (TASK + "-brief.txt")).write_bytes(b"lingering\n")
+    sim.py = lambda *a: (0, b"")
+    assert _code(sim.intake, TASK, data_f) == "BRIEF_SIM_UNEXPECTED"
+
+
 def test_source_reparse_point_directory_keeps_full_metadata(tmp_path, monkeypatch):
     # A Windows junction is a directory by mode but a reparse point: it is never reduced to (path, 'DIR').
     src, base = _source_with_commit(tmp_path)

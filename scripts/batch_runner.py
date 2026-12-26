@@ -223,7 +223,13 @@ PROMOTION_STEPS = ('preflight', 'verify', 'promote', 'postmain')
 # marks every process it starts with SIM_ROOT_ENV (the variable gate_runner and native_preview already use to recognise
 # a simulation), and derive_steps keeps the focused step whenever that variable is set. A spec may carry the flag only
 # when its Base runner declares it here (verify_w2_focused_binding).
-SPEC_FLAGS = ('w2_focused',)
+SPEC_FLAGS = ('w2_focused', 'prompt_brief')
+# TD-207: single source of truth for prompt_brief limits (enforced only at builder time per B1).
+PROMPT_BRIEF_MAX_BYTES = 25000
+PROMPT_BRIEF_MAX_LINES = 300
+PROMPT_BRIEF_KEEP_BLOCKS = frozenset(('AUDITOR_SELFCHECK_JSON',))
+PROMPT_BRIEF_BEGIN_RE = re.compile(r'^<<<BEGIN ([A-Z][A-Z0-9_]*)>>>$')
+PROMPT_BRIEF_END_RE = re.compile(r'^<<<END ([A-Z][A-Z0-9_]*)>>>$')
 SIM_ROOT_ENV = 'HHAI_BATCH_SIM_ROOT'
 # The outer bounded envelope must dominate every inner gate, including each
 # process-tree kill + reap grace. Pure derivation prevents silent drift.
@@ -527,6 +533,8 @@ def load_spec(lines, task_id):
     if 'w2_focused' in spec:
         # Only false is meaningful (absent keeps the step), and it needs a focused selection to skip.
         _require(spec['w2_focused'] is False and focused is not None, 'SPEC_W2_FOCUSED_INVALID')
+    if 'prompt_brief' in spec:
+        _require(type(spec['prompt_brief']) is bool, 'SPEC_PROMPT_BRIEF_INVALID')
     start = spec.get('start')
     _require(isinstance(start, dict) and start.get('mode') in ('clean', 'adopt'), 'SPEC_START_INVALID')
     authors = spec.get('authors')
@@ -631,10 +639,17 @@ def derive_must_read(root, spec):
 MUST_READ_ITEM_LINE = re.compile(r'^\s*\d+\.\s')
 
 
-def must_read_lines(task_id, closure):
-    """The exact numbered lines of the must-read section: the prompt file, then the derived files in order."""
-    lines = ['1. .git/' + task_id + '-prompt.txt（本提示詞；機器區塊由 runner 使用，確認存在即可）']
-    return lines + [str(i) + '. ' + f['path'] for i, f in enumerate(closure['files'], start=2)]
+def must_read_lines(task_id, closure, *, prompt_brief=False):
+    """The exact numbered lines of the must-read section: brief/prompt file, then derived files in order."""
+    if prompt_brief:
+        first = (
+            '1. .git/' + task_id + '-brief.txt（本提示詞閱讀用副本，由 prompt_intake 自同份 SHA-256 驗證之 '
+            '.git/' + task_id + '-prompt.txt 決定性產出；授權、runner 執行與上下文遺失恢復唯一來源仍為 '
+            '.git/' + task_id + '-prompt.txt）'
+        )
+    else:
+        first = '1. .git/' + task_id + '-prompt.txt（本提示詞；機器區塊由 runner 使用，確認存在即可）'
+    return [first] + [str(i) + '. ' + f['path'] for i, f in enumerate(closure['files'], start=2)]
 
 
 def check_must_read(root, spec, lines):
@@ -655,7 +670,7 @@ def check_must_read(root, spec, lines):
     if not ok:
         raise Halt('MUST_READ_SECTION_MISMATCH')
     items = [s for s in section.split(chr(10)) if MUST_READ_ITEM_LINE.match(s)]
-    if items != must_read_lines(spec['task_id'], derived):
+    if items != must_read_lines(spec['task_id'], derived, prompt_brief=(spec.get('prompt_brief') is True)):
         raise Halt('MUST_READ_SECTION_MISMATCH')
 
 
@@ -734,6 +749,104 @@ def w2_focused_required(root, spec):
 def verify_w2_focused_binding(root, spec):
     expected = w2_focused_required(root, spec)
     _require(('w2_focused' in spec) == expected, 'W2_FOCUSED_SPEC_MISMATCH')
+
+
+def base_supports_prompt_brief(root, base_oid):
+    return runner_declares_spec_flag(git_bytes(root, 'cat-file', 'blob', base_oid + ':' + RUNNER_REL), 'prompt_brief')
+
+
+def verify_prompt_brief_binding(root, spec):
+    expected = base_supports_prompt_brief(root, spec['base_oid'])
+    _require(('prompt_brief' in spec) == expected, 'PROMPT_BRIEF_SPEC_MISMATCH')
+
+
+def _extract_named_segment(text, begin_marker, end_marker):
+    b = text.find(begin_marker)
+    e = text.find(end_marker)
+    if b < 0 and e < 0:
+        return None
+    if b < 0 or e < b:
+        raise Halt('PROMPT_BRIEF_SECTION8_DRIFT')
+    return text[b:e + len(end_marker)]
+
+
+def derive_prompt_brief(data, task_id):
+    """Deterministically derive Executor reading brief from a production prompt (no size cap here; builder owns cap)."""
+    if not isinstance(data, (bytes, bytearray)) or b'\r' in data:
+        raise Halt('PROMPT_BRIEF_CRLF')
+    try:
+        text = bytes(data).decode('utf-8')
+    except UnicodeDecodeError:
+        raise Halt('PROMPT_BRIEF_ENCODING') from None
+    lines = text.split('\n')
+    out = []
+    outside = []
+    seen = set()
+    spec_obj = None
+    in_name = None
+    inner = []
+    for ln in lines:
+        if in_name is not None:
+            end_m = PROMPT_BRIEF_END_RE.match(ln)
+            if end_m is not None:
+                if end_m.group(1) != in_name:
+                    raise Halt('PROMPT_BRIEF_BLOCK_MALFORMED')
+                payload_bytes = '\n'.join(inner).encode('utf-8')
+                if in_name == 'BATCH_SPEC_JSON':
+                    try:
+                        spec_obj = json.loads(payload_bytes.decode('utf-8'))
+                    except (ValueError, UnicodeDecodeError):
+                        raise Halt('PROMPT_BRIEF_SPEC_INVALID') from None
+                if in_name in PROMPT_BRIEF_KEEP_BLOCKS:
+                    out.append('<<<BEGIN ' + in_name + '>>>')
+                    out.extend(inner)
+                    out.append(ln)
+                else:
+                    out.append(
+                        '<<<OMITTED_MACHINE_BLOCK name=' + in_name
+                        + ' lines=' + str(len(inner))
+                        + ' bytes=' + str(len(payload_bytes))
+                        + ' sha256=' + sha256_bytes(payload_bytes)
+                        + ' source=.git/' + task_id + '-prompt.txt>>>'
+                    )
+                in_name = None
+                inner = []
+                continue
+            if PROMPT_BRIEF_BEGIN_RE.match(ln):
+                raise Halt('PROMPT_BRIEF_BLOCK_NESTED')
+            inner.append(ln)
+            continue
+        m = PROMPT_BRIEF_BEGIN_RE.match(ln)
+        if m:
+            name = m.group(1)
+            if name in seen:
+                raise Halt('PROMPT_BRIEF_BLOCK_DUPLICATE')
+            seen.add(name)
+            in_name = name
+            inner = []
+            continue
+        if PROMPT_BRIEF_END_RE.match(ln):
+            raise Halt('PROMPT_BRIEF_BLOCK_MALFORMED')
+        out.append(ln)
+        outside.append(ln)
+    if in_name is not None:
+        raise Halt('PROMPT_BRIEF_BLOCK_MALFORMED')
+    if not isinstance(spec_obj, dict) or spec_obj.get('kind') != 'production' or spec_obj.get('task_id') != task_id:
+        raise Halt('PROMPT_BRIEF_SPEC_INVALID')
+    if spec_obj.get('prompt_brief') is not True:
+        raise Halt('PROMPT_BRIEF_DISABLED')
+    brief_text = '\n'.join(out)
+    outside_text = '\n'.join(outside)
+    for bm, em in (
+        ('BEGIN_HHAI_PROMPT_MANIFEST', 'END_HHAI_PROMPT_MANIFEST'),
+        ('BEGIN_HHAI_EXECUTION_CONTRACT', 'END_HHAI_EXECUTION_CONTRACT'),
+    ):
+        orig_seg = _extract_named_segment(outside_text, bm, em)
+        if orig_seg is None and (bm in text or em in text):
+            raise Halt('PROMPT_BRIEF_SECTION8_DRIFT')
+        if _extract_named_segment(brief_text, bm, em) != orig_seg:
+            raise Halt('PROMPT_BRIEF_SECTION8_DRIFT')
+    return brief_text.encode('utf-8')
 
 
 def rehearsal_spec(spec):
@@ -1130,6 +1243,7 @@ class Batch:
         if self.spec['kind'] == 'production':
             verify_preview_binding(root, self.spec)
             verify_w2_focused_binding(root, self.spec)
+            verify_prompt_brief_binding(root, self.spec)
 
     def artifact(self, suffix):
         rel = '.git/' + self.task_id + '-' + suffix
@@ -1307,6 +1421,20 @@ class Batch:
         run([PY, 'scripts/install_git_hooks.py', '--check'], 'HOOKS_CHECK_FAILED', self.root)
         check_must_read(self.root, self.spec, self.lines)
         check_must_read_worktree(self.root, derive_must_read(self.root, self.spec))
+        if self.spec.get('kind') == 'production':
+            brief_path = Path(self.root) / '.git' / (self.task_id + '-brief.txt')
+            if self.spec.get('prompt_brief') is True:
+                if not os.path.lexists(brief_path):
+                    raise Halt('PROMPT_BRIEF_MISSING')
+                _verify_regular_unlinked_file(brief_path, 'PROMPT_BRIEF_INVALID')
+                try:
+                    got_brief = brief_path.read_bytes()
+                except OSError:
+                    raise Halt('PROMPT_BRIEF_INVALID') from None
+                if got_brief != derive_prompt_brief(self.prompt_bytes, self.task_id):
+                    raise Halt('PROMPT_BRIEF_MISMATCH')
+            elif self.spec.get('prompt_brief') is False and os.path.lexists(brief_path):
+                raise Halt('PROMPT_BRIEF_UNEXPECTED')
         # F5: reject incompatible remote branch names before setup/apply/commit.
         # This is read-only; post-push bundle revalidates the actual ref set.
         if self.spec['kind'] == 'production' and self.spec.get('bundle_output') is True:

@@ -57,7 +57,7 @@ LEDGER_UNLINK_RETRY_ATTEMPTS = 5
 LEDGER_UNLINK_RETRY_DELAY_SEC = 0.05
 BASE_RE = re.compile(r'^[0-9a-f]{40}$')
 _WINDOWS_REPARSE_ATTR = 0x400
-_BLOCK3_CMD_RE = re.compile(r'.*scripts/prompt_intake\.py --task-id (\S+) --source (\S+) --sha256 (\S+)$')
+_BLOCK3_CMD_RE = re.compile(r'.*scripts/prompt_intake\.py --task-id (\S+) --source (\S+) --sha256 (\S+?)( --brief)?$')
 
 MIN_FREE_MEM_MB = 1024
 AUDITOR_WORK_DIR = r'C:\Users\HH.AI_260806\Desktop\HH.AI_審查官專用'
@@ -321,8 +321,8 @@ def prestart_spec(prompt_path):
 
 
 def validate_block3_binding(block3_lines, expected_task_id, expected_prompt_sha_lower,
-                            expected_download_dir, expected_workspace):
-    """Generator-side self-check inside assemble() ensuring Block 3 binds task, lowercase sha256, source and workspace."""
+                            expected_download_dir, expected_workspace, *, expect_brief=False):
+    """Generator-side self-check inside assemble() ensuring Block 3 binds task, lowercase sha256, source, workspace and brief pairing."""
     _require(isinstance(block3_lines, list) and len(block3_lines) == 3
              and all(isinstance(line, str) and '\r' not in line for line in block3_lines),
              'STARTUP_BLOCK3_BINDING_MISMATCH')
@@ -333,7 +333,19 @@ def validate_block3_binding(block3_lines, expected_task_id, expected_prompt_sha_
     _require(m is not None and m.group(1) == expected_task_id and m.group(2) == expected_source
              and SHA_LOWER_RE.fullmatch(m.group(3)) is not None and m.group(3) == expected_prompt_sha_lower,
              'STARTUP_BLOCK3_BINDING_MISMATCH')
-    _require('.git/' + expected_task_id + '-prompt.txt' in l2, 'STARTUP_BLOCK3_BINDING_MISMATCH')
+    _require(bool(m.group(4)) == bool(expect_brief), 'STARTUP_BLOCK3_BINDING_MISMATCH')
+    if expect_brief:
+        brief_rel = '.git/' + expected_task_id + '-brief.txt'
+        _require(
+            l2.startswith('命令成功後，以 IDE 原生檢視工具從第一行讀到最後一行 ' + brief_rel),
+            'STARTUP_BLOCK3_BINDING_MISMATCH',
+        )
+    else:
+        _require(
+            '.git/' + expected_task_id + '-prompt.txt' in l2
+            and '.git/' + expected_task_id + '-brief.txt' not in l2,
+            'STARTUP_BLOCK3_BINDING_MISMATCH',
+        )
 
 
 # -- assembly (shared by build and verify-reply) ---------------------------------------------------------
@@ -374,8 +386,13 @@ def _assemble_files(prompt_path, role_code, download_dir, workspace, stamp, *, c
     zip_sha = hashlib.sha256(zdata).hexdigest().upper()
     _require(len(startup) == 7 and startup[1] == '---STARTUP---' and startup[5] == '---HASHCMD---', 'STARTUP_SHAPE')
     _require(startup[0] == 'SHA256_UPPER=' + prompt_sha, 'STARTUP_SHA_MISMATCH')
+    try:
+        _spec = prompt_builder.batch_runner.load_spec(prompt_builder.batch_runner.prompt_lines(data), task)
+    except prompt_builder.batch_runner.Halt as h:
+        raise PackError('ASSEMBLE_SPEC_' + str(h))
+    expect_brief = (_spec.get('kind') == 'production' and _spec.get('prompt_brief') is True)
     block3 = startup[2:5]
-    validate_block3_binding(block3, task, prompt_sha_lower, dl, ws)
+    validate_block3_binding(block3, task, prompt_sha_lower, dl, ws, expect_brief=expect_brief)
     lines = ['PACK_SCHEMA=1', 'PACK_TASK=' + task, 'PACK_ROLE=' + role_code, 'PACK_STAMP=' + stamp,
              'PACK_DOWNLOAD_DIR=' + dl, 'PACK_WORKSPACE=' + ws,
              'PACK_PROMPT=' + prompt_name + ' sha256=' + prompt_sha,

@@ -4016,8 +4016,9 @@ def test_td212_baseline_same_memory_limit_and_oom_mutant_caught_b2_b4(tmp_path: 
     repo.mkdir()
     (repo / "m.py").write_bytes(b"def f(x):\n    return x + 1\n")
     (repo / "test_m.py").write_bytes(
-        b"import m\n"
+        b"import m, time\n"
         b"def test_ok():\n"
+        b"    time.sleep(0.3)\n"
         b"    buf = bytearray(128 * 1024 * 1024)\n"
         b"    assert m.f(1) == 2 and len(buf) > 0\n"
         b"if __name__ == '__main__':\n"
@@ -4052,9 +4053,11 @@ def test_td212_baseline_same_memory_limit_and_oom_mutant_caught_b2_b4(tmp_path: 
     (repo / "m.py").write_bytes(b"def f(x):\n    return x + 1\n")
     subprocess.check_call(["git", "-C", str(repo), "commit", "-q", "-am", "ok"])
     (repo / "m.py").write_bytes(
+        b"import time\n"
         b"def f(x):\n"
         b"    if x == 1:\n"
         b"        return x + 1\n"
+        b"    time.sleep(0.3)\n"
         b"    buf = bytearray(128 * 1024 * 1024)\n"
         b"    return len(buf)\n"
     )

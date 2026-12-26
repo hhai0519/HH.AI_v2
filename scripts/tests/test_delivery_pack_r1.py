@@ -834,3 +834,56 @@ def test_fast_unit_g3r1_rebuild_pack_task_regex_and_reply_duplicates_cli(tmp_pat
     (ledger / (TASK + '.sha256')).write_bytes(('0' * 64 + '\n').encode('ascii'))
     assert dp.main(['verify-reply', '--pack-dir', str(out), '--reply', str(reply_file), '--ledger', str(ledger)]) == 1
     assert 'DELIVERY_PACK FAIL TASK_ID_SHA_CONFLICT' in capsys.readouterr().out
+
+
+def test_fast_unit_td207_block3_brief_pairing_and_fallback(built_prompt, monkeypatch):
+    base_lines = pb.startup_lines(str(built_prompt), DL, WS)[2:5]
+    sha_low = hashlib.sha256(built_prompt.read_bytes()).hexdigest()
+    # Non-brief rejects --brief on l1, -brief.txt on l2, both -prompt.txt&-brief.txt, and neither
+    assert _code(
+        dp.validate_block3_binding,
+        [base_lines[0], base_lines[1] + ' --brief', base_lines[2]],
+        TASK, sha_low, DL, WS, expect_brief=False,
+    ) == 'STARTUP_BLOCK3_BINDING_MISMATCH'
+    assert _code(
+        dp.validate_block3_binding,
+        [base_lines[0], base_lines[1], base_lines[2].replace('-prompt.txt', '-brief.txt')],
+        TASK, sha_low, DL, WS, expect_brief=False,
+    ) == 'STARTUP_BLOCK3_BINDING_MISMATCH'
+    assert _code(
+        dp.validate_block3_binding,
+        [base_lines[0], base_lines[1], base_lines[2] + ' .git/' + TASK + '-brief.txt'],
+        TASK, sha_low, DL, WS, expect_brief=False,
+    ) == 'STARTUP_BLOCK3_BINDING_MISMATCH'
+    assert _code(
+        dp.validate_block3_binding,
+        [base_lines[0], base_lines[1], base_lines[2].replace('-prompt.txt', '-other.txt')],
+        TASK, sha_low, DL, WS, expect_brief=False,
+    ) == 'STARTUP_BLOCK3_BINDING_MISMATCH'
+    # Brief mode requires both --brief on l1 and -brief.txt on l2
+    brief_l1 = base_lines[1] + ' --brief'
+    brief_l2 = '命令成功後，以 IDE 原生檢視工具從第一行讀到最後一行 .git/' + TASK + '-brief.txt（閱讀用副本），並完全依其指示執行；'
+    assert dp.validate_block3_binding([base_lines[0], brief_l1, brief_l2], TASK, sha_low, DL, WS, expect_brief=True) is None
+    assert _code(dp.validate_block3_binding, [base_lines[0], base_lines[1], brief_l2], TASK, sha_low, DL, WS, expect_brief=True) == 'STARTUP_BLOCK3_BINDING_MISMATCH'
+    assert _code(dp.validate_block3_binding, [base_lines[0], brief_l1, base_lines[2]], TASK, sha_low, DL, WS, expect_brief=True) == 'STARTUP_BLOCK3_BINDING_MISMATCH'
+    # Exercise _assemble_files across production True/False/omitted and promotion+True
+    monkeypatch.setattr(dp, "prestart_spec", lambda *a: (False, None))
+    for spec_over, want_brief in (
+        ({'kind': 'production', 'prompt_brief': True}, True),
+        ({'kind': 'production', 'prompt_brief': False}, False),
+        ({'kind': 'production'}, False),
+        ({'kind': 'promotion', 'prompt_brief': True}, False),
+    ):
+        sl_mock = [
+            'SHA256_UPPER=' + sha_low.upper(),
+            '---STARTUP---',
+            base_lines[0],
+            base_lines[1] + (' --brief' if want_brief else ''),
+            brief_l2 if want_brief else base_lines[2],
+            '---HASHCMD---',
+            'hashcmd',
+        ]
+        monkeypatch.setattr(dp.prompt_builder.batch_runner, "load_spec", lambda *a, _s=spec_over: _s)
+        monkeypatch.setattr(dp.prompt_builder, "startup_lines", lambda *a, _sl=sl_mock: _sl)
+        out = dp._assemble_files(built_prompt, 'AUD-GEMINI-261217', DL, WS, '261225-2100', check_task_format=False)
+        assert (' --brief' in out[dp.EXECUTOR_START_NAME].decode('utf-8')) is want_brief

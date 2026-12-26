@@ -3195,6 +3195,215 @@ def test_g5b2_a_simulated_worktree_and_other_batches_never_wait(tmp_path, monkey
         assert br._idle_check_required(batch) is False
 
 
+
+# --- TD-207: prompt_brief SPEC_FLAGS, derive_prompt_brief, must_read and step_preflight -----------------------
+
+_BRIEF_OMIT = object()
+
+
+def _brief_prompt_bytes(task=TASK, *, prompt_brief=True, include_extra=True, include_selfcheck=True,
+                        include_manifest=True, crlf=False):
+    spec = production_spec(task_id=task)
+    if prompt_brief is not _BRIEF_OMIT:
+        spec["prompt_brief"] = prompt_brief
+    blocks = production_blocks(spec)
+    if include_extra:
+        blocks["EXTRA_DATA"] = "line1\nline2\n" + "x" * 200
+    head = "一、目標\nTASK_ID=" + task + "\n"
+    tail = "\n八、執行契約\n"
+    if include_selfcheck:
+        tail += "<<<BEGIN AUDITOR_SELFCHECK_JSON>>>\n{\"ok\": true}\n<<<END AUDITOR_SELFCHECK_JSON>>>\n"
+    if include_manifest:
+        tail += (
+            "BEGIN_HHAI_PROMPT_MANIFEST\nschema_version: 1\nEND_HHAI_PROMPT_MANIFEST\n"
+            "BEGIN_HHAI_EXECUTION_CONTRACT\ncontract_version: 2\nEND_HHAI_EXECUTION_CONTRACT\n"
+        )
+    text = head + prompt(blocks) + tail
+    if crlf:
+        text = text.replace("\n", "\r\n")
+    return text.encode("utf-8")
+
+
+def test_td207_spec_flags_load_spec_and_base_binding(monkeypatch):
+    assert "prompt_brief" in br.SPEC_FLAGS
+    assert br.load_spec(lines_of(_brief_prompt_bytes(prompt_brief=True).decode("utf-8")), TASK)["prompt_brief"] is True
+    assert br.load_spec(lines_of(_brief_prompt_bytes(prompt_brief=False).decode("utf-8")), TASK)["prompt_brief"] is False
+    for bad in (1, 0, "true", None):
+        assert halt_code(br.load_spec, lines_of(_brief_prompt_bytes(prompt_brief=bad).decode("utf-8")), TASK) == "SPEC_PROMPT_BRIEF_INVALID"
+
+    # Base declaring prompt_brief requires the key (True or False); older Base rejects it.
+    monkeypatch.setattr(br, "git_bytes", lambda root, *a: b"PRODUCTION_STEPS = ('preflight',)\nSPEC_FLAGS = ('w2_focused', 'prompt_brief')\n")
+    assert br.base_supports_prompt_brief(".", BASE) is True
+    assert br.verify_prompt_brief_binding(".", {"base_oid": BASE, "prompt_brief": True}) is None
+    assert br.verify_prompt_brief_binding(".", {"base_oid": BASE, "prompt_brief": False}) is None
+    assert halt_code(br.verify_prompt_brief_binding, ".", {"base_oid": BASE}) == "PROMPT_BRIEF_SPEC_MISMATCH"
+
+    monkeypatch.setattr(br, "git_bytes", lambda root, *a: b"PRODUCTION_STEPS = ('preflight',)\nSPEC_FLAGS = ('w2_focused',)\n")
+    assert br.base_supports_prompt_brief(".", BASE) is False
+    assert br.verify_prompt_brief_binding(".", {"base_oid": BASE}) is None
+    assert halt_code(br.verify_prompt_brief_binding, ".", {"base_oid": BASE, "prompt_brief": True}) == "PROMPT_BRIEF_SPEC_MISMATCH"
+    assert halt_code(br.verify_prompt_brief_binding, ".", {"base_oid": BASE, "prompt_brief": False}) == "PROMPT_BRIEF_SPEC_MISMATCH"
+
+
+def test_td207_derive_prompt_brief_strips_blocks_and_preserves_selfcheck_and_section8():
+    raw = _brief_prompt_bytes(prompt_brief=True, include_extra=True, include_selfcheck=True, include_manifest=True)
+    brief = br.derive_prompt_brief(raw, TASK)
+    text = brief.decode("utf-8")
+    assert "一、目標" in text
+    assert "<<<BEGIN BATCH_SPEC_JSON>>>" not in text
+    assert "<<<BEGIN EXTRA_DATA>>>" not in text
+    assert "<<<OMITTED_MACHINE_BLOCK name=BATCH_SPEC_JSON " in text
+    assert "<<<OMITTED_MACHINE_BLOCK name=EXTRA_DATA " in text
+    assert "source=.git/" + TASK + "-prompt.txt>>>" in text
+    assert "<<<BEGIN AUDITOR_SELFCHECK_JSON>>>" in text and '{"ok": true}' in text
+    assert "<<<END AUDITOR_SELFCHECK_JSON>>>" in text
+    assert "BEGIN_HHAI_PROMPT_MANIFEST" in text and "END_HHAI_EXECUTION_CONTRACT" in text
+    # B1: derive_prompt_brief itself enforces NO 25KB/300L cap (cap lives in prompt_builder only).
+    big_raw = ("一、目標\n" + "a" * 30000 + "\n" + _brief_prompt_bytes(prompt_brief=True).decode("utf-8")).encode("utf-8")
+    assert len(br.derive_prompt_brief(big_raw, TASK)) > br.PROMPT_BRIEF_MAX_BYTES
+
+
+def test_td207_derive_prompt_brief_fail_closed_cases():
+    assert halt_code(br.derive_prompt_brief, "not-bytes", TASK) == "PROMPT_BRIEF_CRLF"
+    assert halt_code(br.derive_prompt_brief, _brief_prompt_bytes(crlf=True), TASK) == "PROMPT_BRIEF_CRLF"
+    assert halt_code(br.derive_prompt_brief, b"\xff\xfe", TASK) == "PROMPT_BRIEF_ENCODING"
+    assert halt_code(br.derive_prompt_brief, _brief_prompt_bytes(prompt_brief=False), TASK) == "PROMPT_BRIEF_DISABLED"
+    assert halt_code(br.derive_prompt_brief, _brief_prompt_bytes(prompt_brief=_BRIEF_OMIT), TASK) == "PROMPT_BRIEF_DISABLED"
+    assert halt_code(br.derive_prompt_brief, _brief_prompt_bytes(prompt_brief=True), "OTHER-TASK") == "PROMPT_BRIEF_SPEC_INVALID"
+    assert halt_code(br.derive_prompt_brief, b"no spec block\n", TASK) == "PROMPT_BRIEF_SPEC_INVALID"
+    promo_spec = {"schema_version": 1, "task_id": TASK, "kind": "promotion", "prompt_brief": True}
+    promo_raw = ("<<<BEGIN BATCH_SPEC_JSON>>>\n" + json.dumps(promo_spec) + "\n<<<END BATCH_SPEC_JSON>>>\n").encode("utf-8")
+    assert halt_code(br.derive_prompt_brief, promo_raw, TASK) == "PROMPT_BRIEF_SPEC_INVALID"
+    no_man = _brief_prompt_bytes(prompt_brief=True, include_manifest=False)
+    assert br.derive_prompt_brief(no_man, TASK).decode("utf-8").count("BEGIN_HHAI_PROMPT_MANIFEST") == 0
+    for drift_txt in (
+        "BEGIN_HHAI_PROMPT_MANIFEST\n",
+        "END_HHAI_PROMPT_MANIFEST\n",
+        "END_HHAI_PROMPT_MANIFEST\nBEGIN_HHAI_PROMPT_MANIFEST\n",
+    ):
+        drifted = _brief_prompt_bytes(prompt_brief=True, include_manifest=False).decode("utf-8") + drift_txt
+        assert halt_code(br.derive_prompt_brief, drifted.encode("utf-8"), TASK) == "PROMPT_BRIEF_SECTION8_DRIFT"
+    # Manifest hidden inside a stripped machine block triggers drift check (full, begin-only, end-only)
+    for hidden_body in (
+        "BEGIN_HHAI_PROMPT_MANIFEST\nx\nEND_HHAI_PROMPT_MANIFEST\n",
+        "BEGIN_HHAI_PROMPT_MANIFEST\n",
+        "END_HHAI_PROMPT_MANIFEST\n",
+    ):
+        inside_blk = _brief_prompt_bytes(prompt_brief=True, include_extra=False, include_manifest=False).decode("utf-8")
+        inside_blk += "<<<BEGIN EXTRA_DATA>>>\n" + hidden_body + "<<<END EXTRA_DATA>>>\n"
+        assert halt_code(br.derive_prompt_brief, inside_blk.encode("utf-8"), TASK) == "PROMPT_BRIEF_SECTION8_DRIFT"
+    # NB1: valid manifest outside blocks + markers inside stripped machine block -> SUCCEEDS
+    outside_and_extra = _brief_prompt_bytes(prompt_brief=True, include_extra=False, include_manifest=True).decode("utf-8")
+    outside_and_extra += "<<<BEGIN EXTRA_DATA>>>\nBEGIN_HHAI_PROMPT_MANIFEST\ninside\nEND_HHAI_PROMPT_MANIFEST\n<<<END EXTRA_DATA>>>\n"
+    ok_nb1 = br.derive_prompt_brief(outside_and_extra.encode("utf-8"), TASK).decode("utf-8")
+    assert "BEGIN_HHAI_PROMPT_MANIFEST" in ok_nb1 and "inside" not in ok_nb1
+    # Valid manifest outside blocks + fake manifest inside kept block placed before it -> DRIFT
+    kept_drift = (
+        "<<<BEGIN AUDITOR_SELFCHECK_JSON>>>\n"
+        "BEGIN_HHAI_PROMPT_MANIFEST\nfake\nEND_HHAI_PROMPT_MANIFEST\n"
+        "<<<END AUDITOR_SELFCHECK_JSON>>>\n"
+        + _brief_prompt_bytes(prompt_brief=True, include_extra=False, include_selfcheck=False, include_manifest=True).decode("utf-8")
+    )
+    assert halt_code(br.derive_prompt_brief, kept_drift.encode("utf-8"), TASK) == "PROMPT_BRIEF_SECTION8_DRIFT"
+    assert br._extract_named_segment("BEGIN...END", "BEGIN", "END") == "BEGIN...END"
+    assert br._extract_named_segment("X", "X", "X") == "X"
+    assert halt_code(br._extract_named_segment, "BEGIN", "BEGIN", "END") == "PROMPT_BRIEF_SECTION8_DRIFT"
+    assert halt_code(br._extract_named_segment, "xBEGIN", "BEGIN", "END") == "PROMPT_BRIEF_SECTION8_DRIFT"
+    assert halt_code(br._extract_named_segment, "END", "BEGIN", "END") == "PROMPT_BRIEF_SECTION8_DRIFT"
+    assert halt_code(br._extract_named_segment, "xEND", "BEGIN", "END") == "PROMPT_BRIEF_SECTION8_DRIFT"
+    dup = _brief_prompt_brief_dup = _brief_prompt_bytes(prompt_brief=True).decode("utf-8") + "\n<<<BEGIN EXTRA_DATA>>>\nx\n<<<END EXTRA_DATA>>>\n"
+    assert halt_code(br.derive_prompt_brief, dup.encode("utf-8"), TASK) in ("PROMPT_BRIEF_BLOCK_DUPLICATE", "PROMPT_BRIEF_SPEC_INVALID")
+    dup2 = "<<<BEGIN EXTRA_DATA>>>\n1\n<<<END EXTRA_DATA>>>\n<<<BEGIN EXTRA_DATA>>>\n2\n<<<END EXTRA_DATA>>>\n"
+    assert halt_code(br.derive_prompt_brief, dup2.encode("utf-8"), TASK) == "PROMPT_BRIEF_BLOCK_DUPLICATE"
+    nested = "<<<BEGIN A>>>\n<<<BEGIN B>>>\n<<<END B>>>\n<<<END A>>>\n"
+    assert halt_code(br.derive_prompt_brief, nested.encode("utf-8"), TASK) == "PROMPT_BRIEF_BLOCK_NESTED"
+    unclosed = "<<<BEGIN A>>>\nx\n"
+    assert halt_code(br.derive_prompt_brief, unclosed.encode("utf-8"), TASK) == "PROMPT_BRIEF_BLOCK_MALFORMED"
+    mismatched = "<<<BEGIN A>>>\nx\n<<<END B>>>\n"
+    assert halt_code(br.derive_prompt_brief, mismatched.encode("utf-8"), TASK) == "PROMPT_BRIEF_BLOCK_MALFORMED"
+    stray_end = "<<<END A>>>\n"
+    assert halt_code(br.derive_prompt_brief, stray_end.encode("utf-8"), TASK) == "PROMPT_BRIEF_BLOCK_MALFORMED"
+
+
+def test_td207_must_read_lines_n2_authority_and_step_preflight(tmp_path, monkeypatch):
+    closure = {"schema_version": 1, "commit": BASE, "files": [{"path": "AGENTS.md", "sha256": "0" * 64}]}
+    legacy = br.must_read_lines(TASK, closure)
+    assert legacy[0] == "1. .git/" + TASK + "-prompt.txt（本提示詞；機器區塊由 runner 使用，確認存在即可）"
+    assert legacy[1] == "2. AGENTS.md"
+    brief_l = br.must_read_lines(TASK, closure, prompt_brief=True)
+    assert ".git/" + TASK + "-brief.txt" in brief_l[0]
+    assert "授權、runner 執行與上下文遺失恢復唯一來源仍為 .git/" + TASK + "-prompt.txt" in brief_l[0]
+    assert brief_l[1] == "2. AGENTS.md"
+
+    # Exercise check_must_read directly for prompt_brief=True (accepts brief line 1, rejects legacy line 1)
+    monkeypatch.setattr(br, "derive_must_read", lambda *a, **kw: closure)
+    spec_t = production_spec(task_id=TASK)
+    spec_t["prompt_brief"] = True
+    def _mr_lines(first_line):
+        return [
+            "四、動手前必讀",
+            first_line,
+            "2. AGENTS.md",
+            "五、唯一 canonical runner 操作",
+            "<<<BEGIN MUST_READ_JSON>>>",
+            json.dumps(closure),
+            "<<<END MUST_READ_JSON>>>",
+        ]
+    assert br.check_must_read(str(tmp_path), spec_t, _mr_lines(brief_l[0])) is None
+    assert halt_code(br.check_must_read, str(tmp_path), spec_t, _mr_lines(legacy[0])) == "MUST_READ_SECTION_MISMATCH"
+
+    # Exercise step_preflight brief checks (missing / mismatch / invalid dir / valid / unexpected on False / omitted ok)
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    monkeypatch.setattr(br, "check_sync_client_stopped", lambda: None)
+    monkeypatch.setattr(br, "git", lambda root, *a, **kw: br.git_blob_sha1((tmp_path / br.RUNNER_REL).read_bytes()))
+    runner_dst = tmp_path / br.RUNNER_REL
+    runner_dst.parent.mkdir(parents=True, exist_ok=True)
+    runner_dst.write_bytes(b"# stub\n")
+    monkeypatch.setattr(br, "run", lambda *a, **kw: None)
+    monkeypatch.setattr(br, "check_must_read", lambda *a, **kw: None)
+    monkeypatch.setattr(br, "check_must_read_worktree", lambda *a, **kw: None)
+    monkeypatch.setattr(br, "verify_preview_binding", lambda *a, **kw: None)
+    monkeypatch.setattr(br, "verify_w2_focused_binding", lambda *a, **kw: None)
+
+    p_true = _brief_prompt_bytes(prompt_brief=True)
+    (git_dir / (TASK + "-prompt.txt")).write_bytes(p_true)
+    # Batch.__init__ enforces verify_prompt_brief_binding
+    monkeypatch.setattr(br, "base_supports_prompt_brief", lambda *a, **kw: False)
+    assert halt_code(br.Batch, str(tmp_path), TASK) == "PROMPT_BRIEF_SPEC_MISMATCH"
+    monkeypatch.setattr(br, "verify_prompt_brief_binding", lambda *a, **kw: None)
+
+    b_true = br.Batch(str(tmp_path), TASK)
+    assert halt_code(b_true.step_preflight) == "PROMPT_BRIEF_MISSING"
+    brief_file = git_dir / (TASK + "-brief.txt")
+    brief_file.mkdir()
+    assert halt_code(b_true.step_preflight) == "PROMPT_BRIEF_INVALID"
+    brief_file.rmdir()
+    brief_file.write_bytes(b"tampered\n")
+    assert halt_code(b_true.step_preflight) == "PROMPT_BRIEF_MISMATCH"
+    brief_file.write_bytes(br.derive_prompt_brief(p_true, TASK))
+    hl = tmp_path / "brief_hardlink.txt"
+    os.link(brief_file, hl)
+    assert halt_code(b_true.step_preflight) == "PROMPT_BRIEF_INVALID"
+    hl.unlink()
+    assert b_true.step_preflight() is None
+
+    # prompt_brief=False rejects lingering brief file
+    p_false = _brief_prompt_bytes(prompt_brief=False)
+    (git_dir / (TASK + "-prompt.txt")).write_bytes(p_false)
+    b_false = br.Batch(str(tmp_path), TASK)
+    assert halt_code(b_false.step_preflight) == "PROMPT_BRIEF_UNEXPECTED"
+    brief_file.unlink()
+    assert b_false.step_preflight() is None
+
+    # Omitted prompt_brief (legacy Base) ignores stray brief file
+    p_omit = _brief_prompt_bytes(prompt_brief=_BRIEF_OMIT)
+    (git_dir / (TASK + "-prompt.txt")).write_bytes(p_omit)
+    brief_file.write_bytes(b"stray\n")
+    b_omit = br.Batch(str(tmp_path), TASK)
+    assert b_omit.step_preflight() is None
+
+
 def test_g5b2_the_idle_check_compares_two_snapshots_a_full_wait_apart(tmp_path):
     waits = []
     snaps = iter([('a',), ('a',), ('a',), ('b',)])

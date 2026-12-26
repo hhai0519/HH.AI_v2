@@ -403,3 +403,187 @@ def test_exclusive_create_race_reports_the_existing_target_without_overwriting(e
     assert caught.value.code == 6
     assert caught.value.label == "TARGET_EXISTS prompt=SAME control=NONE"
     assert target_of(repo).read_bytes() == CONTENT
+
+
+# --- TD-207: --brief dual intake, N1 write order, and prompt=MISSING / brief=... classification ----------------
+
+def _make_brief_prompt(task=TASK, *, prompt_brief=True):
+    spec = {
+        "schema_version": 1,
+        "task_id": task,
+        "kind": "production",
+        "base_oid": "0" * 40,
+        "prompt_brief": prompt_brief,
+    }
+    return (
+        "一、目標\nTASK_ID=" + task + "\n"
+        "<<<BEGIN BATCH_SPEC_JSON>>>\n" + json.dumps(spec, indent=1) + "\n<<<END BATCH_SPEC_JSON>>>\n"
+        "BEGIN_HHAI_PROMPT_MANIFEST\nschema_version: 1\nEND_HHAI_PROMPT_MANIFEST\n"
+        "BEGIN_HHAI_EXECUTION_CONTRACT\ncontract_version: 2\nEND_HHAI_EXECUTION_CONTRACT\n"
+    ).encode("utf-8")
+
+
+def _run_brief(repo, source, digest, task=TASK):
+    proc = subprocess.run(
+        [sys.executable, TOOL, "--task-id", task, "--source", str(source), "--sha256", digest, "--repo-root", str(repo), "--brief"],
+        capture_output=True, text=True,
+    )
+    return proc.returncode, proc.stdout
+
+
+def test_td207_brief_intake_success_and_n1_order_and_states(env, monkeypatch):
+    repo, source = env
+    raw = _make_brief_prompt(prompt_brief=True)
+    source.write_bytes(raw)
+    code, out = _run_brief(repo, source, sha(raw))
+    assert code == 0, out
+    brief_path = repo / ".git" / f"{TASK}-brief.txt"
+    assert target_of(repo).read_bytes() == raw
+    assert brief_path.is_file()
+    bsha = sha(brief_path.read_bytes())
+    assert f"brief=.git/{TASK}-brief.txt brief_sha256={bsha}" in out
+
+    # Re-run reports both prompt=SAME and brief=SAME
+    code2, out2 = _run_brief(repo, source, sha(raw))
+    assert code2 == 6 and out2.strip() == f"S1 TARGET_EXISTS prompt=SAME control=NONE brief=SAME", out2
+
+    # Different brief content -> brief=DIFFERENT
+    brief_path.write_bytes(b"other brief\n")
+    code3, out3 = _run_brief(repo, source, sha(raw))
+    assert code3 == 6 and out3.strip() == "S1 TARGET_EXISTS prompt=SAME control=NONE brief=DIFFERENT", out3
+
+    # Brief-only (no prompt.txt) -> prompt=MISSING, brief=SAME (N1!)
+    target_of(repo).unlink()
+    brief_path.write_bytes(raw[:0])  # reset then set valid brief below
+    sys.path.insert(0, os.path.dirname(TOOL))
+    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(TOOL), "..")))
+    import prompt_intake  # noqa: E402
+    from scripts.batch_runner import derive_prompt_brief  # noqa: E402
+    expected_brief = derive_prompt_brief(raw, TASK)
+    brief_path.write_bytes(expected_brief)
+    code4, out4 = _run_brief(repo, source, sha(raw))
+    assert code4 == 6 and out4.strip() == "S1 TARGET_EXISTS prompt=MISSING control=NONE brief=SAME", out4
+
+    # Brief missing while prompt exists -> brief=MISSING
+    brief_path.unlink()
+    target_of(repo).write_bytes(raw)
+    code5, out5 = _run_brief(repo, source, sha(raw))
+    assert code5 == 6 and out5.strip() == "S1 TARGET_EXISTS prompt=SAME control=NONE brief=MISSING", out5
+
+    # Brief unreadable (directory) -> brief=UNREADABLE
+    brief_path.mkdir()
+    code6, out6 = _run_brief(repo, source, sha(raw))
+    assert code6 == 6 and out6.strip() == "S1 TARGET_EXISTS prompt=SAME control=NONE brief=UNREADABLE", out6
+
+    # N1 write order: injecting OSError on prompt write leaves brief behind, never prompt.txt
+    brief_path.rmdir()
+    target_of(repo).unlink()
+    real_open = open
+    order = []
+
+    def _spy_open(path, mode="r", *a, **kw):
+        if mode == "xb":
+            order.append(os.path.basename(str(path)))
+            if str(path).endswith("-prompt.txt"):
+                raise OSError("injected prompt write fail")
+        return real_open(path, mode, *a, **kw)
+
+    monkeypatch.setattr("builtins.open", _spy_open)
+    with pytest.raises(prompt_intake.IntakeError) as exc:
+        prompt_intake.intake(TASK, str(source), sha(raw), str(repo), emit_brief=True)
+    assert exc.value.code == prompt_intake.EXIT_COPY_VERIFY_FAILED
+    assert order == [f"{TASK}-brief.txt", f"{TASK}-prompt.txt"]
+    assert brief_path.read_bytes() == expected_brief
+    assert not target_of(repo).exists()
+
+
+def test_td207_brief_intake_refuses_false_flag_and_non_brief_unchanged(env):
+    repo, source = env
+    raw_false = _make_brief_prompt(prompt_brief=False)
+    source.write_bytes(raw_false)
+    code, out = _run_brief(repo, source, sha(raw_false))
+    assert code == 4 and "BRIEF_EXTRACT_FAILED" in out
+    assert not target_of(repo).exists()
+    assert not (repo / ".git" / f"{TASK}-brief.txt").exists()
+    # Without --brief, legacy intake succeeds with zero brief line (also test default emit_brief=False directly)
+    code2, out2 = run(repo, source, sha(raw_false))
+    assert code2 == 0 and "brief=" not in out2
+    assert target_of(repo).read_bytes() == raw_false
+    assert not (repo / ".git" / f"{TASK}-brief.txt").exists()
+    target_of(repo).unlink()
+    sys.path.insert(0, os.path.dirname(TOOL))
+    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(TOOL), "..")))
+    import prompt_intake  # noqa: E402
+    assert prompt_intake.intake(TASK, str(source), sha(raw_false), str(repo)) == f".git/{TASK}-prompt.txt"
+    assert not (repo / ".git" / f"{TASK}-brief.txt").exists()
+
+
+def test_td207_write_and_verify_exclusive_guards(env, monkeypatch, tmp_path):
+    sys.path.insert(0, os.path.dirname(TOOL))
+    sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(TOOL), "..")))
+    import prompt_intake  # noqa: E402
+    import stat as _stat
+    repo, source = env
+    raw = _make_brief_prompt(prompt_brief=True)
+    source.write_bytes(raw)
+    events = []
+
+    class _SpyFile:
+        def __init__(self, f):
+            self._f = f
+        def write(self, b):
+            return self._f.write(b)
+        def flush(self):
+            events.append("flush")
+            return self._f.flush()
+        def fileno(self):
+            return self._f.fileno()
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            return self._f.__exit__(*a)
+
+    real_open = open
+    real_fsync = os.fsync
+    monkeypatch.setattr(prompt_intake.os, "fsync", lambda fd: (events.append("fsync"), real_fsync(fd))[1])
+    t1 = tmp_path / "spy_ok.txt"
+    monkeypatch.setattr("builtins.open", lambda p, m="r", *a, **kw: _SpyFile(real_open(p, m, *a, **kw)) if m == "xb" else real_open(p, m, *a, **kw))
+    prompt_intake._write_and_verify_exclusive(str(t1), b"hello", sha(b"hello"), lambda: "EXISTS")
+    assert events == ["flush", "fsync"]
+    monkeypatch.undo()
+
+    # Post-write is_link_or_reparse -> COPY_VERIFY_FAILED
+    t2 = tmp_path / "spy_link.txt"
+    monkeypatch.setattr(prompt_intake, "is_link_or_reparse", lambda st, p: True)
+    with pytest.raises(prompt_intake.IntakeError) as exc2:
+        prompt_intake._write_and_verify_exclusive(str(t2), b"hello", sha(b"hello"), lambda: "EXISTS")
+    assert exc2.value.code == prompt_intake.EXIT_COPY_VERIFY_FAILED and exc2.value.label == "COPY_VERIFY_FAILED"
+    monkeypatch.undo()
+
+    # Post-write non-regular S_IFDIR (with is_link_or_reparse False) -> COPY_VERIFY_FAILED
+    t3 = tmp_path / "spy_nonreg.txt"
+    real_lstat = os.lstat
+    class _FakeSt:
+        st_mode = _stat.S_IFDIR | 0o755
+    monkeypatch.setattr(prompt_intake, "is_link_or_reparse", lambda st, p: False)
+    monkeypatch.setattr(prompt_intake.os, "lstat", lambda p: _FakeSt() if str(p) == str(t3) else real_lstat(p))
+    with pytest.raises(prompt_intake.IntakeError) as exc3:
+        prompt_intake._write_and_verify_exclusive(str(t3), b"hello", sha(b"hello"), lambda: "EXISTS")
+    assert exc3.value.code == prompt_intake.EXIT_COPY_VERIFY_FAILED
+    monkeypatch.undo()
+
+    # Post-write tampered read-back -> COPY_VERIFY_FAILED
+    t4 = tmp_path / "spy_badsha.txt"
+    with pytest.raises(prompt_intake.IntakeError) as exc4:
+        prompt_intake._write_and_verify_exclusive(str(t4), b"hello", sha(b"other"), lambda: "EXISTS")
+    assert exc4.value.code == prompt_intake.EXIT_COPY_VERIFY_FAILED
+
+    # Existing brief_target alone beats check_sync_client_stopped raising RunnerHalt -> EXIT_TARGET_EXISTS
+    from scripts.batch_runner import derive_prompt_brief
+    brief_p = repo / ".git" / f"{TASK}-brief.txt"
+    brief_p.write_bytes(derive_prompt_brief(raw, TASK))
+    monkeypatch.setattr(prompt_intake, "check_sync_client_stopped", lambda: (_ for _ in ()).throw(prompt_intake.RunnerHalt("SYNC_RUNNING")))
+    with pytest.raises(prompt_intake.IntakeError) as exc5:
+        prompt_intake.intake(TASK, str(source), sha(raw), str(repo), emit_brief=True)
+    assert exc5.value.code == prompt_intake.EXIT_TARGET_EXISTS
+    assert "prompt=MISSING" in exc5.value.label and "brief=SAME" in exc5.value.label

@@ -93,6 +93,9 @@ RESUME_THREAD_FAILED = 0xFFFFFFFF
 WIN_MAX_THREAD_ENUM = 65536
 KILL_METHOD_WIN32_JOB = "win32_job"
 KILL_METHOD_WIN32_JOB_SWEEP = "win32_job_sweep"
+KILL_METHOD_WIN32_JOB_SWEEP_UNVERIFIED = "win32_job_sweep_unverified"
+# N3: win32_job_sweep_query_failed indicates only that the post-exit job query failed; it does NOT imply termination.
+KILL_METHOD_WIN32_JOB_SWEEP_QUERY_FAILED = "win32_job_sweep_query_failed"
 KILL_METHOD_WIN32_TASKKILL = "win32_taskkill"
 KILL_METHOD_POSIX_PROC = "posix_proc"
 KILL_METHOD_CUSTOM = "custom"
@@ -605,18 +608,20 @@ def _win32_sweep_job_if_active(
     dll_factory=None,
     clock=time.monotonic,
     sleep_fn=time.sleep,
-) -> bool:
-    """Synchronously sweep orphaned descendants remaining after normal child exit (N5)."""
+) -> Optional[str]:
+    """Synchronously sweep orphaned descendants after normal child exit (N5 / TD-213 NB2)."""
     k32 = _win32_get_kernel32_job(kernel32, dll_factory)
     if k32 is None:
-        return False
+        return KILL_METHOD_WIN32_JOB_SWEEP_QUERY_FAILED
     active = _win32_query_job_active_processes(job_handle, kernel32=k32)
-    if active is None or active == 0:
-        return False
-    _win32_terminate_job_and_verify(
+    if active is None:
+        return KILL_METHOD_WIN32_JOB_SWEEP_QUERY_FAILED
+    if active == 0:
+        return None
+    ok, _, _ = _win32_terminate_job_and_verify(
         job_handle, grace, kernel32=k32, clock=clock, sleep_fn=sleep_fn
     )
-    return True
+    return KILL_METHOD_WIN32_JOB_SWEEP if ok else KILL_METHOD_WIN32_JOB_SWEEP_UNVERIFIED
 
 
 def _win32_query_job_peak_memory(job_handle, *, kernel32=None, dll_factory=None) -> Optional[int]:
@@ -853,8 +858,9 @@ def run_bounded(
                 code = None
                 break
         if not timed_out and job_handle is not None:
-            if ops["sweep_if_active"](job_handle, grace):
-                kill_method = KILL_METHOD_WIN32_JOB_SWEEP
+            sweep_method = ops["sweep_if_active"](job_handle, grace)
+            if sweep_method:
+                kill_method = sweep_method
         if job_handle is not None and "query_peak_memory" in ops:
             peak_mem = ops["query_peak_memory"](job_handle)
         if capture_path is not None:

@@ -99,6 +99,13 @@ def auto_production(repo, definition, out_dir):
     # B-118 first activation: no silent false when the auditor forgets this field.
     pb._require('bundle_output' in d, 'PRODUCTION_BUNDLE_OUTPUT_REQUIRED')
     pb._require(type(d['bundle_output']) is bool, 'PRODUCTION_BUNDLE_OUTPUT_INVALID')
+    if 'prompt_brief' in d:
+        pb._require(type(d['prompt_brief']) is bool, 'PROMPT_BRIEF_INVALID')
+    fallback_reason = None
+    if d.get('prompt_brief') is False:
+        fallback_reason = _single(d.get('prompt_brief_fallback_reason'), 'PROMPT_BRIEF_FALLBACK_REASON')
+    elif 'prompt_brief_fallback_reason' in d:
+        raise pb.BuildError('PROMPT_BRIEF_FALLBACK_REASON_UNEXPECTED')
     pb._require(not any(k in d for k in ('start', 'substitutions', 'prose_head', 'prose_tail')),
                 'PRODUCTION_FIELD_UNSUPPORTED')
     base = d.get('base_oid')
@@ -114,6 +121,8 @@ def auto_production(repo, definition, out_dir):
     }, 'PRODUCTION_PROSE_SCHEMA_INVALID')
     goal = _single(prose['goal'], 'GOAL')
     scope = _lines(prose['scope'], 'SCOPE')
+    if fallback_reason is not None:
+        scope = scope + '\n- prompt_brief=false 回退理由：' + fallback_reason
     invariants = _lines(prose['invariants'], 'INVARIANTS')
     stops = _lines(prose['stops'], 'STOPS')
     fd = _single(prose['finding_disposition'], 'FINDING')

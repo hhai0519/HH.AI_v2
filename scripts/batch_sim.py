@@ -712,9 +712,27 @@ class Sim:
         self.downloads.mkdir(exist_ok=True)
         src = self.downloads / (task + '-prompt.txt')
         src.write_bytes(data)
-        rc, _ = self.py('scripts/prompt_intake.py', '--task-id', task, '--source', str(src),
-                        '--sha256', hashlib.sha256(data).hexdigest())
+        try:
+            spec = json.loads(batch_runner.extract_block(batch_runner.prompt_lines(data), 'BATCH_SPEC_JSON'))
+        except (batch_runner.Halt, ValueError, TypeError):
+            raise SimError('INTAKE_SPEC_INVALID') from None
+        _require(isinstance(spec, dict), 'INTAKE_SPEC_INVALID')
+        use_brief = (spec.get('kind') == 'production' and spec.get('prompt_brief') is True)
+        args = ['scripts/prompt_intake.py', '--task-id', task, '--source', str(src),
+                '--sha256', hashlib.sha256(data).hexdigest()]
+        if use_brief:
+            args.append('--brief')
+        rc, _ = self.py(*args)
         _require(rc == 0, 'INTAKE_FAILED')
+        brief_path = Path(self.work) / '.git' / (task + '-brief.txt')
+        if use_brief:
+            try:
+                expected_brief = batch_runner.derive_prompt_brief(data, task)
+            except batch_runner.Halt:
+                raise SimError('BRIEF_SIM_MISMATCH') from None
+            _require(brief_path.is_file() and brief_path.read_bytes() == expected_brief, 'BRIEF_SIM_MISMATCH')
+        elif spec.get('kind') == 'production' and spec.get('prompt_brief') is False:
+            _require(not os.path.lexists(brief_path), 'BRIEF_SIM_UNEXPECTED')
 
     @contextlib.contextmanager
     def ci_stand_in(self):

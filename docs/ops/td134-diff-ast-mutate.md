@@ -256,3 +256,4 @@ python scripts/diff_ast_mutate.py --repo <repo> --base <base_oid> --only-survive
 - 平台機制（`B1`/`B4`）：POSIX/Linux 於 `Popen` 後呼叫 `resource.prlimit(pid, RLIMIT_DATA, ...)`（絕不在多執行緒用 `preexec_fn`；每行程獨立計算，非整棵樹合計）；Windows 於既有 Win32 Job Object 設 `JOB_OBJECT_LIMIT_JOB_MEMORY`（建置或指派失敗即回 `launch_error`，絕不靜默無上限）。
 - `memory_limit_exceeded` 判定（`B4`）：`rc == 0` 為 `false`；非 0、非逾時且輸出含 `MemoryError`/`out of memory` 為 `true`；其餘為 `null`。狀態維持 `CAUGHT`，`summary` 記錄 `memory_limit_exceeded_count`／`memory_limit_exceeded_ids`。
 - `while_loop_step` 風險標記（`NB3`）：涵蓋 `while` 條件變數及直接 `break` 條件變數（不含巢狀 `def`/`class`）之步進賦值，不改變 `MutantCandidate.id`。
+- POSIX `Popen`→`prlimit` 空檔註記（`M-261225-1313-SO-1 NB1`）：Linux 於 `Popen` 啟動後才呼叫 `resource.prlimit(RLIMIT_DATA)`，極高負載下與子行程即時配置之間存在短暫競態空檔（Windows 為 `CREATE_SUSPENDED` 先套 Job Object 再恢復執行緒，無此空檔）；後續持續配置仍會被攔截。

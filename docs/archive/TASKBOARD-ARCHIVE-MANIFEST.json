@@ -2043,6 +2043,22 @@
      "unit_bytes": 2017
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0073.md",
+   "batch": "B117-TD207-TD213-PROMPT-BRIEF-SWEEP-R1-261225",
+   "checkpoint_oid": "92bbfa534d218d4de9ab6c61602e14ed25740a62",
+   "file_sha256": "ad1ed343314bde9f5138a062fbb72b4171f6d672517722ed86a85a24dd54fcfd",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-SEC04-INC3-MCP-DOCS-C27-CLOSE-R1-261222",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "a453ef51efacb9ce251423970515e61dde6892f27175fbe3f35a1f13a818a206",
+     "unit_bytes": 2012
+    }
+   ]
   }
  ]
 }

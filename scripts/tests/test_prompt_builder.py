@@ -1600,3 +1600,208 @@ def test_td099_forbids_midrun_final_signature_promotion(tmp_path, repo):
     promo_path = pm.auto_promotion(root, oid, branch, tmp_path / 'promo_out')
     promo_text = promo_path.read_text('utf-8')
     assert '僅最終完結回覆最後一行逐字為「以上是 Antigravity IDE Agent 的回覆。」；執行中途若先回報啟動、背景執行中或等待進度，嚴禁使用該固定署名行。' in promo_text
+
+
+# --- TD-207: prompt_brief default True, B1 fallback reason, builder-only size cap, startup_lines --brief --------
+
+def _brief_repo(tmp_path, *, supports_brief=True):
+    root = tmp_path / "br"
+    (root / "scripts").mkdir(parents=True)
+    (root / "docs").mkdir()
+    (root / "scripts" / "tool.py").write_bytes(b"def a():\n    return 1\n\n\ndef b():\n    return 2\n")
+    (root / "docs" / "EXEC-LOG.md").write_bytes(b"| batch commit | date | result |\n|---|---|---|\n| BOOTSTRAP | 2026-09-01 | ok |\n")
+    (root / "docs" / "BOARD.md").write_bytes("# Board\n**NEXT_SLICE**：old\n| X-1 | row |\n| X-2 | row |\n".encode("utf-8"))
+    _write_rules(root)
+    flags = "SPEC_FLAGS = ('w2_focused', 'prompt_brief')\n" if supports_brief else "SPEC_FLAGS = ('w2_focused',)\n"
+    (root / "scripts" / "batch_runner.py").write_bytes(("PRODUCTION_STEPS = ('preflight', 'setup', 'apply')\n" + flags).encode("utf-8"))
+    for rel_p in ("scripts/readonly_probe.py", "scripts/prompt_builder.py",
+                  "scripts/c9_base_guard.py", "scripts/c9_local_history_guard.py",
+                  "scripts/c9_s1_capture_guard.py", "scripts/s1_evidence.py", "scripts/s1_full_capture.py"):
+        t = root / rel_p
+        t.parent.mkdir(parents=True, exist_ok=True)
+        t.write_bytes(("# fixture " + rel_p + "\n").encode("utf-8"))
+    _git(str(root), "init", "-q")
+    _git(str(root), "add", ".")
+    _git(str(root), "commit", "-q", "-m", "base")
+    base = _git(str(root), "rev-parse", "HEAD").stdout.decode().strip()
+    _git(str(root), "update-ref", "refs/remotes/origin/main", base)
+    return str(root), base
+
+
+def test_td207_builder_prompt_brief_default_true_and_startup_lines(tmp_path, monkeypatch):
+    root, base = _brief_repo(tmp_path, supports_brief=True)
+    def_path = _definition(tmp_path, base)
+    out = tmp_path / "out_true"
+    assert pb.main(["build", "--repo", root, "--definition", def_path, "--out-dir", str(out)]) == 0
+    prompt_p = out / (TASK + "-prompt.txt")
+    spec = json.loads(br.extract_block(br.prompt_lines(prompt_p.read_bytes()), "BATCH_SPEC_JSON"))
+    assert spec["prompt_brief"] is True
+    assert ".git/" + TASK + "-brief.txt" in prompt_p.read_text(encoding="utf-8")
+    assert pb.check(root, str(prompt_p), runner=lambda *a, **k: _Result(0)) == TASK
+    # pb.check rejects tampered prompt whose derived brief exceeds PROMPT_BRIEF_MAX_BYTES
+    big_prompt = tmp_path / (TASK + "-prompt.txt")
+    raw_txt = prompt_p.read_text(encoding="utf-8")
+    big_prompt.write_bytes(raw_txt.replace("<<<BEGIN BATCH_SPEC_JSON>>>", ("x" * (br.PROMPT_BRIEF_MAX_BYTES + 100)) + "\n<<<BEGIN BATCH_SPEC_JSON>>>", 1).encode("utf-8"))
+    assert _code(pb.check, root, str(big_prompt), lambda *a, **k: _Result(0)) == "PROMPT_BRIEF_TOO_LARGE"
+    # pb.check rejects Base/spec mismatch
+    monkeypatch.setattr(pb.batch_runner, "base_supports_prompt_brief", lambda *a, **k: False)
+    assert _code(pb.check, root, str(prompt_p), lambda *a, **k: _Result(0)) == "CHECK_PROMPT_BRIEF_SPEC_MISMATCH"
+    sl = pb.startup_lines(str(prompt_p), "C:\\Users\\U\\Downloads", "C:\\Users\\U\\W2")
+    assert sl[3].endswith(" --brief")
+    assert ".git/" + TASK + "-brief.txt" in sl[4]
+
+
+def test_td207_builder_fallback_false_reason_and_auto_production(tmp_path):
+    import production_template as pt
+    root, base = _brief_repo(tmp_path, supports_brief=True)
+    # Missing fallback reason refused by both build and auto_production
+    def_p = Path(_definition(tmp_path, base))
+    d_raw = json.loads(def_p.read_text(encoding="utf-8"))
+    for bad_flag in (1, "false"):
+        d_bf = dict(d_raw, prompt_brief=bad_flag)
+        bf_def = def_p.parent / "def_bad_flag.json"
+        bf_def.write_bytes(json.dumps(d_bf, ensure_ascii=False).encode("utf-8"))
+        assert _code(pb.build, root, str(bf_def)) == "PROMPT_BRIEF_INVALID"
+        d_abf = {k: v for k, v in d_bf.items() if k not in ("prose_head", "prose_tail", "start", "substitutions")}
+        d_abf["bundle_output"] = False
+        abf_def = def_p.parent / "def_auto_bad_flag.json"
+        abf_def.write_bytes(json.dumps(d_abf, ensure_ascii=False).encode("utf-8"))
+        assert _code(pt.auto_production, root, str(abf_def), str(tmp_path / "out_bf")) == "PROMPT_BRIEF_INVALID"
+
+    d_raw["prompt_brief"] = False
+    bad_def = def_p.parent / "def_no_reason.json"
+    bad_def.write_bytes(json.dumps(d_raw, ensure_ascii=False).encode("utf-8"))
+    assert _code(pb.build, root, str(bad_def)) == "PROMPT_BRIEF_FALLBACK_REASON_REQUIRED"
+    for bad_reason in ("", " a", "a ", "x" * 301, 123):
+        d_br = dict(d_raw, prompt_brief_fallback_reason=bad_reason)
+        br_def = def_p.parent / "def_bad_reason.json"
+        br_def.write_bytes(json.dumps(d_br, ensure_ascii=False).encode("utf-8"))
+        assert _code(pb.build, root, str(br_def)) == "PROMPT_BRIEF_FALLBACK_REASON_REQUIRED"
+
+    # Unexpected reason when prompt_brief is True or omitted (both build and auto_production)
+    for flag_val in (True, "OMIT"):
+        d_un = dict(d_raw, prompt_brief_fallback_reason="extra")
+        if flag_val == "OMIT":
+            d_un.pop("prompt_brief", None)
+        else:
+            d_un["prompt_brief"] = True
+        un_def = def_p.parent / "def_unexp_reason.json"
+        un_def.write_bytes(json.dumps(d_un, ensure_ascii=False).encode("utf-8"))
+        assert _code(pb.build, root, str(un_def)) == "PROMPT_BRIEF_FALLBACK_REASON_UNEXPECTED"
+        d_aun = {k: v for k, v in d_un.items() if k not in ("prose_head", "prose_tail", "start", "substitutions")}
+        d_aun["bundle_output"] = False
+        aun_def = def_p.parent / "def_auto_unexp.json"
+        aun_def.write_bytes(json.dumps(d_aun, ensure_ascii=False).encode("utf-8"))
+        assert _code(pt.auto_production, root, str(aun_def), str(tmp_path / "out_un")) == "PROMPT_BRIEF_FALLBACK_REASON_UNEXPECTED"
+
+    # pb.build rejects prompt_brief=False whose prose_head omits the reason; accepts exact len 1 and 300 boundaries
+    d_miss_r = dict(d_raw, prompt_brief_fallback_reason="遺漏於內文之理由")
+    miss_def = def_p.parent / "def_miss_reason.json"
+    miss_def.write_bytes(json.dumps(d_miss_r, ensure_ascii=False).encode("utf-8"))
+    assert _code(pb.build, root, str(miss_def)) == "PROMPT_BRIEF_FALLBACK_REASON_MISSING_IN_PROSE"
+    for ok_reason in ("x", "x" * 300):
+        d_ok_r = dict(d_raw, prompt_brief_fallback_reason=ok_reason)
+        h_ok = def_p.parent / "head_ok_r.txt"
+        h_ok.write_bytes(((def_p.parent / d_raw["prose_head"]).read_text(encoding="utf-8") + "\n" + ok_reason).encode("utf-8"))
+        d_ok_r["prose_head"] = str(h_ok)
+        ok_def = def_p.parent / "def_ok_r.json"
+        ok_def.write_bytes(json.dumps(d_ok_r, ensure_ascii=False).encode("utf-8"))
+        pb.build(root, str(ok_def))
+
+    # Valid fallback via auto_production embeds reason inside Section 1 and omits --brief in startup
+    d_auto = dict(d_raw)
+    for k in ("prose_head", "prose_tail", "start", "substitutions"):
+        d_auto.pop(k, None)
+    d_auto["bundle_output"] = False
+    d_auto["prompt_brief_fallback_reason"] = "測試合法回退路徑"
+    d_auto["production_prose"] = {
+        "goal": "驗證回退理由",
+        "scope": ["測試範圍"],
+        "invariants": ["不變量"],
+        "stops": ["停止條件"],
+        "e27": "NOT_APPLICABLE",
+        "finding_disposition": "NONE",
+        "backlog_disposition": "NO_CHANGE",
+        "taskboard_disposition": "NO_CHANGE",
+        "audit_log_disposition": "NO_CHANGE",
+    }
+    auto_def = def_p.parent / "def_auto_false.json"
+    auto_def.write_bytes(json.dumps(d_auto, ensure_ascii=False).encode("utf-8"))
+    out_false = tmp_path / "out_false"
+    prompt_p = pt.auto_production(root, str(auto_def), str(out_false))
+    text = prompt_p.read_text(encoding="utf-8")
+    assert "prompt_brief=false 回退理由：測試合法回退路徑" in text.split("二、確定性機器事實")[0]
+    spec = json.loads(br.extract_block(br.prompt_lines(prompt_p.read_bytes()), "BATCH_SPEC_JSON"))
+    assert spec["prompt_brief"] is False
+    assert pb.check(root, str(prompt_p), runner=lambda *a, **k: _Result(0)) == TASK
+    sl = pb.startup_lines(str(prompt_p), "C:\\Users\\U\\Downloads", "C:\\Users\\U\\W2")
+    assert " --brief" not in sl[3]
+    assert ".git/" + TASK + "-prompt.txt" in sl[4] and "-brief.txt" not in sl[4]
+
+
+def test_td207_builder_size_cap_and_unsupported_base(tmp_path):
+    root, base = _brief_repo(tmp_path, supports_brief=True)
+    def_p_big = Path(_definition(tmp_path, base))
+    d_big = json.loads(def_p_big.read_text(encoding="utf-8"))
+    head_p = def_p_big.parent / "head_big.txt"
+    head_p.write_bytes(((def_p_big.parent / d_big["prose_head"]).read_text(encoding="utf-8") + ("x" * (br.PROMPT_BRIEF_MAX_BYTES + 100))).encode("utf-8"))
+    d_big["prose_head"] = str(head_p)
+    big_def = def_p_big.parent / "def_big.json"
+    big_def.write_bytes(json.dumps(d_big, ensure_ascii=False).encode("utf-8"))
+    assert _code(pb.build, root, str(big_def)) == "PROMPT_BRIEF_TOO_LARGE"
+
+    def_p_lines = Path(_definition(tmp_path, base))
+    d_lines = json.loads(def_p_lines.read_text(encoding="utf-8"))
+    head_l = def_p_lines.parent / "head_lines.txt"
+    head_l.write_bytes(((def_p_lines.parent / d_lines["prose_head"]).read_text(encoding="utf-8") + ("\n" + ("L\n" * (br.PROMPT_BRIEF_MAX_LINES + 5)))).encode("utf-8"))
+    d_lines["prose_head"] = str(head_l)
+    lines_def = def_p_lines.parent / "def_lines.json"
+    lines_def.write_bytes(json.dumps(d_lines, ensure_ascii=False).encode("utf-8"))
+    assert _code(pb.build, root, str(lines_def)) == "PROMPT_BRIEF_TOO_LARGE"
+
+    root_old, base_old = _brief_repo(tmp_path / "old", supports_brief=False)
+    def_p_old = Path(_definition(tmp_path / "old", base_old))
+    d_old = json.loads(def_p_old.read_text(encoding="utf-8"))
+    d_old["prompt_brief"] = True
+    old_def = def_p_old.parent / "def_old.json"
+    old_def.write_bytes(json.dumps(d_old, ensure_ascii=False).encode("utf-8"))
+    assert _code(pb.build, root_old, str(old_def)) == "PROMPT_BRIEF_BASE_UNSUPPORTED"
+    d_old_r = dict(d_old, prompt_brief_fallback_reason="unsupported")
+    d_old_r.pop("prompt_brief", None)
+    old_r_def = def_p_old.parent / "def_old_r.json"
+    old_r_def.write_bytes(json.dumps(d_old_r, ensure_ascii=False).encode("utf-8"))
+    assert _code(pb.build, root_old, str(old_r_def)) == "PROMPT_BRIEF_BASE_UNSUPPORTED"
+
+    # Exact byte/line boundary checks via _check_prompt_brief_size (25000 pass / 25001 fail; 300 pass / 301 fail)
+    hdr_b = ('<<<BEGIN BATCH_SPEC_JSON>>>\n' + json.dumps({"schema_version": 1, "task_id": TASK, "kind": "production", "prompt_brief": True}) + '\n<<<END BATCH_SPEC_JSON>>>\n').encode("utf-8")
+    hdr_brief_len = len(br.derive_prompt_brief(hdr_b, TASK))
+    pad_exact = b"a" * (25000 - hdr_brief_len - 1) + b"\n"
+    assert pb._check_prompt_brief_size(pad_exact + hdr_b, TASK) is None
+    assert _code(pb._check_prompt_brief_size, b"a" + pad_exact + hdr_b, TASK) == "PROMPT_BRIEF_TOO_LARGE"
+    hdr_brief_lines = len(br.derive_prompt_brief(hdr_b, TASK).decode("utf-8").splitlines())
+    lines_exact = ("L\n" * (300 - hdr_brief_lines)).encode("utf-8")
+    assert pb._check_prompt_brief_size(lines_exact + hdr_b, TASK) is None
+    assert _code(pb._check_prompt_brief_size, b"L\n" + lines_exact + hdr_b, TASK) == "PROMPT_BRIEF_TOO_LARGE"
+
+    # NB2: _check_prompt_brief_size and startup_lines propagate original Halt code
+    assert _code(pb._check_prompt_brief_size, hdr_b + b"<<<BEGIN UNCLOSED>>>\n", TASK) == "PROMPT_BRIEF_DERIVE_FAILED_PROMPT_BRIEF_BLOCK_MALFORMED"
+    # startup_lines: malformed brief raises STARTUP_BRIEF_INVALID_<CODE>; promotion carrying prompt_brief=True omits --brief
+    ok_text, _, _ = pb.build(root, _definition(tmp_path, base))
+    bad_su = tmp_path / (TASK + "-prompt.txt")
+    bad_su.write_bytes(ok_text.encode("utf-8") + b"<<<BEGIN UNCLOSED>>>\n")
+    assert _code(pb.startup_lines, str(bad_su), "C:\\Users\\U\\Downloads", "C:\\Users\\U\\W2") == "STARTUP_BRIEF_INVALID_PROMPT_BRIEF_BLOCK_MALFORMED"
+    promo_branch = "batch/" + TASK.lower()
+    promo_task = br.promotion_task_for_branch(promo_branch)
+    promo_su = tmp_path / (promo_task + "-prompt.txt")
+    promo_spec = {
+        "schema_version": 1,
+        "task_id": promo_task,
+        "kind": "promotion",
+        "base_oid": "a" * 40,
+        "candidate_oid": "b" * 40,
+        "candidate_branch": promo_branch,
+        "prompt_brief": True,
+    }
+    promo_su.write_bytes(("<<<BEGIN BATCH_SPEC_JSON>>>\n" + json.dumps(promo_spec) + "\n<<<END BATCH_SPEC_JSON>>>\n").encode("utf-8"))
+    sl_promo = pb.startup_lines(str(promo_su), "C:\\Users\\U\\Downloads", "C:\\Users\\U\\W2")
+    assert " --brief" not in sl_promo[3] and "-brief.txt" not in sl_promo[4]

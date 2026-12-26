@@ -522,6 +522,25 @@ def build(repo, definition_path):
             raise BuildError(str(h)) from None
         if d.get('focused') is not None and batch_runner.base_supports_w2_focused(repo, base):
             spec['w2_focused'] = False
+        if 'prompt_brief' in d:
+            _require(type(d['prompt_brief']) is bool, 'PROMPT_BRIEF_INVALID')
+        supports_brief = batch_runner.base_supports_prompt_brief(repo, base)
+        if supports_brief:
+            use_brief = d.get('prompt_brief', True)
+            if use_brief is False:
+                fb_reason = d.get('prompt_brief_fallback_reason')
+                _require(
+                    isinstance(fb_reason, str) and fb_reason == fb_reason.strip() and 1 <= len(fb_reason) <= 300,
+                    'PROMPT_BRIEF_FALLBACK_REASON_REQUIRED',
+                )
+            else:
+                _require('prompt_brief_fallback_reason' not in d, 'PROMPT_BRIEF_FALLBACK_REASON_UNEXPECTED')
+            spec['prompt_brief'] = use_brief
+        else:
+            _require(
+                'prompt_brief' not in d and 'prompt_brief_fallback_reason' not in d,
+                'PROMPT_BRIEF_BASE_UNSUPPORTED',
+            )
         spec.update({'focused': d.get('focused'), 'start': start_spec(d.get('start'), set(authors)),
                      'authors': dict(sorted(authors.items())), 'ops': ops})
         machine = [block('BATCH_SPEC_JSON', json.dumps(spec, ensure_ascii=False, indent=1)), '\n',
@@ -570,7 +589,7 @@ def build(repo, definition_path):
     except batch_runner.Halt as h:
         raise BuildError('MUST_READ_' + str(h).replace('MUST_READ_', '', 1))
     machine += [block('MUST_READ_JSON', json.dumps(must_read, ensure_ascii=False, indent=1)), '\n']
-    must_read_lines = batch_runner.must_read_lines(task, must_read)
+    must_read_lines = batch_runner.must_read_lines(task, must_read, prompt_brief=(spec.get('prompt_brief') is True))
 
     if kind == 'readonly':
         head, tail = readonly_fixed_prose(task, base)
@@ -582,6 +601,8 @@ def build(repo, definition_path):
         _require((head + tail).count(token) == 1, 'SUBSTITUTION_TOKEN_COUNT')
         value = read_text(base_dir / rel, 'SUBSTITUTION').strip()
         head, tail = head.replace(token, value), tail.replace(token, value)
+    if spec.get('prompt_brief') is False:
+        _require(d['prompt_brief_fallback_reason'] in head, 'PROMPT_BRIEF_FALLBACK_REASON_MISSING_IN_PROSE')
     _require((head + tail).count(MUST_READ_TOKEN) == 1, 'MUST_READ_TOKEN_COUNT')
     head, tail = (s.replace(MUST_READ_TOKEN, '\n'.join(must_read_lines)) for s in (head, tail))
     # Only prose is expanded; new-file blocks are verbatim and may legitimately contain placeholder text.
@@ -621,6 +642,8 @@ def build(repo, definition_path):
         except batch_runner.Halt as h:
             raise BuildError('RUNNER_REBUILD_FAILED_' + str(h))
         _require(rebuilt == authored, 'RUNNER_REBUILD_MISMATCH')   # author hashes are derived from authored
+        if spec_loaded.get('prompt_brief') is True:
+            _check_prompt_brief_size(text.encode('utf-8'), task)
     return text, {p: e['sha256'] for p, e in sorted(authors.items())}, authored
 
 
@@ -736,13 +759,34 @@ def startup_lines(prompt_path, download_dir, workspace):
     sha = hashlib.sha256(data).hexdigest()
     source = windows_dir(download_dir, 'DOWNLOAD_DIR_INVALID') + '\\' + Path(prompt_path).name
     workspace = windows_dir(workspace, 'WORKSPACE_INVALID')
+    use_brief = (spec.get('kind') == 'production' and spec.get('prompt_brief') is True)
+    cmd_line = (
+        'uv run --offline --no-sync --no-python-downloads --python .venv\\Scripts\\python.exe '
+        'python scripts/prompt_intake.py --task-id ' + task + ' --source ' + source + ' --sha256 ' + sha
+    )
+    if use_brief:
+        try:
+            batch_runner.derive_prompt_brief(data, task)
+        except batch_runner.Halt as h:
+            raise BuildError('STARTUP_BRIEF_INVALID_' + str(h)) from None
+        cmd_line += ' --brief'
+        read_line = (
+            '命令成功後，以 IDE 原生檢視工具從第一行讀到最後一行 .git/' + task + '-brief.txt'
+            '（閱讀用副本，由 prompt_intake 自同份已驗章之 .git/' + task + '-prompt.txt 決定性產出；'
+            '授權、runner 執行與上下文遺失恢復唯一來源仍為 .git/' + task + '-prompt.txt），並完全依其指示執行；'
+            + STARTUP_INTAKE_FAILURE_RULE
+        )
+    else:
+        read_line = (
+            '命令成功後，以 IDE 原生檢視工具從第一行讀到最後一行 .git/' + task + '-prompt.txt，並完全依其指示執行；'
+            + STARTUP_INTAKE_FAILURE_RULE
+        )
     return [
         'SHA256_UPPER=' + sha.upper(),
         '---STARTUP---',
         '請執行 HH.AI_v2 批次 ' + task + '。作用中工作區須為 ' + workspace + '；在該 repo 根目錄只執行下列一行命令一次，一字不改：',
-        'uv run --offline --no-sync --no-python-downloads --python .venv\\Scripts\\python.exe python scripts/prompt_intake.py --task-id ' + task + ' --source ' + source + ' --sha256 ' + sha,
-        '命令成功後，以 IDE 原生檢視工具從第一行讀到最後一行 .git/' + task + '-prompt.txt，並完全依其指示執行；'
-        + STARTUP_INTAKE_FAILURE_RULE,
+        cmd_line,
+        read_line,
         '---HASHCMD---',
         'Get-FileHash -Algorithm SHA256 -LiteralPath ' + ps_literal(source),
     ]
@@ -781,6 +825,18 @@ def still_owned(target, owned, data):
         os.close(fd2)
 
 
+def _check_prompt_brief_size(data_bytes, task):
+    try:
+        brief_bytes = batch_runner.derive_prompt_brief(data_bytes, task)
+    except batch_runner.Halt as h:
+        raise BuildError('PROMPT_BRIEF_DERIVE_FAILED_' + str(h)) from None
+    _require(
+        len(brief_bytes) <= batch_runner.PROMPT_BRIEF_MAX_BYTES
+        and len(brief_bytes.decode('utf-8').splitlines()) <= batch_runner.PROMPT_BRIEF_MAX_LINES,
+        'PROMPT_BRIEF_TOO_LARGE',
+    )
+
+
 def check(repo, prompt_path, runner=subprocess.run):
     """Recheck the must-read closure, then run the standalone validator and the bound governance preflight on the
     exact prompt bytes."""
@@ -797,6 +853,9 @@ def check(repo, prompt_path, runner=subprocess.run):
         if spec['kind'] == 'production':
             batch_runner.verify_preview_binding(repo, spec)
             batch_runner.verify_w2_focused_binding(repo, spec)
+            batch_runner.verify_prompt_brief_binding(repo, spec)
+            if spec.get('prompt_brief') is True:
+                _check_prompt_brief_size(data, task)
             check_preview_contract(data.decode('utf-8'), spec)
             check_auditor_selfcheck(repo, spec, lines, prompt_text=data.decode('utf-8'))
             changed_tests = sorted(p for p in spec['authors']

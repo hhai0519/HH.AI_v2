@@ -304,12 +304,12 @@ def test_g6_fast_unit_job_terminate_poll_and_sweep_n5():
 
     # N5: sweep when ActiveProcesses == 0 returns False and does NOT call TerminateJobObject
     k_clean, _, ev_c, _ = _make_fake_job_kernel32(active_seq=(0,))
-    assert bp._win32_sweep_job_if_active(1001, grace=10, kernel32=k_clean) is False
+    assert bp._win32_sweep_job_if_active(1001, grace=10, kernel32=k_clean) is None
     assert not any(e[0] == "TerminateJobObject" for e in ev_c)
 
     # N5: sweep when ActiveProcesses > 0 terminates and returns True
     k_orp, _, ev_o, _ = _make_fake_job_kernel32(active_seq=(1, 1, 0))
-    assert bp._win32_sweep_job_if_active(1001, grace=10, kernel32=k_orp, clock=clock, sleep_fn=sleep_fn) is True
+    assert bp._win32_sweep_job_if_active(1001, grace=10, kernel32=k_orp, clock=clock, sleep_fn=sleep_fn) == bp.KILL_METHOD_WIN32_JOB_SWEEP
     assert any(e[0] == "TerminateJobObject" for e in ev_o)
 
 
@@ -342,7 +342,7 @@ def test_g6_fast_unit_run_bounded_job_lifecycle_and_base_exc_n3(tmp_path, monkey
         resume_raises=None,
         normal_rc=0,
         term_result=(True, 0, True),
-        sweep_ret=False,
+        sweep_ret=None,
         killer=bp.kill_tree,
         taskkill_detail=(True, 0),
     ):
@@ -411,14 +411,14 @@ def test_g6_fast_unit_run_bounded_job_lifecycle_and_base_exc_n3(tmp_path, monkey
         return res, ev, proc_holder, None
 
     # #3: exact call order with CREATE_SUSPENDED on normal clean exit
-    res3, ev3, _, _ = _run_case(normal_rc=0, sweep_ret=False)
+    res3, ev3, _, _ = _run_case(normal_rc=0, sweep_ret=None)
     assert_child_returncode(res3, 0)
     assert res3.kill_method is None and res3.kill_status == bp.KILL_NOT_NEEDED
     assert [e[0] for e in ev3] == ["create", "Popen", "assign", "resume", "sweep_if_active", "close"]
     assert ev3[1][1] & bp.CREATE_SUSPENDED
 
     # #14 (N5): normal exit with leaked orphan -> kill_method == win32_job_sweep
-    res14, ev14, _, _ = _run_case(normal_rc=0, sweep_ret=True)
+    res14, ev14, _, _ = _run_case(normal_rc=0, sweep_ret=bp.KILL_METHOD_WIN32_JOB_SWEEP)
     assert_child_returncode(res14, 0)
     assert res14.kill_method == bp.KILL_METHOD_WIN32_JOB_SWEEP
     assert [e for e in ev14 if e[0] == "close"] == [("close", 777)]
@@ -498,7 +498,7 @@ def test_g6_fast_unit_run_bounded_job_lifecycle_and_base_exc_n3(tmp_path, monkey
                 "resume": lambda pid: True,
                 "terminate_and_verify": lambda jh, gr: (ev_g.append(("tv", gr)) or (True, 0, True)),
                 "terminate_quick": lambda jh: None,
-                "sweep_if_active": lambda jh, gr: False,
+                "sweep_if_active": lambda jh, gr: None,
                 "close": lambda jh: None,
             },
         )
@@ -515,7 +515,7 @@ def test_g6_fast_unit_run_bounded_job_lifecycle_and_base_exc_n3(tmp_path, monkey
                 "resume": lambda pid: True,
                 "terminate_and_verify": lambda jh, gr: (True, 0, True),
                 "terminate_quick": lambda jh: None,
-                "sweep_if_active": lambda jh, gr: (ev_sg.append(("sw", gr)) or True),
+                "sweep_if_active": lambda jh, gr: (ev_sg.append(("sw", gr)) or bp.KILL_METHOD_WIN32_JOB_SWEEP),
                 "close": lambda jh: None,
             },
         )
@@ -552,7 +552,7 @@ def test_g6_fast_unit_run_bounded_job_lifecycle_and_base_exc_n3(tmp_path, monkey
                 "resume": lambda pid: True,
                 "terminate_and_verify": lambda jh, gr: (True, 0, True),
                 "terminate_quick": lambda jh: None,
-                "sweep_if_active": lambda jh, gr: False,
+                "sweep_if_active": lambda jh, gr: None,
                 "close": lambda jh: None,
             },
         )
@@ -569,7 +569,7 @@ def test_g6_fast_unit_run_bounded_job_lifecycle_and_base_exc_n3(tmp_path, monkey
         "resume": lambda pid: (ev_def.append("resume") or True),
         "terminate_and_verify": lambda jh, gr: (True, 0, True),
         "terminate_quick": lambda jh: None,
-        "sweep_if_active": lambda jh, gr: (ev_def.append("sweep_if_active") or False),
+        "sweep_if_active": lambda jh, gr: (ev_def.append("sweep_if_active") or None),
         "close": lambda jh: ev_def.append("close"),
     }
     with monkeypatch.context() as mp:
@@ -590,7 +590,7 @@ def test_g6_fast_unit_run_bounded_job_lifecycle_and_base_exc_n3(tmp_path, monkey
         "resume": lambda pid: (ev_osnt.append("resume") or True),
         "terminate_and_verify": lambda jh, gr: (True, 0, True),
         "terminate_quick": lambda jh: None,
-        "sweep_if_active": lambda jh, gr: (ev_osnt.append("sweep_if_active") or False),
+        "sweep_if_active": lambda jh, gr: (ev_osnt.append("sweep_if_active") or None),
         "close": lambda jh: ev_osnt.append("close"),
     }
     with monkeypatch.context() as mp:
@@ -658,7 +658,7 @@ def test_g6_fast_unit_job_helpers_branches_and_bounds(monkeypatch):
             bp, "_win32_query_job_active_processes",
             lambda *a, **kw: (_ for _ in ()).throw(AssertionError("must not query when k32 is None")),
         )
-        assert bp._win32_sweep_job_if_active(1001, dll_factory=none_dll) is False
+        assert bp._win32_sweep_job_if_active(1001, dll_factory=none_dll) == bp.KILL_METHOD_WIN32_JOB_SWEEP_QUERY_FAILED
 
     # _win32_assign_process_to_job True and False
     k_a1, _, _, _ = _make_fake_job_kernel32(assign_ok=1)
@@ -753,13 +753,13 @@ def test_g6_fast_unit_job_helpers_branches_and_bounds(monkeypatch):
     ) == (False, None, True)
     assert sleeps_nz == []
 
-    # _win32_sweep_job_if_active: query_ok=0 -> False, active=0 -> False, active=(2, 0) -> True
+    # _win32_sweep_job_if_active: query_ok=0 -> QUERY_FAILED, active=(2, 0) -> SWEEP
     k_sq0, _, ev_sq0, _ = _make_fake_job_kernel32(query_ok=0)
-    assert bp._win32_sweep_job_if_active(1001, kernel32=k_sq0) is False
+    assert bp._win32_sweep_job_if_active(1001, kernel32=k_sq0) == bp.KILL_METHOD_WIN32_JOB_SWEEP_QUERY_FAILED
     assert not any(e[0] == "TerminateJobObject" for e in ev_sq0)
     k_s2, _, ev_s2, _ = _make_fake_job_kernel32(active_seq=(2, 0))
     clk2, slp2, _ = _make_fake_clock_and_sleep()
-    assert bp._win32_sweep_job_if_active(1001, kernel32=k_s2, clock=clk2, sleep_fn=slp2) is True
+    assert bp._win32_sweep_job_if_active(1001, kernel32=k_s2, clock=clk2, sleep_fn=slp2) == bp.KILL_METHOD_WIN32_JOB_SWEEP
     assert [e for e in ev_s2 if e[0] == "TerminateJobObject"] == [("TerminateJobObject", 1001, bp.WIN_JOB_TERMINATE_EXIT_CODE)]
 
     # _default_win32_job_ops keys and terminate_quick
@@ -1819,7 +1819,7 @@ def test_run_bounded_memory_limit_validation_and_posix_prlimit(tmp_path, monkeyp
     monkeypatch.undo()
     # Real child OOM check on current OS (Win32 Job Object or Linux RLIMIT_DATA)
     r_oom = bp.run_bounded(
-        [sys.executable, "-c", "buf = bytearray(128 * 1024 * 1024); print(len(buf))"],
+        [sys.executable, "-c", "import time; time.sleep(0.3); buf = bytearray(128 * 1024 * 1024); print(len(buf))"],
         str(tmp_path), 15.0, merge_stderr=True, memory_limit_bytes=64 * 1024 * 1024,
     )
     assert r_oom.launch_error is None and r_oom.returncode != 0, format_child_output(r_oom)
@@ -1857,7 +1857,7 @@ def test_run_bounded_win32_job_memory_fail_closed_b4(tmp_path, monkeypatch):
         "resume": lambda pid: True,
         "terminate_and_verify": lambda j, g: (True, 0, True),
         "terminate_quick": lambda j: None,
-        "sweep_if_active": lambda j, g: False,
+        "sweep_if_active": lambda j, g: None,
         "close": lambda j: None,
     }
     r1 = bp.run_bounded(
@@ -1896,7 +1896,7 @@ def test_run_bounded_win32_job_memory_fail_closed_b4(tmp_path, monkeypatch):
         "resume": lambda pid: True,
         "terminate_and_verify": lambda j, g: (True, 0, True),
         "terminate_quick": lambda j: None,
-        "sweep_if_active": lambda j, g: False,
+        "sweep_if_active": lambda j, g: None,
         "close": lambda j: closed.append(j),
     }
     killed.clear()
@@ -1950,7 +1950,7 @@ def test_run_bounded_win32_job_memory_fail_closed_b4(tmp_path, monkeypatch):
         "resume": lambda pid: True,
         "terminate_and_verify": lambda j, g: (True, 0, True),
         "terminate_quick": lambda j: None,
-        "sweep_if_active": lambda j, g: False,
+        "sweep_if_active": lambda j, g: None,
         "query_peak_memory": lambda j: 654321,
         "close": lambda j: None,
     }
@@ -1998,3 +1998,86 @@ def test_run_bounded_posix_unsupported_platform(tmp_path, monkeypatch):
         )
         assert r_unsup.returncode is None and r_unsup.launch_error == "MemoryLimitError:UnsupportedPlatform", format_child_output(r_unsup)
         assert r_unsup.timed_out is False and len(killed) == 1
+
+
+def test_td213_nb1_two_threads_partial_open_thread_failure_both_orders():
+    """TD-213 NB1 (P05): 2 target threads with 1 OpenThread returning 0 fails closed in both orders."""
+    for fail_tid in (778, 777):
+        k32, _, ev, err = _make_fake_job_kernel32(threads=((100, 777), (100, 778), (200, 888)))
+
+        def _open_partial(access, inherit, tid, _fail=fail_tid, _ev=ev):
+            _ev.append(("OpenThread", access, inherit, tid))
+            return 0 if tid == _fail else 3000 + tid
+
+        k32.OpenThread = _JobMockFn(_open_partial)
+        assert bp._win32_resume_process_threads(100, kernel32=k32, get_last_error=err) is False
+        opened = [e[3] for e in ev if e[0] == "OpenThread"]
+        resumed = [e[1] for e in ev if e[0] == "ResumeThread"]
+        closed = [e[1] for e in ev if e[0] == "CloseHandle"]
+        if fail_tid == 778:
+            assert opened == [777, 778]
+            assert resumed == [3777]
+            assert closed == [2002, 3777]
+        else:
+            assert opened == [777]
+            assert resumed == []
+            assert closed == [2002]
+
+
+def test_td213_nb2_sweep_four_states_direct_and_run_bounded(tmp_path, monkeypatch):
+    """TD-213 NB2 + N3: distinct None / SWEEP / UNVERIFIED / QUERY_FAILED outcomes."""
+    assert bp.KILL_METHOD_WIN32_JOB_SWEEP_UNVERIFIED == "win32_job_sweep_unverified"
+    assert bp.KILL_METHOD_WIN32_JOB_SWEEP_QUERY_FAILED == "win32_job_sweep_query_failed"
+
+    k_ok0, _, _, _ = _make_fake_job_kernel32(active_seq=(0,))
+    assert bp._win32_sweep_job_if_active(1001, kernel32=k_ok0) is None
+
+    k_qfail, _, ev_qf, _ = _make_fake_job_kernel32(query_ok=0)
+    assert bp._win32_sweep_job_if_active(1001, kernel32=k_qfail) == bp.KILL_METHOD_WIN32_JOB_SWEEP_QUERY_FAILED
+    assert not any(e[0] == "TerminateJobObject" for e in ev_qf)
+
+    k_sw, _, _, _ = _make_fake_job_kernel32(active_seq=(2, 0))
+    clk_sw, slp_sw, _ = _make_fake_clock_and_sleep()
+    assert bp._win32_sweep_job_if_active(1001, kernel32=k_sw, clock=clk_sw, sleep_fn=slp_sw) == bp.KILL_METHOD_WIN32_JOB_SWEEP
+
+    k_unv, _, ev_unv, _ = _make_fake_job_kernel32(active_seq=(2, 1))
+    clk_u, slp_u, _ = _make_fake_clock_and_sleep()
+    assert bp._win32_sweep_job_if_active(1001, grace=0.05, kernel32=k_unv, clock=clk_u, sleep_fn=slp_u) == bp.KILL_METHOD_WIN32_JOB_SWEEP_UNVERIFIED
+    assert any(e[0] == "TerminateJobObject" for e in ev_unv)
+
+    # Also test terminate_ok=0 (TerminateJobObject fails -> ok=False -> UNVERIFIED)
+    k_tf, _, _, _ = _make_fake_job_kernel32(active_seq=(1,), terminate_ok=0)
+    assert bp._win32_sweep_job_if_active(1001, grace=0.05, kernel32=k_tf) == bp.KILL_METHOD_WIN32_JOB_SWEEP_UNVERIFIED
+
+    # run_bounded forwards every non-empty string directly to kill_method (no bool branch)
+    class _SimProc:
+        pid = 4321
+        _handle = 9009
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    monkeypatch.setattr(bp.subprocess, "Popen", lambda *a, **kw: _SimProc())
+    for ret_val, exp_method in (
+        (None, None),
+        (bp.KILL_METHOD_WIN32_JOB_SWEEP, bp.KILL_METHOD_WIN32_JOB_SWEEP),
+        (bp.KILL_METHOD_WIN32_JOB_SWEEP_UNVERIFIED, bp.KILL_METHOD_WIN32_JOB_SWEEP_UNVERIFIED),
+        (bp.KILL_METHOD_WIN32_JOB_SWEEP_QUERY_FAILED, bp.KILL_METHOD_WIN32_JOB_SWEEP_QUERY_FAILED),
+    ):
+        ops = {
+            "create": lambda **kw: 900,
+            "assign": lambda jh, ph: True,
+            "resume": lambda pid: True,
+            "terminate_and_verify": lambda jh, gr: (True, 0, True),
+            "terminate_quick": lambda jh: None,
+            "sweep_if_active": lambda jh, gr, _r=ret_val: _r,
+            "close": lambda jh: None,
+        }
+        res = bp.run_bounded(
+            [sys.executable, "-c", "pass"], str(tmp_path), 10.0,
+            is_windows=True, job_ops=ops,
+        )
+        assert res.returncode == 0 and res.kill_method == exp_method, format_child_output(res)
