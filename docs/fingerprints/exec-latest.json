@@ -1,5 +1,5 @@
 {
-  "base_head": "92bbfa5",
+  "base_head": "4de1219",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -587,16 +587,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 496,
-      "sha256": "8be93c9b6cb7b7d9523f6c243b7c6a563ec4a13a18782e2bfe1ab3fc819d76e3"
+      "lines": 497,
+      "sha256": "7722c1ecec0ae02d2bfdd6855de757b896e0729d4c06669135344318bf25f1e9"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 466,
-      "sha256": "701c2b20400cdf12f0dadd7195571371b8098c46b2263fb2bedac2551f29051d"
+      "lines": 467,
+      "sha256": "2cd9f57f7515e679de7c70cf77a51f8ed295ef65dabcd3632091eda38d007388"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -639,7 +639,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "bdd22eac56b4d9815c1cb013a4e85c15623c367b47d56f2e32fcc891f120e1f6"
+      "sha256": "0d94bed0137d206cc61b42c7057da9d3356e8faedbb2863ddbf4b3fdf6c39c68"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -651,8 +651,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 286,
-      "sha256": "151bbcd0642b5281a8a6e6e0775e6a327377d623f8a48ed09f867cb220acc308"
+      "lines": 290,
+      "sha256": "91da7693d03ff15fbbf08d8a11b0067004151df3ddbdbbc9aa7fa9c4688167f7"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1162,16 +1162,16 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6574,
-      "sha256": "344aec7a9fdf7359c1e30443aa114db30a97cbc114fcfa5a04ea68ff37c245ca"
+      "lines": 6576,
+      "sha256": "109cef9e1c2385fe394db6bd45a02c060eb1eb70eef4cedc0bc26b94c50db27a"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 415,
-      "sha256": "e6b10d61ec8cc687a83141011e9866a817477358b267f9deeb475bd68144a33a"
+      "lines": 728,
+      "sha256": "b8a7b72374e4e63fe2ea8b207a947877227c486563e97087777f5ba0fd6904fc"
     },
     "scripts/anchor.py": {
       "fences": 0,
@@ -1187,8 +1187,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 4428,
-      "sha256": "0929e08bda754af76f1eae537ddc2459c570a30eff0f53411f659c067146c10b"
+      "lines": 4525,
+      "sha256": "2643b5f3e7436562a233b2a44043123faa8d312be6b723866a10defe669ed76b"
     },
     "scripts/audit_packet.py": {
       "fences": 0,
@@ -1255,8 +1255,8 @@
         "# Production negatives; the stop step and code depend on the batch's own step list (see production_negative).",
         "# Git for Windows installer defaults at system scope on the USER machine (B-123a; see the TASKBOARD B-123 row)."
       ],
-      "lines": 1133,
-      "sha256": "adb526747c0d28b4f9a4aec3b6272a3cea3e4558542db6a274a600ac9559dec8"
+      "lines": 1189,
+      "sha256": "8977d1f4ea0bb0875d4a34483383275f955a908d992e442d57c588da64b1eeef"
     },
     "scripts/bounded_process.py": {
       "fences": 0,
@@ -1414,8 +1414,8 @@
         "# Allowlist (fail closed): only state documents under docs/ may go without a focused test set; any other path,",
         "# e.g. shared/*.js, .githooks/*, .gitattributes, pyproject.toml, uv.lock, .nvmrc or skills/**, may run as code."
       ],
-      "lines": 1669,
-      "sha256": "7bce1ff2b35f2fa05d90481a094d1b1a57afeab1ee577e55517c80a8b56b82aa"
+      "lines": 1787,
+      "sha256": "25f39e07e00d0e1a7bddb3e75a2e5a4fd00fa9170912881ce334f15f9d5d3c7d"
     },
     "scripts/dso_verify.py": {
       "fences": 0,
@@ -1596,8 +1596,8 @@
         "# description): the Executor stops, forwards the output verbatim and never repairs the situation itself. Whether a",
         "# new TASK_ID is issued or the USER handles the existing target is decided by the Macro Auditor and the USER."
       ],
-      "lines": 987,
-      "sha256": "555ee613024be83dde4a0aa98c9ddc1923a77261d1549138331275ff36c58811"
+      "lines": 988,
+      "sha256": "04451fdf07b23abad7fff9481b0d75d8e2db2eef51ace0969cfa32a4cc7a6c14"
     },
     "scripts/prompt_intake.py": {
       "fences": 0,
@@ -1761,6 +1761,15 @@
       "lines": 1837,
       "sha256": "9e5849156dce576ef838a98c5fc294bf4d71415e2ef501639a890a38079ac53c"
     },
+    "scripts/tests/test_affected_tests.py": {
+      "fences": 0,
+      "headings": [
+        "# -*- coding: utf-8 -*-",
+        "# ---- Fast unit tests first (TD-153) ----"
+      ],
+      "lines": 1217,
+      "sha256": "ffc0332b3af134813227eecd85cbf523754251537719bbb561d9de1e33eef1bb"
+    },
     "scripts/tests/test_alpha_reply_lines.py": {
       "fences": 0,
       "headings": [
@@ -1795,8 +1804,8 @@
         "# --- Slower Git / CLI / Subprocess Integration Tests ---",
         "# ---- TD-211 / TD-212(c) / B5 / NB2 / NB4 / NB5 tests ----"
       ],
-      "lines": 5086,
-      "sha256": "bc6836e73183561b1c3be7f07609a2a2d7cac0ee3a8ad1cdd06f1635a5a69279"
+      "lines": 5176,
+      "sha256": "23850a86faa3cc9942a18179fdc3f63ece49812bf067c99a5f7259d433e62b95"
     },
     "scripts/tests/test_audit_packet.py": {
       "fences": 0,
@@ -1910,10 +1919,11 @@
         "# --- second opinion on S3-R1 ---------------------------------------------------------------------------",
         "# --- B-123a: HOME/XDG isolation and Git profiles (three kinds of Git subprocess) ---------------------------",
         "# --- second-opinion B01 (B123A R1): winemu must check the repository the tests actually run in --------------",
-        "# --- G5-b2: a prompt that offers the single run command is rehearsed with that command ---------------"
+        "# --- G5-b2: a prompt that offers the single run command is rehearsed with that command ---------------",
+        "# --- Q2 Option A: --winemu-receipt reuses focused result via native w2_focused=False ------------"
       ],
-      "lines": 1591,
-      "sha256": "70c50f340b25594912311f0c71ffb7bd4969f64c09f4a7eda7ea16b954f8ee5e"
+      "lines": 1689,
+      "sha256": "b5a3e6edf6e37b4c56a6647fc7d4b1e21c4d779efa0b575ae3064c4250ec2dfe"
     },
     "scripts/tests/test_bounded_process.py": {
       "fences": 0,
@@ -2143,8 +2153,8 @@
         "# ---- T2c fast unit control ----",
         "# ---- TD-175 + C4 fast unit controls ----"
       ],
-      "lines": 1248,
-      "sha256": "1d2cae8c3cb7f5fa9b0b86cfdf3285545450054d99a9020e5f4e7a17e78f7e36"
+      "lines": 1281,
+      "sha256": "da24e3e910adacd2fcd37d3e24e0aaeefc27f606804b51c0c4366793271e5b94"
     },
     "scripts/tests/test_delivery_pack.py": {
       "fences": 0,
@@ -2219,8 +2229,8 @@
         "# --- TD-134: FINGERPRINT_TOOLS diff_ast_mutate.py ---",
         "# --- TD-136b: FINGERPRINT_TOOLS dso_verify.py ---"
       ],
-      "lines": 2957,
-      "sha256": "ef44143f69fd4c114b23ee7387390c63d1bdedf709fa10b0e16a93be63902330"
+      "lines": 3046,
+      "sha256": "1f184f32a7f354c8e1b92b07395447ed802b2a86d2b1594d5ef5152e28c2426e"
     },
     "scripts/tests/test_draft_precheck_fast.py": {
       "fences": 0,
@@ -2499,8 +2509,8 @@
         "# --- Beta 2 (TD-099): mid-run status replies forbidden from using final fixed signature line ---",
         "# --- TD-207: prompt_brief default True, B1 fallback reason, builder-only size cap, startup_lines --brief --------"
       ],
-      "lines": 1807,
-      "sha256": "b648c475e5002861ea698aed8b0ea166f66bc8a700af8cedf755f301c57ac8b5"
+      "lines": 1809,
+      "sha256": "58d0c76cd624abd60229ccedb6bf4ba5cadded973b162e51310b436812743c57"
     },
     "scripts/tests/test_prompt_intake.py": {
       "fences": 0,
@@ -2790,8 +2800,8 @@
     "scripts/tests/test_td167_docker_history_no_mutants.py": {
       "fences": 0,
       "headings": [],
-      "lines": 574,
-      "sha256": "3a9e7fdc5445f86b245945dc20c4ced6757c19c3e4d67b286951f185850aa8f7"
+      "lines": 579,
+      "sha256": "8c35452d8fb62ab0473a90048bf3038633f57c450fa645c4093dcd9e788c48cd"
     },
     "scripts/tests/test_td184_delivery_pack.py": {
       "fences": 0,
@@ -2822,8 +2832,8 @@
       "headings": [
         "# -*- coding: utf-8 -*-"
       ],
-      "lines": 850,
-      "sha256": "97eda0f67b1ef92dc23de24110318559ad520c2485696823dbead70786b5518d"
+      "lines": 875,
+      "sha256": "ae48f3ca956a067e97826b420984aa13cd163cfdeddda7ed80a7ded424a2ac26"
     },
     "scripts/tests/test_todo_ledger_check.py": {
       "fences": 0,
@@ -2998,7 +3008,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-26T13:24:49Z",
+  "generated_at": "2026-12-27T12:10:28Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

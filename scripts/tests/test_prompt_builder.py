@@ -316,7 +316,7 @@ def test_startup_lines_bind_exact_bytes_and_paths(tmp_path, repo):
 STARTUP_FAILURE_EXPECTED = (
     "命令失敗（任何非 0 退出碼，含 S1 TARGET_EXISTS）則停止並原樣回報輸出，不得重試或修改命令，"
     "不得讀取 .git 內任何檔案，不得刪除、移動、改名或重建任何檔案，也不得執行任何其他命令；"
-    "回覆最後一行逐字為「以上是 Antigravity IDE Agent 的回覆。」")
+    "僅最終完結回覆最後一行逐字為「以上是 Antigravity IDE Agent 的回覆。」（中途進度訊息不得使用此署名行）")
 
 
 def test_startup_intake_failure_rule_is_fixed_and_forbids_repair(tmp_path, repo):
@@ -1474,7 +1474,9 @@ def test_g5b2_run_protocol_text_is_one_fixed_table_with_conditional_rows():
     assert '（這種情形只准一次）' in resume
     second = [line for line in update if line.startswith('2.')][0]
     assert '（這種情形只准一次）' in second and 'exit code 為 5，不是失敗' in second
-    assert sum('再執行一次第一個命令' in line for line in update) == 2
+    assert '在同一輪直接執行第一個命令一次，不要先回覆或等待確認' in second
+    assert '請立即再次執行第一個命令' in second
+    assert sum('第一個命令' in line for line in update) >= 3
     assert any('對 run 本身以本表為準' in line for line in plain)
     # an IDE that keeps showing a finished command as running: one read-only check after about four hours, never a kill
     assert '約 4 小時' in resume and '不得中止它' in resume

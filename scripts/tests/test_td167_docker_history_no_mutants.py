@@ -474,6 +474,8 @@ def test_fast_unit_td165_no_mutants_verified_ok_parity_gate1_and_dso_pack(
     # dso-pack --run-dual-dso-verify passes with NO_MUTANTS
     dp_stage = tmp_path / "dp_stage"
     dp_stage.mkdir()
+    dp_ar = tmp_path / "dp_affected_receipt.json"
+    dp_ar.write_bytes(b"{}\n")
     with monkeypatch.context() as mp_dp:
         mp_dp.setattr(ap, "_run_git_bounded", lambda r, a, timeout=120.0: ("1" * 40 + "\n").encode())
         mp_dp.setattr(ap, "validate_external_dir", lambda p, forb, lbl="dir": Path(p).resolve())
@@ -483,11 +485,14 @@ def test_fast_unit_td165_no_mutants_verified_ok_parity_gate1_and_dso_pack(
         mp_dp.setattr(ap, "evaluate_d5_eligibility", lambda *a, **kw: {"eligible": True, "reasons": [], "so_cadence_check": "SO_RESPONSIBILITY_EVERY_5TH"})
         mp_dp.setattr(ap, "check_test_order_fast_first", lambda *a, **kw: {"status": "PASS", "checked_files": 0})
         mp_dp.setattr(ap, "validate_docker_image_ref", lambda r: {"ref": valid_ref, "repo_digest": None, "image_id": valid_ref})
+        mp_dp.setattr(ap.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "2" * 40)
+        mp_dp.setattr(ap.affected_tests, "verify_affected_receipt", lambda *a, **kw: {"status": "PASS", "scope": "NO_EFFECT", "base_oid": "1" * 40, "author_tree_oid": "2" * 40, "tests_total": 0})
         mp_dp.setattr(ap, "_run_host_dso_verify", lambda **kw: dict(res_nm))
         mp_dp.setattr(ap, "_run_docker_dso_verify", lambda **kw: dict(res_nm))
         ns_dp = ap.build_parser().parse_args([
             "dso-pack", "--repo", str(fake_repo), "--task-id", "T-NM", "--stage-dir", str(dp_stage),
-            "--changed-files", "docs/X.md", "--out-zip", str(tmp_path / "dp.zip"), "--allow-not-run-platform",
+            "--changed-files", "docs/X.md", "--affected-receipt", str(dp_ar),
+            "--out-zip", str(tmp_path / "dp.zip"), "--allow-not-run-platform",
             "--run-dual-dso-verify", "--docker-image", valid_ref,
         ])
         rep_dp = ap._dso_pack_exec(ns_dp)

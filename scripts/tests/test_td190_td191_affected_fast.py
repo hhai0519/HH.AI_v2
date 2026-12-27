@@ -140,11 +140,21 @@ def test_td195_cleanup_error_does_not_mask_primary_result(tmp_path: Path, monkey
         raise PermissionError("locked by antivirus")
 
     try:
-        monkeypatch.setattr(af.bounded_process, "run_bounded", lambda *a, **kw: types.SimpleNamespace(stdout=b"ok", timed_out=False, launch_error=None, returncode=0))
+        def _fake_rb_pass(cmd, *a, **kw):
+            jp = Path(cmd[cmd.index("--junitxml") + 1])
+            jp.parent.mkdir(parents=True, exist_ok=True)
+            jp.write_text('<?xml version="1.0" encoding="utf-8"?><testsuite tests="1" failures="0" errors="0" skipped="0"><testcase classname="scripts.tests.test_pass" name="test_ok"/></testsuite>', encoding="utf-8", newline="\n")
+            return types.SimpleNamespace(stdout=b"ok", timed_out=False, launch_error=None, returncode=0)
+        monkeypatch.setattr(af.bounded_process, "run_bounded", _fake_rb_pass)
         r_pass = af.run_affected_tests(syn, ["scripts/tests/test_pass.py"], timeout=30.0, temp_parent=tmp_path, cleanup_fn=_boom_clean)
         assert r_pass["status"] == "PASS" and r_pass["rc"] == 0 and r_pass["cleanup_error"] == "PermissionError: locked by antivirus"
 
-        monkeypatch.setattr(af.bounded_process, "run_bounded", lambda *a, **kw: types.SimpleNamespace(stdout=b"fail", timed_out=False, launch_error=None, returncode=1))
+        def _fake_rb_fail(cmd, *a, **kw):
+            jp = Path(cmd[cmd.index("--junitxml") + 1])
+            jp.parent.mkdir(parents=True, exist_ok=True)
+            jp.write_text('<?xml version="1.0" encoding="utf-8"?><testsuite tests="1" failures="1" errors="0" skipped="0"><testcase classname="scripts.tests.test_pass" name="test_ok"><failure message="x"/></testcase></testsuite>', encoding="utf-8", newline="\n")
+            return types.SimpleNamespace(stdout=b"fail", timed_out=False, launch_error=None, returncode=1)
+        monkeypatch.setattr(af.bounded_process, "run_bounded", _fake_rb_fail)
         r_fail = af.run_affected_tests(syn, ["scripts/tests/test_pass.py"], timeout=30.0, temp_parent=tmp_path, cleanup_fn=_boom_clean)
         assert r_fail["status"] == "FAIL" and r_fail["reason_code"] == "AFFECTED_TESTS_FAILED" and r_fail["rc"] == 1
         assert "PermissionError" in str(r_fail["cleanup_error"])
@@ -169,10 +179,10 @@ def test_td195_cleanup_error_does_not_mask_primary_result(tmp_path: Path, monkey
 
 
 def test_td195_execution_record_mapping_and_gov_negative_controls(tmp_path: Path) -> None:
-    """TD-195 A4 + C4: execution-record.json maps narrowly; C4 AST subset check catches omissions; gov JSON negative controls."""
+    """TD-195 A4 + C4: execution-record.json is GENERATED (NO_EFFECT in selector); C4 AST subset check guards mapping."""
     er_sel = af.select_affected_tests(REPO_ROOT, ["docs/governance/execution-record.json"])
-    assert er_sel["status"] == "APPLICABLE"
-    assert er_sel["selected_files"] == ["scripts/tests/test_check_consistency.py", "scripts/tests/test_execution_record.py"]
+    assert er_sel["status"] == "NO_EFFECT" and er_sel["scope"] == "NO_EFFECT"
+    assert {"scripts/tests/test_check_consistency.py", "scripts/tests/test_execution_record.py"} <= set(af.DOC_TO_REAL_REPO_TESTS["docs/governance/execution-record.json"])
 
     # C4: All real-repo readers of docs/governance/execution-record.json MUST be a subset of DOC_TO_REAL_REPO_TESTS mapping
     real_readers = af.find_real_repo_governance_readers(REPO_ROOT)
@@ -255,25 +265,18 @@ def test_td195_estimate_duration_and_invalid_timings_fail_closed(tmp_path: Path,
     assert r_syn["status"] == "FAIL" and r_syn["reason_code"] == "AFFECTED_SELECT_SYNTAX_ERROR" and r_syn["rc"] == 2
 
     r_na_u = af.run_affected_tests(syn_med, ["docs/HANDOVER.md"])
-    assert r_na_u["status"] == "NOT_APPLICABLE_NO_AFFECTED" and r_na_u["uncalibrated_count"] == 0
+    assert r_na_u["status"] == "PASS" and r_na_u["scope"] == "NO_EFFECT" and r_na_u["reason_code"] == "NO_EFFECT" and r_na_u["uncalibrated_count"] == 0
 
-    with monkeypatch.context() as mp_ratio:
-        mp_ratio.setattr(af.bounded_process, "run_bounded", lambda *a, **kw: types.SimpleNamespace(stdout=b"", timed_out=False, launch_error=None, returncode=0))
-        r_ratio1 = af.run_affected_tests(syn_missing, ["scripts/tests/test_ok.py"], timeout=1.111, max_budget_ratio=1.0, temp_parent=tmp_path)
-        assert r_ratio1["budget_sec"] == 1.111
-        r_round = af.run_affected_tests(syn_missing, ["scripts/tests/test_ok.py"], timeout=1.111, max_budget_ratio=0.1, temp_parent=tmp_path)
-        assert r_round["budget_sec"] == 0.111
-
+    assert af.compute_dynamic_timeout_sec(10.0, scope="AFFECTED") == 50.0
+    assert af.compute_dynamic_timeout_sec(5000.0, scope="AFFECTED") == af.DEFAULT_TIMEOUT_CAP_SEC
+    assert af.compute_dynamic_timeout_sec(5000.0, scope="FULL") == af.DEFAULT_FULL_TIMEOUT_CAP_SEC
     for bad_to in (0, -1.0, True, float("nan"), float("inf")):
         with pytest.raises(ValueError):
             af.run_affected_tests(syn_missing, ["scripts/tests/test_ok.py"], timeout=bad_to)
-    for bad_ratio in (0.0, -0.5, 1.5, True, float("nan")):
-        with pytest.raises(ValueError):
-            af.run_affected_tests(syn_missing, ["scripts/tests/test_ok.py"], timeout=30.0, max_budget_ratio=bad_ratio)
 
 
 def test_td195_over_budget_skips_with_distinct_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """TD-195 A6: Over-budget returns NOT_APPLICABLE_OVER_BUDGET (rc=0, never PASS) without launching pytest."""
+    """B3: Dynamic timeout replaces 300s/60% over-budget skip; heavy selection runs instead of skipping."""
     syn = _make_min_repo(tmp_path / "over_b", {"test_heavy.py": "def test_h():\n    assert True\n"})
     (syn / "scripts" / "gate4_timings.json").write_text(
         json.dumps({"files": {"scripts/tests/test_heavy.py": 180.1}}),
@@ -281,19 +284,24 @@ def test_td195_over_budget_skips_with_distinct_status(tmp_path: Path, monkeypatc
         newline="\n",
     )
     rb_calls: list[list[str]] = []
-    monkeypatch.setattr(af.bounded_process, "run_bounded", lambda cmd, *a, **kw: rb_calls.append(cmd))
 
-    r_over = af.run_affected_tests(syn, ["scripts/tests/test_heavy.py"], timeout=300.0)
-    assert r_over["status"] == "NOT_APPLICABLE_OVER_BUDGET"
-    assert r_over["reason_code"] == "NOT_APPLICABLE_OVER_BUDGET"
-    assert r_over["rc"] == 0 and r_over["timed_out"] is False
-    assert r_over["selected_files"] == ["scripts/tests/test_heavy.py"]
-    assert r_over["estimated_sec"] == 180.1 and r_over["budget_sec"] == 180.0
-    assert r_over["cleanup_error"] is None and rb_calls == []
+    def _fake_rb(cmd, *a, **kw):
+        rb_calls.append(cmd)
+        jp = Path(cmd[cmd.index("--junitxml") + 1])
+        jp.parent.mkdir(parents=True, exist_ok=True)
+        jp.write_text('<?xml version="1.0" encoding="utf-8"?><testsuite tests="1" failures="0" errors="0" skipped="0"><testcase classname="scripts.tests.test_heavy" name="test_h"/></testsuite>', encoding="utf-8", newline="\n")
+        return types.SimpleNamespace(stdout=b"ok", timed_out=False, launch_error=None, returncode=0)
+
+    monkeypatch.setattr(af.bounded_process, "run_bounded", _fake_rb)
+    r_dyn = af.run_affected_tests(syn, ["scripts/tests/test_heavy.py"], timeout=None)
+    assert r_dyn["status"] == "PASS" and r_dyn["rc"] == 0 and len(rb_calls) == 1
+    assert r_dyn["estimated_sec"] == 180.1 and r_dyn["timeout_sec"] == 390.2
+    r_exp = af.run_affected_tests(syn, ["scripts/tests/test_heavy.py"], timeout=300.0)
+    assert r_exp["status"] == "PASS" and r_exp["timeout_sec"] == 300.0 and len(rb_calls) == 2
 
 
 def test_td195_under_budget_failing_test_still_fails(tmp_path: Path) -> None:
-    """TD-195 A7: Under-budget (<= 0.6 * timeout) failing test MUST still execute and FAIL."""
+    """B3: Failing test under timeout MUST still execute and FAIL."""
     syn = _make_min_repo(tmp_path / "under_b", {"test_bad.py": "def test_bad():\n    assert False\n"})
     (syn / "scripts" / "gate4_timings.json").write_text(
         json.dumps({"files": {"scripts/tests/test_bad.py": 180.0}}),
@@ -302,33 +310,32 @@ def test_td195_under_budget_failing_test_still_fails(tmp_path: Path) -> None:
     )
     r_under = af.run_affected_tests(syn, ["scripts/tests/test_bad.py"], timeout=300.0, temp_parent=tmp_path)
     assert r_under["status"] == "FAIL" and r_under["reason_code"] == "AFFECTED_TESTS_FAILED" and r_under["rc"] == 1
-    assert r_under["estimated_sec"] == 180.0 and r_under["budget_sec"] == 180.0 and r_under["cleanup_error"] is None
+    assert r_under["estimated_sec"] == 180.0 and r_under["timeout_sec"] == 300.0 and r_under["cleanup_error"] is None
 
 
 def test_td195_draft_precheck_over_budget_still_runs_verify_all_and_cli_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """TD-195 A8 + C5: draft_precheck forwards --affected-timeout, stops on TIMINGS_FILE_INVALID, continues to verify_all on OVER_BUDGET."""
+    """NB5: draft_precheck skips redundant run_affected_tests without receipt, fails closed on bad receipt, forwards --affected-timeout."""
     work = tmp_path / "w_dp"
     (work / "candclone" / "scripts" / "tests").mkdir(parents=True)
     (work / "candclone" / "scripts" / "tests" / "test_ok.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8", newline="\n")
     (work / "plan.json").write_text('{"allowed_paths": ["scripts/tests/test_ok.py"]}', encoding="utf-8", newline="\n")
 
-    # 1. C5 caller-level: corrupt gate4_timings.json inside candclone -> DraftError('TIMINGS_FILE_INVALID'), verify_all NOT called
-    (work / "candclone" / "scripts" / "gate4_timings.json").write_bytes(b"{corrupt")
     v_calls = {"base": 0, "cand": 0}
     monkeypatch.setattr(q2, "assert_baseclone", lambda *a, **kw: "t" * 40)
     monkeypatch.setattr(q2, "_build_verify_all_env", lambda *a, **kw: {})
     monkeypatch.setattr(q2, "_run_or_load_base_verify", lambda *a, **kw: v_calls.__setitem__("base", v_calls["base"] + 1) or (0, {"FAIL_IDS": [], "FAILED_GATES": [], "LOG_SHA256": "a"}, {"status": "HIT"}))
     monkeypatch.setattr(q2, "_run_verify_clone", lambda *a, **kw: v_calls.__setitem__("cand", v_calls["cand"] + 1) or (0, {"FAIL_IDS": [], "FAILED_GATES": [], "LOG_SHA256": "b"}, None))
     monkeypatch.setattr(q2, "classify_base_candidate", lambda *a, **kw: "VERIFY_ALL_PASS")
+    monkeypatch.setattr(q2.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "c" * 40)
 
-    with pytest.raises(q2.DraftError, match="TIMINGS_FILE_INVALID"):
-        q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path)
+    # 1. Missing receipt passed explicitly -> fails closed before Gate 4
+    with pytest.raises(q2.DraftError, match="AFFECTED_RECEIPT_MISSING"):
+        q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=str(tmp_path / "nope.json"))
     assert v_calls == {"base": 0, "cand": 0}
 
-    # 2. Q2(c)#4: valid timings over budget -> NOT_APPLICABLE_OVER_BUDGET continues and calls BOTH base & cand verify_all
-    (work / "candclone" / "scripts" / "gate4_timings.json").write_text(json.dumps({"files": {"scripts/tests/test_ok.py": 250.0}}), encoding="utf-8", newline="\n")
+    # 2. No receipt -> COVERED_BY_FULL_VERIFY_ALL continues and calls both base & cand verify_all
     det, _ = q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_timeout=300.0)
-    assert det["AFFECTED_FAST"]["status"] == "NOT_APPLICABLE_OVER_BUDGET"
+    assert det["AFFECTED_FAST"]["status"] == "PASS" and det["AFFECTED_FAST"]["reason_code"] == "COVERED_BY_FULL_VERIFY_ALL"
     assert v_calls == {"base": 1, "cand": 1}
 
     # 3. CLI --affected-timeout validation & forwarding through execute() -> _run_base_diff_verify_all
@@ -363,10 +370,10 @@ def test_td195_draft_precheck_over_budget_still_runs_verify_all_and_cli_timeout(
 
 
 def test_td195_gate1_unified_affected_timeout_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """TD-195 A9 + C3 + C5: gate1 --affected-timeout default=300, C3 NOT_APPLICABLE_OVER_BUDGET reason_code, C5 TIMINGS_FILE_INVALID."""
+    """B3: gate1 --affected-timeout defaults to None (dynamic), fails closed on TIMINGS_FILE_INVALID, continues on PASS."""
     parser = ap.build_parser()
     ns_def = parser.parse_args(["gate1", "--mode", "full", "--task-id", "T1"])
-    assert ns_def.affected_timeout == af.DEFAULT_AFFECTED_TIMEOUT_SEC == 300.0
+    assert ns_def.affected_timeout is None
     ns_ov = parser.parse_args(["gate1", "--mode", "full", "--task-id", "T1", "--affected-timeout", "123"])
     assert ns_ov.affected_timeout == 123.0
 
@@ -386,6 +393,7 @@ def test_td195_gate1_unified_affected_timeout_cli(tmp_path: Path, monkeypatch: p
 
     monkeypatch.setattr(ap, "_is_windows", lambda: False)
     monkeypatch.setattr(ap, "_run_git_bounded", lambda r, a, timeout=120.0: ("b" * 40 + "\n").encode("utf-8"))
+    monkeypatch.setattr(ap.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "c" * 40)
 
     def _fake_clone(rp, dst, td, fc, det, extra_args=()):
         shutil.copytree(rp, dst)
@@ -420,11 +428,11 @@ def test_td195_gate1_unified_affected_timeout_cli(tmp_path: Path, monkeypatch: p
     assert af_chk_corrupt["status"] == "FAIL" and af_chk_corrupt["reason_code"] == "TIMINGS_FILE_INVALID"
     assert ablate_calls["n"] == 0 and seen_preflight_fast_to[-1] == (ap.DEFAULT_PYTEST_TIMEOUT, 146)
 
-    # 2. C3: over-budget -> affected_fast reason_code == NOT_APPLICABLE_OVER_BUDGET (NOT 'PASS') and continues to ablate
+    # 2. Heavy timing runs dynamically instead of skipping, emits PASS and continues to ablate
     (repo_d / "scripts" / "gate4_timings.json").write_text(json.dumps({"files": {"scripts/tests/test_ok.py": 250.0}}), encoding="utf-8", newline="\n")
     rep_ob = ap._gate1_exec(ns_bad)
     af_chk_ob = next(c for c in rep_ob["checks"] if c["name"] == "affected_fast")
-    assert rep_ob["exit_code"] == 0 and af_chk_ob["status"] == "PASS" and af_chk_ob["reason_code"] == "NOT_APPLICABLE_OVER_BUDGET"
+    assert rep_ob["exit_code"] == 0 and af_chk_ob["status"] == "PASS" and af_chk_ob["reason_code"] == "PASS"
     assert ablate_calls["n"] == 1
 
     # 2b. Minimal Namespace without optional defaults relies on _gate1_exec base_ns.update(...)
@@ -461,28 +469,29 @@ def test_a8_draft_precheck_q2_option1_and_e17_negative_controls(tmp_path: Path, 
     monkeypatch.setattr(q2, "_run_verify_clone", lambda *a, **kw: calls.__setitem__("cand", calls["cand"] + 1) or (0, {"FAIL_IDS": [], "FAILED_GATES": [], "LOG_SHA256": "b"}, None))
     monkeypatch.setattr(q2, "classify_base_candidate", lambda *a, **kw: "VERIFY_ALL_PASS")
 
-    # Case 1: FAIL stops before Gate 4
-    monkeypatch.setattr(q2.affected_tests, "run_affected_tests", lambda root, cp, **kw: calls["af"].append((cp, kw["timeout"])) or {"status": "FAIL", "reason_code": "AFFECTED_TESTS_FAILED", "selected_files": ["x.py"]})
-    with pytest.raises(q2.DraftError) as ei:
-        q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path)
-    assert "AFFECTED_TESTS_FAILED" in str(ei.value) and calls["base"] == 0 and calls["cand"] == 0
-    assert calls["af"][0] == (["scripts/affected_tests.py"], af.DEFAULT_AFFECTED_TIMEOUT_SEC)
-    assert "DRAFT_PRECHECK AFFECTED_FAST selected=1" in capsys.readouterr().out
+    # Case 1: invalid/missing receipt stops before Gate 4
+    monkeypatch.setattr(q2.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "c" * 40)
+    monkeypatch.setattr(q2.affected_tests, "verify_affected_receipt", lambda *a, **kw: (_ for _ in ()).throw(af.AffectedSelectError("AFFECTED_RECEIPT_NOT_PASS", "FAIL")))
+    with pytest.raises(q2.DraftError, match="AFFECTED_RECEIPT_NOT_PASS"):
+        q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=str(tmp_path / "r.json"))
+    assert calls["base"] == 0 and calls["cand"] == 0
 
-    # Case 2: PASS / NOT_APPLICABLE_* all continue to Gate 4 (E17 negative control), forwarding explicit changed_paths & timeout
-    for idx, st_val in enumerate(("PASS", "NOT_APPLICABLE_NO_AFFECTED", "NOT_APPLICABLE_GLOBAL"), 1):
-        monkeypatch.setattr(q2.affected_tests, "run_affected_tests", lambda root, cp, _s=st_val, **kw: calls["af"].append((cp, kw["timeout"])) or {"status": _s, "reason_code": _s, "selected_files": []})
-        det, _ = q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, changed_paths=["a.py"], affected_timeout=45.0)
-        assert det["AFFECTED_FAST"]["status"] == st_val and calls["base"] == idx and calls["cand"] == idx
-        assert calls["af"][-1] == (["a.py"], 45.0)
+    # Case 2: valid receipt -> REUSED_RECEIPT continues to Gate 4; no receipt -> COVERED_BY_FULL_VERIFY_ALL continues
+    rec_p = tmp_path / "r_ok.json"
+    rec_p.write_text("{}", encoding="utf-8", newline="\n")
+    monkeypatch.setattr(q2.affected_tests, "verify_affected_receipt", lambda *a, **kw: {"status": "PASS", "scope": "AFFECTED", "selected_files": ["x.py"]})
+    det_re, _ = q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=str(rec_p))
+    assert det_re["AFFECTED_FAST"]["status"] == "PASS" and det_re["AFFECTED_FAST"]["reason_code"] == "REUSED_RECEIPT"
+    assert calls["base"] == 1 and calls["cand"] == 1
+    assert "status=REUSED_RECEIPT scope=AFFECTED selected=1" in capsys.readouterr().out
 
-    # Case 3: Absent plan.json still invokes run_affected_tests with [] and proceeds; absent scripts/tests dir skips cleanly
+    # Case 3: Absent plan.json still proceeds (COVERED_BY_FULL_VERIFY_ALL); absent scripts/tests dir skips cleanly (NO_EFFECT)
     (work / "plan.json").unlink()
     det_no_plan, _ = q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path)
-    assert calls["af"][-1][0] == [] and det_no_plan["AFFECTED_FAST"]["status"] == "NOT_APPLICABLE_GLOBAL"
+    assert det_no_plan["AFFECTED_FAST"]["status"] == "PASS" and det_no_plan["AFFECTED_FAST"]["reason_code"] == "COVERED_BY_FULL_VERIFY_ALL"
     (work / "candclone" / "scripts" / "tests").rmdir()
     det_no_tests, _ = q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path)
-    assert det_no_tests["AFFECTED_FAST"]["status"] == "NOT_APPLICABLE_NO_AFFECTED"
+    assert det_no_tests["AFFECTED_FAST"]["status"] == "PASS" and det_no_tests["AFFECTED_FAST"]["scope"] == "NO_EFFECT"
 
     # Case 4: execute() uses named _stage_entry(state, 'base_diff_verify_all') for SIX_STEPS_PASS vs BASE_EQUIVALENT_NONZERO
     exec_work = tmp_path / "exec_w"
@@ -522,6 +531,7 @@ def test_a9_gate1_n3_no_hardlinks_and_e17_negative_controls(tmp_path: Path, monk
 
     monkeypatch.setattr(ap, "_is_windows", lambda: False)
     monkeypatch.setattr(ap, "_run_git_bounded", lambda r, a, timeout=120.0: rec["git_cmds"].append(a) or ("b" * 40 + "\n").encode("utf-8"))
+    monkeypatch.setattr(ap.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "c" * 40)
     monkeypatch.setattr(ap, "_clone_isolated", lambda rp, dst, td, fc, det, extra_args=(): rec["clones"].append(extra_args))
     monkeypatch.setattr(ap, "validate_external_dir", lambda p, forb, lbl="dir": Path(p).resolve())
     monkeypatch.setattr(ap, "ensure_safe_temp_dir", lambda td, forb, max_rel_len=146: (td_d, {}))
@@ -563,17 +573,19 @@ def test_a9_gate1_n3_no_hardlinks_and_e17_negative_controls(tmp_path: Path, monk
     assert direct_af["elapsed_sec"] == 0.123 and direct_af["overall_status"] == "PASS" and direct_af["exit_code"] == 0
     monkeypatch.setattr(ap.time, "monotonic", orig_mono)
 
-    # Empty patch skips git apply; PASS and NOT_APPLICABLE_* continue into ablate
+    # Empty patch skips git apply; PASS continues into ablate; non-PASS fails closed
     patch_p.write_text("", encoding="utf-8", newline="\n")
     rec["git_cmds"].clear()
-    for st_val in ("PASS", "NOT_APPLICABLE_NO_AFFECTED"):
-        monkeypatch.setattr(ap.affected_tests, "run_affected_tests", lambda wc, cp, _s=st_val, **kw: {"status": _s, "reason_code": "OK" if _s == "PASS" else _s})
-        rep_ok = ap._gate1_exec(ns)
-        assert rep_ok["exit_code"] == 0 and any(
-            c["name"] == "affected_fast" and c["status"] == "PASS" and c["reason_code"] == st_val
-            for c in rep_ok["checks"]
-        )
-    assert not any(c[0] == "apply" for c in rec["git_cmds"]) and rec["ablate"] == 2
+    monkeypatch.setattr(ap.affected_tests, "run_affected_tests", lambda wc, cp, **kw: {"status": "PASS", "reason_code": "OK"})
+    rep_ok = ap._gate1_exec(ns)
+    assert rep_ok["exit_code"] == 0 and any(
+        c["name"] == "affected_fast" and c["status"] == "PASS" and c["reason_code"] == "PASS"
+        for c in rep_ok["checks"]
+    )
+    assert not any(c[0] == "apply" for c in rec["git_cmds"]) and rec["ablate"] == 1
+    monkeypatch.setattr(ap.affected_tests, "run_affected_tests", lambda wc, cp, **kw: {"status": "NOT_APPLICABLE_NO_AFFECTED", "reason_code": "NOT_APPLICABLE_NO_AFFECTED"})
+    rep_na_fail = ap._gate1_exec(ns)
+    assert rep_na_fail["exit_code"] == 1 and rep_na_fail["overall_status"] == "NOT_APPLICABLE_NO_AFFECTED" and rec["ablate"] == 1
 
     # plan=None (with patch set) & patch=None both skip affected_fast cleanly
     orig_plan = ns.plan
@@ -694,10 +706,11 @@ def test_a3_a4_ast_literal_count_guard_and_real_repo_clean(tmp_path: Path) -> No
 
 
 def test_a5_a6_a7_first_layer_exact_sets_global_bypass_and_syntax_fail(tmp_path: Path) -> None:
-    """A5/A6/A7: Synthetic import/syntax checks first, then exact layer-1 sets on REPO_ROOT."""
+    """B1/NB6: Synthetic import/syntax checks first, then core-subset & NB6 R1 3-mock regression on REPO_ROOT."""
     for gp in af.GLOBAL_AFFECTED_BYPASS_PATHS:
         g_res = af.select_affected_tests(REPO_ROOT, [gp, "scripts/draft_precheck.py"])
-        assert g_res == {"schema_version": 1, "status": "NOT_APPLICABLE_GLOBAL", "reason": gp, "selected_files": []}
+        assert g_res["status"] == "ESCALATE_FULL_SUITE" and g_res["scope"] == "FULL" and g_res["reason"] == f"GLOBAL_PATH:{gp}"
+        assert "scripts/tests/test_affected_tests.py" in g_res["selected_files"]
 
     bad = _make_min_repo(tmp_path / "bad_syn", {"test_broken.py": "def oops(:\n"})
     with pytest.raises(af.AffectedSelectError) as ei:
@@ -720,12 +733,14 @@ def test_a5_a6_a7_first_layer_exact_sets_global_bypass_and_syntax_fail(tmp_path:
     ]
 
     s1 = af.select_affected_tests(REPO_ROOT, ["./docs/governance/s1-registry.json", "docs\\TASKBOARD.md", "   ", "scripts/tests/test_missing_xyz.py", "scripts/tests/helper.py"])
-    assert s1["schema_version"] == 1 and s1["status"] == "APPLICABLE" and s1["selected_files"] == [
+    assert s1["schema_version"] == 1 and s1["status"] == "APPLICABLE"
+    assert {
         "scripts/tests/test_cap_count.py",
         "scripts/tests/test_check_consistency.py",
         "scripts/tests/test_draft_precheck.py",
         "scripts/tests/test_s1_registry.py",
-    ]
+    } <= set(s1["selected_files"])
+    assert "scripts/tests/test_batch_runner.py" not in s1["selected_files"]
     vp_path = "scripts/" + "verification" + "_primitives.py"
     s2 = af.select_affected_tests(REPO_ROOT, [vp_path])
     expected_s2_core = {
@@ -760,7 +775,16 @@ def test_a5_a6_a7_first_layer_exact_sets_global_bypass_and_syntax_fail(tmp_path:
     assert "scripts/tests/test_governance_preflight.py" in s_other_gov["selected_files"]
 
     na = af.select_affected_tests(REPO_ROOT, ["docs/HANDOVER.md"])
-    assert na == {"schema_version": 1, "status": "NOT_APPLICABLE_NO_AFFECTED", "reason": "no_selected_tests", "selected_files": []}
+    assert na == {"schema_version": 1, "status": "NO_EFFECT", "scope": "NO_EFFECT", "reason": "exact_no_effect_allowlist", "escalation_reason": None, "selected_files": []}
+
+    # NB6: batch_runner.py multi-hop & string-ref selection must catch all 3 R1 missed mocks
+    nb6 = af.select_affected_tests(REPO_ROOT, ["scripts/batch_runner.py"])
+    assert nb6["status"] == "APPLICABLE"
+    assert {
+        "scripts/tests/test_delivery_pack_r1.py",
+        "scripts/tests/test_delivery_pack_r2.py",
+        "scripts/tests/test_prompt_manifest.py",
+    } <= set(nb6["selected_files"])
 
 
 def test_a10_a11_cmd_env_n4_importers_and_n3_timeout_cleanup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -793,7 +817,7 @@ def test_a10_a11_cmd_env_n4_importers_and_n3_timeout_cleanup(tmp_path: Path, mon
 
     af._default_cleanup(tmp_path / "already_gone_xyz")
     r_na = af.run_affected_tests(syn, ["docs/HANDOVER.md"])
-    assert {k: r_na[k] for k in ("status", "reason_code", "rc", "timed_out", "selected_files")} == {"status": "NOT_APPLICABLE_NO_AFFECTED", "reason_code": "NOT_APPLICABLE_NO_AFFECTED", "rc": 0, "timed_out": False, "selected_files": []}
+    assert {k: r_na[k] for k in ("status", "scope", "reason_code", "rc", "timed_out", "selected_files")} == {"status": "PASS", "scope": "NO_EFFECT", "reason_code": "NO_EFFECT", "rc": 0, "timed_out": False, "selected_files": []}
 
     # Fast monkeypatched run_bounded check for merge_stderr=True and nested/existing log_path
     seen_kw: dict = {}
@@ -807,9 +831,9 @@ def test_a10_a11_cmd_env_n4_importers_and_n3_timeout_cleanup(tmp_path: Path, mon
         assert seen_kw["merge_stderr"] is True and log_spy.is_file()
         af.run_affected_tests(syn, ["scripts/tests/test_pass.py"], log_path=log_spy)
 
-    # N4 real repo test-to-test importers
+    # N4 real repo test-to-test importers (TD-199: core subset, never exact repo-wide list)
     n4_pb = af.select_affected_tests(REPO_ROOT, ["scripts/tests/test_prompt_builder.py"])
-    assert n4_pb["selected_files"] == [
+    assert {
         "scripts/tests/test_candidate_check.py",
         "scripts/tests/test_delivery_pack.py",
         "scripts/tests/test_delivery_pack_r1.py",
@@ -817,19 +841,20 @@ def test_a10_a11_cmd_env_n4_importers_and_n3_timeout_cleanup(tmp_path: Path, mon
         "scripts/tests/test_prompt_builder.py",
         "scripts/tests/test_reply_check.py",
         "scripts/tests/test_w2_focused_callsites.py",
-    ]
+    } <= set(n4_pb["selected_files"])
+    assert "scripts/tests/test_cap_count.py" not in n4_pb["selected_files"]
     n4_rc = af.select_affected_tests(REPO_ROOT, ["scripts/tests/test_reply_check.py"])
-    assert n4_rc["selected_files"] == [
+    assert {
         "scripts/tests/test_alpha_reply_lines.py",
         "scripts/tests/test_reply_check.py",
         "scripts/tests/test_td188_sync_guard.py",
-    ]
+    } <= set(n4_rc["selected_files"])
     n4_c9 = af.select_affected_tests(REPO_ROOT, ["scripts/tests/test_c9_base_guard.py"])
-    assert n4_c9["selected_files"] == [
+    assert {
         "scripts/tests/test_c9_base_guard.py",
         "scripts/tests/test_c9_local_history_guard.py",
         "scripts/tests/test_c9_s1_capture_guard.py",
-    ]
+    } <= set(n4_c9["selected_files"])
 
     # Real subprocess runner: PASS, FAIL (nonzero), LAUNCH_ERROR, TIMEOUT (N3) + single-shot cleanup
     log_ok = tmp_path / "logs" / "sub" / "ok.log"

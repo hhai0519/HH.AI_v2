@@ -2286,6 +2286,73 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
         tmap_details["test_map_pack_relpath"] = "evidence/mutate_test_map.json"
         tmap_details["test_map_sha256"] = _sha256_bytes(raw_tm)
 
+    # 5a. B2/B3: Mandatory affected-tests receipt binding (author_paths & author_tree_oid, GENERATED pinned to base)
+    author_paths = affected_tests.normalize_author_paths(changed_paths)
+    raw_ar_arg = getattr(ns, "affected_receipt", None)
+    stage_ar_p = stage_dir / "evidence" / affected_tests.RECEIPT_FILENAME
+    ar_source_p: Path | None = Path(raw_ar_arg).resolve() if raw_ar_arg else (stage_ar_p if stage_ar_p.is_file() else None)
+    affected_receipt_summary: dict[str, Any] | None = None
+    if ns.patch or author_paths or raw_ar_arg:
+        if ar_source_p is None or not ar_source_p.is_file():
+            checks.append({
+                "name": "affected_receipt_guard", "status": "FAIL",
+                "reason_code": "AFFECTED_RECEIPT_MISSING", "elapsed_sec": 0.0,
+                "details": {"author_paths_count": len(author_paths)},
+            })
+            return _build_envelope(
+                subcommand="dso-pack", base_oid=base_oid, candidate_sha=None,
+                overall_status="AFFECTED_RECEIPT_MISSING", exit_code=EXIT_CHECK_FAIL,
+                elapsed_sec=time.monotonic() - t0, checks=checks,
+            )
+        t_ar = time.monotonic()
+        try:
+            if ns.patch:
+                with tempfile.TemporaryDirectory(prefix="hhai-dpar-", dir=ns.temp_dir) as artd:
+                    ar_wc = Path(artd) / "cand"
+                    _clone_isolated(repo_p, ar_wc, artd, "CLONE_FAILED", "dso-pack affected receipt clone failed")
+                    _run_git_bounded(ar_wc, ["checkout", "-q", base_oid])
+                    if Path(ns.patch).resolve().read_bytes().strip():
+                        _run_git_bounded(ar_wc, ["apply", str(Path(ns.patch).resolve())])
+                    want_tree_oid = affected_tests.compute_author_tree_oid(repo_p, base_oid, author_paths, worktree_root=ar_wc)
+            else:
+                want_tree_oid = affected_tests.compute_author_tree_oid(repo_p, base_oid, author_paths, worktree_root=repo_p)
+            ar_doc = affected_tests.verify_affected_receipt(
+                ar_source_p,
+                expected_base_oid=base_oid,
+                expected_author_tree_oid=want_tree_oid,
+                expected_author_paths=author_paths,
+            )
+        except affected_tests.AffectedSelectError as exc:
+            checks.append({
+                "name": "affected_receipt_guard", "status": "FAIL",
+                "reason_code": exc.code, "elapsed_sec": round(time.monotonic() - t_ar, 3),
+                "details": {"detail": str(exc)},
+            })
+            return _build_envelope(
+                subcommand="dso-pack", base_oid=base_oid, candidate_sha=None,
+                overall_status=exc.code, exit_code=EXIT_CHECK_FAIL,
+                elapsed_sec=time.monotonic() - t0, checks=checks,
+            )
+        raw_ar = ar_source_p.read_bytes()
+        stage_ar_p.parent.mkdir(exist_ok=True)
+        if stage_ar_p.exists() and stage_ar_p.read_bytes() != raw_ar:
+            raise PipelineError(EXIT_INVALID_ARGS, "AFFECTED_RECEIPT_CONFLICT", "evidence/affected-receipt.json conflicts with --affected-receipt")
+        stage_ar_p.write_bytes(raw_ar)
+        affected_receipt_summary = {
+            "status": ar_doc["status"],
+            "scope": ar_doc["scope"],
+            "base_oid": ar_doc["base_oid"],
+            "author_tree_oid": ar_doc["author_tree_oid"],
+            "tests_total": ar_doc["tests_total"],
+            "receipt_pack_relpath": f"evidence/{affected_tests.RECEIPT_FILENAME}",
+            "receipt_sha256": _sha256_bytes(raw_ar),
+        }
+        checks.append({
+            "name": "affected_receipt_guard", "status": "PASS",
+            "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t_ar, 3),
+            "details": affected_receipt_summary,
+        })
+
     # 5b. Full-repo exact-nodeid AST/ASCII guards before writing pack.zip (mechanizes §5.3 #33)
     needs_ast_guards = any(p.startswith("scripts/") or p.lower().endswith(".ps1") for p in changed_paths)
     if needs_ast_guards:
@@ -2363,6 +2430,7 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
         "spec_review_gate": gate_info,
         "mutant_list_count": mutant_count,
         "test_map_baseline_guard": tmap_details,
+        "affected_receipt": affected_receipt_summary,
         "full_repo_ast_guards": ast_guard_summary,
         "files": files_meta,
         "runs": [
@@ -2546,18 +2614,35 @@ def _run_gate1_affected_fast(
     patch_path: Path,
     plan_path: Path,
     temp_dir: Path,
-    *, timeout: float,
+    *, timeout: float | None,
+    receipt_out: Path | None = None,
 ) -> dict[str, Any]:
     t0 = time.monotonic()
     changed_paths = json.loads(plan_path.read_text(encoding="utf-8")).get("allowed_paths", [])
+    author_paths = affected_tests.normalize_author_paths(changed_paths)
     with tempfile.TemporaryDirectory(prefix="hhai-g1af-", dir=str(temp_dir)) as td:
         wc = Path(td) / "c"
         _clone_isolated(repo_p, wc, td, "GIT_CLONE_FAILED", "gate1 affected_fast clone failed", extra_args=("--no-hardlinks",))
         _run_git_bounded(wc, ["checkout", "-q", "--detach", base_oid])
         if patch_path.read_bytes().strip():
             _run_git_bounded(wc, ["apply", str(patch_path)])
-        af = affected_tests.run_affected_tests(wc, changed_paths, timeout=timeout, py_exe=sys.executable, temp_parent=Path(td))
-    ok = af["status"] != "FAIL"
+        try:
+            author_tree_oid = (
+                affected_tests.compute_author_tree_oid(repo_p, base_oid, author_paths, worktree_root=wc)
+                if (receipt_out is not None and author_paths) else None
+            )
+        except affected_tests.AffectedSelectError as exc:
+            return {
+                "exit_code": EXIT_CHECK_FAIL,
+                "overall_status": exc.code,
+                "elapsed_sec": round(time.monotonic() - t0, 3),
+                "checks": [{"status": "FAIL", "reason_code": exc.code, "detail": str(exc)}],
+            }
+        af = affected_tests.run_affected_tests(
+            wc, author_paths, timeout=timeout, py_exe=sys.executable, temp_parent=Path(td),
+            base_oid=base_oid, author_tree_oid=author_tree_oid, receipt_path=receipt_out,
+        )
+    ok = af["status"] == "PASS"
     status = af["status"] if ok else af["reason_code"]
     return {
         "exit_code": EXIT_PASS if ok else EXIT_CHECK_FAIL,
@@ -2578,7 +2663,7 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
     base_ns: dict[str, Any] = {k: None for k in _G1_NONE_KEYS}
     base_ns.update({
         "evidence_files": [], "qualnames": (), "max_mutants": 400, "zip_entry_time": "fixed",
-        "ast_guard_timeout": DEFAULT_AST_GUARD_TIMEOUT, "affected_timeout": affected_tests.DEFAULT_AFFECTED_TIMEOUT_SEC,
+        "ast_guard_timeout": DEFAULT_AST_GUARD_TIMEOUT, "affected_timeout": None,
         "pytest_timeout": DEFAULT_PYTEST_TIMEOUT, "docker_timeout": DEFAULT_DOCKER_TIMEOUT,
         "baseline_max_sec": DEFAULT_BASELINE_MAX_SEC, "baseline_probe_timeout": DEFAULT_BASELINE_PROBE_TIMEOUT,
         "dso_verify_timeout": DEFAULT_DSO_VERIFY_TIMEOUT,
@@ -2611,11 +2696,21 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
     def _sub_ns(**over: Any) -> argparse.Namespace:
         return argparse.Namespace(**{**base_ns, "repo": str(repo_p), "base": base_oid, "temp_dir": str(td_path), **over})
 
+    af_receipt_arg: str | None = base_ns.get("affected_receipt")
     try:
         _step("preflight_lint", _preflight_lint_exec(_sub_ns(max_rel_len=146, fast_timeout=DEFAULT_PYTEST_TIMEOUT)))
         if base_ns["patch"] and base_ns["plan"]:
-            af_to = _check_positive_timeout(base_ns["affected_timeout"], "--affected-timeout")
-            _step("affected_fast", _run_gate1_affected_fast(repo_p, base_oid, Path(base_ns["patch"]), Path(base_ns["plan"]), td_path, timeout=af_to))
+            raw_af_to = base_ns.get("affected_timeout")
+            af_to = None if raw_af_to is None else _check_positive_timeout(raw_af_to, "--affected-timeout")
+            af_receipt_p = Path(af_receipt_arg) if af_receipt_arg else (out_dir / affected_tests.RECEIPT_FILENAME)
+            _step(
+                "affected_fast",
+                _run_gate1_affected_fast(
+                    repo_p, base_oid, Path(base_ns["patch"]), Path(base_ns["plan"]), td_path,
+                    timeout=af_to, receipt_out=af_receipt_p,
+                ),
+            )
+            af_receipt_arg = str(af_receipt_p)
         if base_ns["ablate_spec"]:
             _step("ablate", run_declarative_ablations(repo=repo_p, base_oid=base_oid, spec_path=base_ns["ablate_spec"], patch_path=base_ns["patch"], temp_dir=td_path))
 
@@ -2644,7 +2739,7 @@ def _gate1_exec(ns: argparse.Namespace) -> dict[str, Any]:
         stage_dir_arg = base_ns["stage_dir"] or str(out_dir / "dso_stage")
         dp_rep = _step(
             "dso_pack",
-            _dso_pack_exec(_sub_ns(stage_dir=stage_dir_arg, out_zip=str(plan["target_zip"]), cand_matrix_json=str(cand_mat_p), collect_from_pb_out=base_ns["pb_out"], run_dual_dso_verify=0)),
+            _dso_pack_exec(_sub_ns(stage_dir=stage_dir_arg, out_zip=str(plan["target_zip"]), cand_matrix_json=str(cand_mat_p), collect_from_pb_out=base_ns["pb_out"], run_dual_dso_verify=0, affected_receipt=af_receipt_arg)),
             details={"out_zip": str(plan["target_zip"])},
         )
         dp_tmap = next((c for c in dp_rep.get("checks", []) if c.get("name") == "test_map_baseline_guard"), {})
@@ -4183,7 +4278,8 @@ _GATE1_ARG_SPECS: tuple[tuple[tuple[str, ...], dict[str, Any]], ...] = (
     (("--mutate-total-timeout",), {"type": float, "default": DEFAULT_MUTATE_TOTAL_TIMEOUT}),
     (("--mutate-workers",), {"default": DEFAULT_MUTATE_WORKERS}),
     (("--mutant-memory-limit-mb",), {"type": int, "default": DEFAULT_MUTANT_MEMORY_LIMIT_MB}),
-    (("--affected-timeout",), {"type": float, "default": affected_tests.DEFAULT_AFFECTED_TIMEOUT_SEC}),
+    (("--affected-timeout",), {"type": float, "default": None}),
+    (("--affected-receipt",), {}),
     (("--json-out",), {}),
 )
 
@@ -4253,6 +4349,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dp.add_argument("--docker-image")
     p_dp.add_argument("--dso-verify-timeout", type=float, default=DEFAULT_DSO_VERIFY_TIMEOUT)
     p_dp.add_argument("--test-map")
+    p_dp.add_argument("--affected-receipt")
     p_dp.add_argument("--baseline-max-sec", type=float, default=DEFAULT_BASELINE_MAX_SEC)
     p_dp.add_argument("--baseline-probe-timeout", type=float, default=DEFAULT_BASELINE_PROBE_TIMEOUT)
     p_dp.add_argument("--ast-guard-timeout", type=float, default=DEFAULT_AST_GUARD_TIMEOUT)

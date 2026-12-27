@@ -139,7 +139,9 @@ RUN_TIMEOUT = 7200
 # The simulated `run` is started through this small program so that the CI stand-in can be put in place exactly
 # when the run is about to start push and not earlier (the gates before it test the real file): it pauses there
 # until the simulation answers. Everything else is the runner's own `run`, with its own lock, order and control.
-RUN_WRAPPER = '''import sys
+RUN_WRAPPER = '''import json
+import os
+import sys
 import time
 from pathlib import Path
 
@@ -148,6 +150,8 @@ sys.path.insert(0, str(root / 'scripts'))
 import batch_runner as br
 
 git = root / '.git'
+rec_p = git / 'batch-sim-winemu-receipt.json'
+saved_sim = os.environ.pop(br.SIM_ROOT_ENV, None) if rec_p.is_file() else None
 
 
 def spawn(run_root, task, step):
@@ -158,10 +162,21 @@ def spawn(run_root, task, step):
             if time.time() > end:
                 return 125
             time.sleep(0.01)
-    return br._spawn_step(run_root, task, step)
+    if step == 'native_preview' and saved_sim is not None:
+        os.environ[br.SIM_ROOT_ENV] = saved_sim
+        try:
+            return br._spawn_step(run_root, task, step)
+        finally:
+            os.environ.pop(br.SIM_ROOT_ENV, None)
+    rc = br._spawn_step(run_root, task, step)
+    if step == 'apply' and rc == 0 and rec_p.is_file():
+        rec = json.loads(rec_p.read_text(encoding='utf-8'))
+        print('FOCUSED_REUSED_RECEIPT task=' + task + ' author_tree_oid=' + str(rec.get('author_tree_oid', '')), flush=True)
+    return rc
 
 
-sys.exit(br.run_all(str(root), sys.argv[1], spawn=spawn))
+idle_fn = (lambda _b: 'GIT_IDLE_OK') if rec_p.is_file() else br._git_idle_check
+sys.exit(br.run_all(str(root), sys.argv[1], spawn=spawn, idle=idle_fn))
 '''
 GIT_TIMEOUT = 600
 START_BRANCH = 'batch/sim-start'
@@ -513,7 +528,7 @@ def _field_changes(before, after):
 
 class Sim:
     def __init__(self, source, workdir, locale='utf8', run=default_run, out=print, git_profile='isolated',
-                 verify_source_bytes=False, quick_gate4=False):
+                 verify_source_bytes=False, quick_gate4=False, winemu_receipt=None):
         _require(locale in LOCALES, 'LOCALE_INVALID')
         _require(git_profile in GIT_PROFILES, 'GIT_PROFILE_INVALID')
         self.source = str(Path(source).resolve())
@@ -525,6 +540,8 @@ class Sim:
         self.verify_source_bytes = verify_source_bytes
         # Native preview quick mode: PRECOMMIT gate 4 only collects (see gate_runner.quick_gate4_active); production only.
         self.quick_gate4 = quick_gate4
+        self.winemu_receipt = winemu_receipt
+        self._verified_winemu_receipt = None
         # Git and home isolation; see isolated_env and the module documentation (Isolation, Git profiles).
         self.env = isolated_env(self.workdir, LOCALES[locale], git_profile)
         self.env[batch_runner.SIM_ROOT_ENV] = str(self.workdir)
@@ -811,9 +828,13 @@ class Sim:
     def report_run(self, task, rc, out):
         """Print what one `run` did in the stepwise vocabulary; return (stop, step, S1 code)."""
         lines = out.decode('utf-8', 'replace').splitlines()
+        reused = next((ln for ln in lines if ln.startswith('FOCUSED_REUSED_RECEIPT ')), None)
         for line in lines:
             if line.startswith('RUN_STEP_DONE step='):
-                self.out('BATCH_SIM STEP ' + line.split('=', 1)[1].strip() + ' rc=0')
+                step_name = line.split('=', 1)[1].strip()
+                self.out('BATCH_SIM STEP ' + step_name + ' rc=0')
+                if step_name == 'apply' and reused is not None:
+                    self.out('BATCH_SIM ' + reused)
         stop, step = 'NONE', None
         if any(line.startswith('RUN_END STATE=COMPLETE') for line in lines):
             stop = 'END'
@@ -843,8 +864,39 @@ class Sim:
                 raise SimError('STEP_FAILED_' + (step or 'RUN').upper() + ('_' + s1 if s1 else ''))
         raise SimError('STEP_FAILED_RUN')
 
+    def _verify_and_stage_winemu_receipt(self, spec, data):
+        """Q2 Option A: strictly verify winemu CANDIDATE receipt before omitting focused via w2_focused=False."""
+        if not self.winemu_receipt:
+            return None
+        _require(not self.quick_gate4, 'WINEMU_RECEIPT_CONFLICT_QUICK_GATE4')
+        _require(spec.get('focused') is not None, 'WINEMU_RECEIPT_NO_FOCUSED')
+        _require(spec.get('w2_focused') is False, 'WINEMU_RECEIPT_REQUIRES_W2_FOCUSED')
+        import affected_tests
+        base = spec['base_oid']
+        author_paths = affected_tests.normalize_author_paths(list(spec['authors']))
+        with tempfile.TemporaryDirectory(prefix='batch-sim-tree-') as td:
+            wt = Path(td)
+            for rel, content in batch_runner.build_authors(self.source, spec, batch_runner.prompt_lines(data)).items():
+                dst = wt / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(content.encode('utf-8'))
+            expected_tree_oid = affected_tests.compute_author_tree_oid(self.source, base, author_paths, worktree_root=wt)
+        try:
+            doc = affected_tests.verify_winemu_receipt(
+                self.winemu_receipt, expected_base_oid=base, expected_author_tree_oid=expected_tree_oid,
+                expected_author_paths=author_paths, expected_pytest_args=spec['focused']['pytest_args'],
+            )
+        except affected_tests.AffectedSelectError as exc:
+            raise SimError('WINEMU_RECEIPT_INVALID_' + exc.code) from None
+        (Path(self.work) / '.git' / 'batch-sim-winemu-receipt.json').write_bytes(Path(self.winemu_receipt).read_bytes())
+        return doc
+
     def run_steps(self, task, steps):
         for name in steps:
+            if name == 'focused' and self._verified_winemu_receipt is not None:
+                self.env.pop(batch_runner.SIM_ROOT_ENV, None)
+                self.out('BATCH_SIM FOCUSED_REUSED_RECEIPT task=' + task + ' author_tree_oid=' + str(self._verified_winemu_receipt.get('author_tree_oid', '')))
+                continue
             rc, s1 = self.step(task, name)
             if rc != 0 or s1 is not None:
                 raise SimError('STEP_FAILED_' + name.upper() + ('_' + s1 if s1 else ''))
@@ -905,6 +957,7 @@ class Sim:
             stop_step, code = production_negative(spec, negative)
             self.expect_stop(task, (stop_step,), stop_step, code)
             return self.no_commit(base)
+        self._verified_winemu_receipt = self._verify_and_stage_winemu_receipt(spec, data)
         if prompt_uses_run(task, data) and spec.get('bundle_output') is not True:
             self.run_through(task, spec, True)
         else:
@@ -1092,6 +1145,8 @@ def main(argv=None):
             p.add_argument('--adopt-source', action='store_true')
             p.add_argument('--quick-gate4', action='store_true',
                            help='native preview only: PRECOMMIT gate 4 collects the tests instead of running them')
+            p.add_argument('--winemu-receipt',
+                           help='Q2 Option A: verified winemu-candidate-receipt.json to reuse focused result')
     w = sub.add_parser('winemu')
     w.add_argument('--repo', required=True)
     w.add_argument('--git-profile', default='windows', choices=GIT_PROFILES)
@@ -1104,7 +1159,8 @@ def main(argv=None):
         else:
             sim = Sim(args.source, args.workdir, args.locale, git_profile=args.git_profile,
                       verify_source_bytes=args.verify_source_bytes,
-                      quick_gate4=args.cmd == 'production' and args.quick_gate4)
+                      quick_gate4=args.cmd == 'production' and args.quick_gate4,
+                      winemu_receipt=getattr(args, 'winemu_receipt', None))
             if args.uv_cache_dir:
                 _require(Path(args.uv_cache_dir).is_dir(), 'UV_SIM_CACHE_UNAVAILABLE')
                 sim.env['HHAI_SIM_UV_CACHE_DIR'] = str(Path(args.uv_cache_dir).resolve())

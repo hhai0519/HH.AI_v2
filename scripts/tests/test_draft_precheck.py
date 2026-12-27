@@ -2240,11 +2240,15 @@ def _w_stage(tmp_path, monkeypatch, *, code_tests=(), new_tests=(), base_has=(),
 
     def fake(repo, args, junit_path, timeout):
         side = 'BASE' if repo.endswith('baseclone') else 'CANDIDATE'
-        calls.append(side)
+        if not calls or calls[-1] != side:
+            calls.append(side)
         rc, cases = results[side]
-        _junit_cases(Path(junit_path), cases)
+        targets = [a.split('::', 1)[0] for a in args if not a.startswith('-')]
+        g_cases = [c for c in cases if not targets or any(c[0] == t[:-3].replace('/', '.') or c[0].startswith(t[:-3].replace('/', '.') + '.') for t in targets)]
+        _junit_cases(Path(junit_path), g_cases)
         return rc, b'log'
     monkeypatch.setattr(q2.batch_sim, 'winemu_collect', fake)
+    monkeypatch.setattr(q2.affected_tests, 'compute_author_tree_oid', lambda *a, **kw: 'f' * 40)
     return (lambda: q2.winemu_stage(w, w / 'def.json', w / 'prompt.txt', w / 'plan.json', _W_BASE, timeout=60)), calls
 
 
@@ -2278,6 +2282,43 @@ def test_so_w3_same_preexisting_failure_is_excluded(tmp_path, monkeypatch):
                       results={'BASE': (1, same), 'CANDIDATE': (1, same)})
     r = run()
     assert r['STATUS'] == 'PASS' and r['EXTRA_FAIL_IDS'] == []
+    assert not (tmp_path / 'w' / 'winemu-candidate-receipt.json').exists()
+    assert 'WINEMU_CANDIDATE_RECEIPT' not in r
+
+
+def test_q2_winemu_stage_real_git_emits_receipt_on_pass(tmp_path, monkeypatch):
+    w = tmp_path / 'w'
+    for side in ('baseclone', 'candclone'):
+        (w / side / 'scripts' / 'tests').mkdir(parents=True)
+        (w / side / _OLD).write_bytes(b'def test_a(): assert True\n')
+    env = {'PATH': os.environ.get('PATH', ''), 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_CONFIG_GLOBAL': os.devnull}
+    def _g(cwd, *a):
+        return subprocess.check_output(['git', '-C', str(cwd), *a], env=env, text=True).strip()
+    _g(w / 'baseclone', 'init', '-q', '-b', 'main')
+    _g(w / 'baseclone', 'config', 'user.name', 'T')
+    _g(w / 'baseclone', 'config', 'user.email', 't@example.invalid')
+    _g(w / 'baseclone', 'add', '-A')
+    _g(w / 'baseclone', 'commit', '-q', '-m', 'base')
+    base_oid = _g(w / 'baseclone', 'rev-parse', 'HEAD')
+    (w / 'candclone' / _OLD).write_bytes(b'def test_a(): assert True  # changed\n')
+    d = {'task_id': 'T-REC', 'base_oid': base_oid, 'kind': 'production', 'code_files': {_OLD: 'a'}, 'new_files': {}, 'focused': None}
+    (w / 'def.json').write_bytes(json.dumps(d).encode())
+    (w / 'plan.json').write_bytes(json.dumps({'task_id': 'T-REC', 'allowed_paths': [_OLD], 'required_paths': [_OLD]}).encode())
+    (w / 'prompt.txt').write_bytes(b'x')
+    import production_template
+    spec = {'kind': 'production', 'base_oid': base_oid, 'task_id': 'T-REC', 'focused': production_template.canonical_focused(d), 'authors': {_OLD: {'source': {'kind': 'base'}}}}
+    monkeypatch.setattr(q2.batch_runner, 'prompt_lines', lambda b: [])
+    monkeypatch.setattr(q2.batch_runner, 'load_spec', lambda lines, task: spec)
+    monkeypatch.setattr(q2.batch_sim, 'winemu_collect', lambda repo, args, junit_path, timeout: (_junit_cases(Path(junit_path), [('scripts.tests.test_old', 'test_a', 'passed')]), (0, b'ok'))[1])
+    res = q2.winemu_stage(w, w / 'def.json', w / 'prompt.txt', w / 'plan.json', base_oid, timeout=60)
+    rp = w / 'winemu-candidate-receipt.json'
+    assert res['STATUS'] == 'PASS' and rp.is_file() and res['WINEMU_CANDIDATE_RECEIPT']['path'] == rp.name
+    ver = q2.affected_tests.verify_winemu_receipt(
+        rp, expected_base_oid=base_oid,
+        expected_author_tree_oid=res['WINEMU_CANDIDATE_RECEIPT']['author_tree_oid'],
+        expected_author_paths=[_OLD], expected_pytest_args=res['PYTEST_ARGS'],
+    )
+    assert ver['kind'] == 'winemu' and ver['tests_count'] == 1
 
 
 @pytest.mark.parametrize('rc', [2, 3, 4, 5, 124])
@@ -2955,3 +2996,51 @@ def test_td136b_fingerprint_includes_dso_verify(tmp_path):
     mut_fp = q2.fingerprint(source, patch, plan, scripts_dir, tmp_path / 'w2')
     assert mut_fp['TOOL_SHA256'] != base_fp['TOOL_SHA256']
     assert mut_fp['CACHE_KEY_SHA256'] != base_fp['CACHE_KEY_SHA256']
+
+
+def test_nb13_merge_winemu_junit_and_receipt_roundtrip_no_mocks(tmp_path):
+    """NB13: real _merge_winemu_junit_strict and winemu receipt roundtrip without monkeypatch."""
+    g1 = tmp_path / 'g1.xml'
+    g2 = tmp_path / 'g2.xml'
+    g1.write_text(
+        '<?xml version="1.0" encoding="utf-8"?><testsuite name="pytest" tests="1" failures="0" errors="0" skipped="0">'
+        '<testcase classname="scripts.tests.test_a" name="test_1"/></testsuite>',
+        encoding='utf-8', newline='\n',
+    )
+    g2.write_text(
+        '<?xml version="1.0" encoding="utf-8"?><testsuite name="pytest" tests="1" failures="0" errors="0" skipped="0">'
+        '<testcase classname="scripts.tests.test_b" name="test_2"/></testsuite>',
+        encoding='utf-8', newline='\n',
+    )
+    merged = tmp_path / 'merged.xml'
+    q2._merge_winemu_junit_strict(
+        [('g1', g1, ['scripts/tests/test_a.py'], 0), ('g2', g2, ['scripts/tests/test_b.py'], 0)],
+        merged,
+        ['scripts/tests/test_a.py', 'scripts/tests/test_b.py'],
+    )
+    assert merged.read_bytes().startswith(b'<?xml')
+    parsed = q2.parse_junit_xml(merged, 0, ['scripts/tests/test_a.py', 'scripts/tests/test_b.py'])
+    assert parsed['tests'] == 2 and parsed['failures'] == 0 and parsed['errors'] == 0
+
+    with pytest.raises(q2.DraftError, match='WINEMU_PYTEST_NONTEST_EXIT'):
+        q2._merge_winemu_junit_strict([('g1', g1, ['scripts/tests/test_a.py'], 2)], merged, ['scripts/tests/test_a.py'])
+    with pytest.raises(q2.DraftError, match='WINEMU_NODE_ID_COLLISION'):
+        q2._merge_winemu_junit_strict(
+            [('g1', g1, ['scripts/tests/test_a.py'], 0), ('g2', g1, ['scripts/tests/test_a.py'], 0)],
+            merged,
+            ['scripts/tests/test_a.py'],
+        )
+
+    wrec = q2.affected_tests.build_winemu_receipt(
+        base_oid='1' * 40, author_tree_oid='2' * 40,
+        author_paths=['scripts/draft_precheck.py'],
+        pytest_args=['-q', '-rs', 'scripts/tests/test_a.py'],
+        parsed_candidate={'tests': 2, 'failures': 0, 'errors': 0, 'junit_sha256': parsed['junit_sha256'], 'elapsed_sec': 0.5},
+    )
+    rp = q2.affected_tests.write_winemu_receipt(tmp_path / 'winemu-candidate-receipt.json', wrec)
+    ver = q2.affected_tests.verify_winemu_receipt(
+        rp, expected_base_oid='1' * 40, expected_author_tree_oid='2' * 40,
+        expected_author_paths=['scripts/draft_precheck.py'],
+        expected_pytest_args=['-q', '-rs', 'scripts/tests/test_a.py'],
+    )
+    assert ver['kind'] == 'winemu' and ver['tests_count'] == 2 and ver['junit_sha256'] == parsed['junit_sha256']

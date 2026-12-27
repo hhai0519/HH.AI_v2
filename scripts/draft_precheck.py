@@ -12,6 +12,7 @@ import argparse
 import ast
 import base64
 import binascii
+import concurrent.futures
 import difflib
 import importlib.metadata
 import locale
@@ -882,8 +883,79 @@ def validate_focused_binding(work, definition, prompt, plan, base):
             'args': args, 'paths': paths, 'changed_tests': changed_tests}
 
 
+_JUNIT_ERR_MAP = {
+    'JUNIT_MISSING': 'WINEMU_GROUP_JUNIT_MISSING',
+    'JUNIT_UNREADABLE': 'WINEMU_XML_INVALID',
+    'JUNIT_NO_SUITE': 'WINEMU_XML_INVALID',
+    'JUNIT_DUPLICATE_OR_INVALID_CASE': 'WINEMU_NODE_ID_COLLISION',
+}
+
+
+def _merge_winemu_junit_strict(group_entries, merged_path, expected_paths):
+    """Strictly merge grouped winemu JUnit XMLs (B4); delegates per-group checks to affected_tests."""
+    merged_root = ET.Element('testsuites')
+    seen_keys, covered_files = set(), set()
+    for _gname, xml_path, g_files, g_rc in group_entries:
+        require(g_rc in (0, 1), 'WINEMU_PYTEST_NONTEST_EXIT')
+        try:
+            parsed = affected_tests.parse_and_check_junit_strict(xml_path, g_files)
+        except affected_tests.AffectedSelectError as exc:
+            raise DraftError(_JUNIT_ERR_MAP.get(exc.code, 'WINEMU_MERGED_FILE_MISSING')) from None
+        require(seen_keys.isdisjoint(parsed['case_keys']), 'WINEMU_NODE_ID_COLLISION')
+        seen_keys.update(parsed['case_keys'])
+        covered_files.update(parsed['file_counts'])
+        root = ET.fromstring(xml_path.read_bytes())
+        for s in root.iter('testsuite'):
+            merged_root.append(s)
+    require(set(expected_paths).issubset(covered_files), 'WINEMU_MERGED_FILE_MISSING')
+    merged_path.write_bytes(ET.tostring(merged_root, encoding='utf-8', xml_declaration=True))
+
+
+def _run_winemu_grouped(clone, node_args, junit_path, log_path, expected_paths, *, timeout, label):
+    """Run winemu via gate4_groups.plan_groups (sequential first, then parallel) with STEP_TIMEOUT clamp."""
+    flags = [a for a in node_args if a.startswith('-')]
+    by_file = {}
+    for t in (a for a in node_args if not a.startswith('-')):
+        by_file.setdefault(t.split('::', 1)[0], []).append(t)
+    timings, _ = gate4_groups.load_timings(str(clone / 'scripts' / 'gate4_timings.json'))
+    n_groups = gate4_groups.group_count(os.cpu_count() or 2)
+    phase1, groups, _ = gate4_groups.plan_groups(sorted(by_file), timings, max(1, n_groups), sequential=gate4_groups.SEQUENTIAL_FILES)
+    seq_jobs = [('seq', phase1)] if phase1 else []
+    par_jobs = [(f'g{i}', g) for i, g in enumerate(groups, 1) if g]
+    all_jobs, started, group_out = seq_jobs + par_jobs, time.monotonic(), {}
+
+    def _run_one(gname, g_files):
+        rem = timeout - (time.monotonic() - started)
+        require(rem >= 1, 'WINEMU_TIMEOUT')
+        g_xml = junit_path.parent / f'winemu-{label.lower()}-{gname}.xml'
+        g_xml.unlink(missing_ok=True)
+        try:
+            g_rc, g_raw = batch_sim.winemu_collect(str(clone), list(flags) + [t for f in g_files for t in by_file[f]], str(g_xml), timeout=min(batch_sim.STEP_TIMEOUT, int(rem)))
+        except batch_sim.SimError:
+            raise DraftError('WINEMU_PROFILE_FAILED') from None
+        (junit_path.parent / f'winemu_base_diff-{label.lower()}-{gname}.log').write_bytes(g_raw)
+        return gname, (gname, g_xml, g_files, g_rc, g_raw)
+
+    for gname, g_files in seq_jobs:
+        k, val = _run_one(gname, g_files)
+        group_out[k] = val
+    if par_jobs:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(par_jobs), n_groups))) as pool:
+            for fut in concurrent.futures.as_completed([pool.submit(_run_one, g, f) for g, f in par_jobs]):
+                k, val = fut.result()
+                group_out[k] = val
+
+    ordered = [group_out[g] for g, _ in all_jobs]
+    log_path.write_bytes(b''.join(f'\n=== WINEMU {label} {g} rc={rc} ===\n'.encode('utf-8') + raw for g, _, _, rc, raw in ordered))
+    _merge_winemu_junit_strict([(g, x, f, rc) for g, x, f, rc, _ in ordered], junit_path, expected_paths)
+    final_rc = 0 if all(rc == 0 for _, _, _, rc, _ in ordered) else 1
+    parsed = parse_junit_xml(junit_path, final_rc, expected_paths)
+    parsed.update({'elapsed_sec': round(time.monotonic() - started, 3), 'log_sha256': sha_file(log_path), 'groups': [{'name': g, 'files': len(f), 'rc': rc} for g, _, f, rc, _ in ordered]})
+    return parsed
+
+
 def winemu_stage(work, definition, prompt, plan, base, *, timeout):
-    """Sixth stage: one canonical source, two isolated Windows-profile pytest runs."""
+    """Sixth stage: one canonical source, two isolated Windows-profile grouped pytest runs + candidate receipt."""
     binding = validate_focused_binding(work, definition, prompt, plan, base)
     if binding is None:
         return {
@@ -930,16 +1002,10 @@ def winemu_stage(work, definition, prompt, plan, base, *, timeout):
         clone = work / ('baseclone' if label == 'BASE' else 'candclone')
         junit = work / ('winemu-' + label.lower() + '.xml')
         log = work / ('winemu_base_diff-' + label.lower() + '.log')
-        started = time.monotonic()
-        try:
-            rc, out = batch_sim.winemu_collect(str(clone), node_args, str(junit), timeout=timeout)
-        except batch_sim.SimError:
-            raise DraftError('WINEMU_PROFILE_FAILED') from None
-        log.write_bytes(out)
-        parsed = parse_junit_xml(junit, rc, sorted(set(paths)-set(excluded) if label == 'BASE' else paths))
-        parsed['elapsed_sec'] = round(time.monotonic()-started,3)
-        parsed['log_sha256'] = sha_file(log)
-        details[label] = parsed
+        expected_paths = sorted(set(paths) - set(excluded) if label == 'BASE' else paths)
+        details[label] = _run_winemu_grouped(
+            clone, node_args, junit, log, expected_paths, timeout=timeout, label=label,
+        )
     executed = details['CANDIDATE']['executed_ids']
     require(all(any(node.startswith(rel + '::') for node in executed) for rel in changed_tests),
             'WINEMU_CHANGED_FILE_NOT_EXECUTED')
@@ -947,7 +1013,29 @@ def winemu_stage(work, definition, prompt, plan, base, *, timeout):
     cand_fail = set(details['CANDIDATE']['fail_ids'])
     details['EXTRA_FAIL_IDS'] = sorted(cand_fail-base_fail)
     require(not details['EXTRA_FAIL_IDS'], 'WINEMU_EXTRA_FAILURE_IDS')
-    # W1 real coverage: unchanged historical CRLF regression cases must execute when their file is selected.
+    cand_parsed = details['CANDIDATE']
+    if cand_parsed['rc'] == 0 and cand_parsed['failures'] == 0 and cand_parsed['errors'] == 0 and cand_parsed['tests'] > 0:
+        author_paths = affected_tests.normalize_author_paths(pj['allowed_paths'])
+        try:
+            author_tree_oid = affected_tests.compute_author_tree_oid(
+                work / 'baseclone', base, author_paths, worktree_root=work / 'candclone',
+            )
+            receipt = affected_tests.build_winemu_receipt(
+                base_oid=base,
+                author_tree_oid=author_tree_oid,
+                author_paths=author_paths,
+                pytest_args=args,
+                parsed_candidate=cand_parsed,
+                git_profile='windows',
+            )
+            rp = affected_tests.write_winemu_receipt(work / affected_tests.WINEMU_RECEIPT_FILENAME, receipt)
+            details['WINEMU_CANDIDATE_RECEIPT'] = {
+                'path': rp.name,
+                'sha256': sha_file(rp),
+                'author_tree_oid': author_tree_oid,
+            }
+        except affected_tests.AffectedSelectError as exc:
+            raise DraftError(exc.code) from None
     return {'STATUS': 'PASS', **details}
 
 
@@ -1244,17 +1332,45 @@ def _stage_entry(state, stage_name):
     raise DraftError('STAGE_MISSING')
 
 
-def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_timeout, cache_dir, lock_wait_sec=None, changed_paths=None, affected_timeout=None):
+def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_timeout, cache_dir, lock_wait_sec=None, changed_paths=None, affected_timeout=None, affected_receipt=None):
     cand = work / 'candclone'
     if (cand / 'scripts' / 'tests').is_dir():
         plan_p = work / 'plan.json'
         cp = changed_paths if changed_paths is not None else (json.loads(plan_p.read_text(encoding='utf-8')).get('allowed_paths', []) if plan_p.is_file() else [])
-        t0_af = time.monotonic()
-        af = affected_tests.run_affected_tests(cand, cp, timeout=affected_timeout or affected_tests.DEFAULT_AFFECTED_TIMEOUT_SEC, py_exe=sys.executable, temp_parent=work, log_path=work / 'base_diff_verify_all-affected-fast.log')
-        print(f"DRAFT_PRECHECK AFFECTED_FAST selected={len(af['selected_files'])} elapsed={time.monotonic() - t0_af:.2f}s status={af['status']}", flush=True)
-        require(af['status'] != 'FAIL', af['reason_code'])
+        author_paths = affected_tests.normalize_author_paths(cp)
+        if affected_receipt is not None:
+            try:
+                author_tree_oid = affected_tests.compute_author_tree_oid(
+                    work / 'baseclone', base, author_paths, worktree_root=cand,
+                )
+                rec = affected_tests.verify_affected_receipt(
+                    affected_receipt,
+                    expected_base_oid=base,
+                    expected_author_tree_oid=author_tree_oid,
+                    expected_author_paths=author_paths,
+                )
+            except affected_tests.AffectedSelectError as exc:
+                raise DraftError(exc.code) from None
+            af = {
+                'status': rec['status'],
+                'reason_code': 'REUSED_RECEIPT',
+                'scope': rec['scope'],
+                'selected_files': list(rec.get('selected_files', [])),
+                'receipt_sha256': sha_file(affected_receipt),
+            }
+            print(f"DRAFT_PRECHECK AFFECTED_FAST status=REUSED_RECEIPT scope={rec['scope']} selected={len(af['selected_files'])}", flush=True)
+        else:
+            # NB5: draft_precheck runs full verify_all immediately next; avoid duplicate affected run.
+            af = {
+                'status': 'PASS',
+                'reason_code': 'COVERED_BY_FULL_VERIFY_ALL',
+                'scope': 'FULL',
+                'selected_files': [],
+            }
+            print('DRAFT_PRECHECK AFFECTED_FAST status=COVERED_BY_FULL_VERIFY_ALL', flush=True)
+        require(af['status'] == 'PASS', af['reason_code'])
     else:
-        af = {'status': 'NOT_APPLICABLE_NO_AFFECTED', 'reason_code': 'NOT_APPLICABLE_NO_AFFECTED', 'selected_files': []}
+        af = {'status': 'PASS', 'reason_code': 'COVERED_BY_FULL_VERIFY_ALL', 'scope': 'NO_EFFECT', 'selected_files': []}
     base_tree_oid = assert_baseclone(work / 'baseclone', base, state.get('BASECLONE_TREE_OID'))
     base_env = _build_verify_all_env(os.environ, work=work, clone_name='baseclone', gate4_mode=gate4_mode)
     cand_env = _build_verify_all_env(os.environ, work=work, clone_name='candclone', gate4_mode=gate4_mode)
@@ -1562,6 +1678,7 @@ def execute(ns):
                 work, base, state, gate4_mode=gate4_mode, groups_n=groups_n,
                 eff_timeout=eff_timeout, cache_dir=cache_dir, lock_wait_sec=lock_wait,
                 affected_timeout=raw_af_to,
+                affected_receipt=getattr(ns, 'affected_receipt', None),
             )
             state['BASE_CACHE'] = cache_info
         elif stage == 'winemu_base_diff':
@@ -1652,6 +1769,7 @@ def main(argv=None):
         (('--timeout',), {'type': int}),
         (('--lock-wait',), {'type': int}),
         (('--affected-timeout',), {'type': float}),
+        (('--affected-receipt',), {}),
     ):
         p.add_argument(*opts, **kw)
     args = p.parse_args(argv)

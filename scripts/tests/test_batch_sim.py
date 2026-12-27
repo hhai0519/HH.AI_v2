@@ -1589,3 +1589,101 @@ def test_g5b2_a_runner_stop_line_with_another_exit_code_is_a_failure_not_a_secon
     sim, lines = _sim(tmp_path, fake)
     assert _code(sim.production, _prompt(tmp_path, via_run=True, runner_update=True)) == "STEP_FAILED_RUN"
     assert fake.run_invocations == 1 and lines[-1] == "BATCH_SIM RUN rc=1 stop=RUNNER_UPDATED"
+
+
+# --- Q2 Option A: --winemu-receipt reuses focused result via native w2_focused=False ------------
+
+def test_q2_winemu_receipt_validation_and_staging(tmp_path, monkeypatch):
+    import affected_tests as af
+
+    src, base = _source_with_commit(tmp_path)
+    _w(src / "docs" / "A.md", b"base\n")
+    _git_real(str(src), "add", "docs/A.md")
+    _git_real(str(src), "commit", "-q", "-m", "add doc")
+    base = _git_real(str(src), "rev-parse", "HEAD")
+
+    wt = tmp_path / "wt"
+    _w(wt / "docs" / "A.md", b"changed\n")
+    tree_oid = af.compute_author_tree_oid(src, base, ["docs/A.md"], worktree_root=wt)
+    spec = {
+        "base_oid": base,
+        "focused": {"pytest_args": ["-q", "-rs", "scripts/tests/test_a.py"], "limit_sec": 120},
+        "w2_focused": False,
+        "authors": {"docs/A.md": {"source": {"kind": "block"}}},
+    }
+    wrec = af.build_winemu_receipt(
+        base_oid=base,
+        author_tree_oid=tree_oid,
+        author_paths=["docs/A.md"],
+        pytest_args=["-q", "-rs", "scripts/tests/test_a.py"],
+        parsed_candidate={"tests": 2, "failures": 0, "errors": 0, "junit_sha256": "a" * 64, "elapsed_sec": 1.0},
+    )
+    rp = af.write_winemu_receipt(tmp_path / "winemu-candidate-receipt.json", wrec)
+    monkeypatch.setattr(bs.batch_runner, "build_authors", lambda s, sp, ln: {"docs/A.md": "changed\n"})
+    monkeypatch.setattr(bs.batch_runner, "prompt_lines", lambda d: [])
+
+    sim = bs.Sim(str(src), str(tmp_path / "wd_ok"), "utf8", out=lambda _ln: None, winemu_receipt=str(rp))
+    (Path(sim.work) / ".git").mkdir(parents=True)
+    doc = sim._verify_and_stage_winemu_receipt(spec, b"prompt")
+    assert doc["author_tree_oid"] == tree_oid
+    assert (Path(sim.work) / ".git" / "batch-sim-winemu-receipt.json").read_bytes() == rp.read_bytes()
+
+    # Reject quick_gate4 conflict, focused=None, and missing w2_focused=False
+    sim_q = bs.Sim(str(src), str(tmp_path / "wd_q"), "utf8", out=lambda _ln: None, quick_gate4=True, winemu_receipt=str(rp))
+    assert _code(sim_q._verify_and_stage_winemu_receipt, spec, b"p") == "WINEMU_RECEIPT_CONFLICT_QUICK_GATE4"
+    sim_nf = bs.Sim(str(src), str(tmp_path / "wd_nf"), "utf8", out=lambda _ln: None, winemu_receipt=str(rp))
+    assert _code(sim_nf._verify_and_stage_winemu_receipt, {**spec, "focused": None}, b"p") == "WINEMU_RECEIPT_NO_FOCUSED"
+    sim_nw2 = bs.Sim(str(src), str(tmp_path / "wd_nw2"), "utf8", out=lambda _ln: None, winemu_receipt=str(rp))
+    assert _code(sim_nw2._verify_and_stage_winemu_receipt, {**spec, "w2_focused": True}, b"p") == "WINEMU_RECEIPT_REQUIRES_W2_FOCUSED"
+
+    # Reject kind=affected and tampered tree OID
+    bad_kind = af.write_winemu_receipt(tmp_path / "bad_kind.json", {**wrec, "kind": "affected"})
+    sim_bk = bs.Sim(str(src), str(tmp_path / "wd_bk"), "utf8", out=lambda _ln: None, winemu_receipt=str(bad_kind))
+    assert _code(sim_bk._verify_and_stage_winemu_receipt, spec, b"p") == "WINEMU_RECEIPT_INVALID_WINEMU_RECEIPT_KIND_MISMATCH"
+    bad_tree = af.write_winemu_receipt(tmp_path / "bad_tree.json", {**wrec, "author_tree_oid": "9" * 40})
+    sim_bt = bs.Sim(str(src), str(tmp_path / "wd_bt"), "utf8", out=lambda _ln: None, winemu_receipt=str(bad_tree))
+    assert _code(sim_bt._verify_and_stage_winemu_receipt, spec, b"p") == "WINEMU_RECEIPT_INVALID_WINEMU_RECEIPT_AUTHOR_TREE_OID_MISMATCH"
+
+
+def test_q2_run_wrapper_and_run_steps_reuse_receipt_without_step_focused(tmp_path):
+    # RUN_WRAPPER execution against stubbed batch_runner verifies SIM_ROOT_ENV scoping and printed marker
+    work = tmp_path / "w"
+    (work / "scripts").mkdir(parents=True)
+    (work / ".git").mkdir(parents=True)
+    _w(work / ".git" / "batch-sim-winemu-receipt.json", json.dumps({"author_tree_oid": "c" * 40}).encode("utf-8"))
+    _w(
+        work / "scripts" / "batch_runner.py",
+        (
+            "import os\n"
+            "SIM_ROOT_ENV = 'HHAI_BATCH_SIM_ROOT'\n"
+            "def _git_idle_check(b): raise AssertionError('idle should be bypassed')\n"
+            "def _spawn_step(root, task, step):\n"
+            "    print(f'SEEN {step} sim={os.environ.get(SIM_ROOT_ENV)!r}', flush=True)\n"
+            "    return 0\n"
+            "def run_all(root, task, spawn, idle):\n"
+            "    assert idle('b') == 'GIT_IDLE_OK'\n"
+            "    for st in ('preflight', 'native_preview', 'apply', 'generate'):\n"
+            "        assert spawn(root, task, st) == 0\n"
+            "    print('RUN_END STATE=COMPLETE TIMING_RC=0', flush=True)\n"
+            "    return 0\n"
+        ).encode("utf-8"),
+    )
+    _w(work / ".git" / "batch-sim-run.py", bs.RUN_WRAPPER.encode("utf-8"))
+    env = dict(os.environ)
+    env["HHAI_BATCH_SIM_ROOT"] = str(tmp_path / "simroot")
+    res = subprocess.run([sys.executable, "-B", ".git/batch-sim-run.py", "T-Q2"], cwd=str(work), env=env, capture_output=True, text=True, check=True)
+    assert "SEEN preflight sim=None" in res.stdout
+    assert "SEEN native_preview sim=" in res.stdout and "simroot" in res.stdout
+    assert "SEEN apply sim=None" in res.stdout
+    assert "SEEN generate sim=None" in res.stdout
+    assert "FOCUSED_REUSED_RECEIPT task=T-Q2 author_tree_oid=" + "c" * 40 in res.stdout
+
+    # run_steps fallback pops SIM_ROOT_ENV and logs BATCH_SIM FOCUSED_REUSED_RECEIPT
+    fake = Fake(tmp_path)
+    sim, lines = _sim(tmp_path, fake)
+    _w(Path(sim.work) / "scripts" / "verification_primitives.py", b"REAL\n")
+    sim._verified_winemu_receipt = {"author_tree_oid": "d" * 40}
+    sim.run_steps("T-Q2", ["apply", "focused", "generate"])
+    assert fake.runner_steps() == ["apply", "generate"]
+    assert bs.batch_runner.SIM_ROOT_ENV not in sim.env
+    assert "BATCH_SIM FOCUSED_REUSED_RECEIPT task=T-Q2 author_tree_oid=" + "d" * 40 in lines

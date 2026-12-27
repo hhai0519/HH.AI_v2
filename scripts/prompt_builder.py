@@ -202,7 +202,8 @@ def run_protocol_text(kind, runner_update=False, preview=False):
     reply = '第六節' if kind == 'production' else '第五節'
     if runner_update:
         lines.append('2. 印出 `RUN_STOPPED CODE=RUNNER_UPDATED NEXT=…`：本批已更新 runner，這是正常停點（exit code 為 5，不是失敗）；'
-                     '再執行一次第一個命令（這種情形只准一次），然後依本表重新判斷。')
+                     '看到這一行，就在同一輪直接執行第一個命令一次，不要先回覆或等待確認（這種情形只准一次），然後依本表重新判斷。'
+                     '（USER 提醒：若 Executor 只回覆文字而未啟動第二次 run，請回覆「請立即再次執行第一個命令」。）')
     else:
         lines.append('2. 本批不更新 runner，不會出現 `RUNNER_UPDATED`；若出現，依第 3 項處理。')
     lines.append('3. 印出其他任何 `RUN_STOPPED`、`RUN_REFUSED`、`RUN_INTERRUPTED` 或 `S1` 行：立即停止，照' + reply +
@@ -744,7 +745,7 @@ def ps_literal(text):
 STARTUP_INTAKE_FAILURE_RULE = (
     '命令失敗（任何非 0 退出碼，含 S1 TARGET_EXISTS）則停止並原樣回報輸出，不得重試或修改命令，'
     '不得讀取 .git 內任何檔案，不得刪除、移動、改名或重建任何檔案，也不得執行任何其他命令；'
-    '回覆最後一行逐字為「以上是 Antigravity IDE Agent 的回覆。」'
+    '僅最終完結回覆最後一行逐字為「以上是 Antigravity IDE Agent 的回覆。」（中途進度訊息不得使用此署名行）'
 )
 
 

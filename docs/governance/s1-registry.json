@@ -545,9 +545,9 @@
       "fixedIn": null,
       "by": "第二意見 2026-11-19（逐筆對照 repo 原文與 git 歷史重新核對）",
       "verified": {
-        "by": "審查官 AUD-GEMINI-261217（2026-12-22 7 天複核）",
-        "date": "2026-12-22",
-        "basis": "看板 B-107／B-112 列與 AUDIT-LOG 流程事故列；docs/refactor-backlog.md §5.3 第 21 項過渡規則；排程（三）G3 D；TODO-LEDGER TD-001／TD-002（TD-142 3b 補齊 todoIds）；2026-12-05 複核（main 18bb5b82）：無同症再發；TD-001／TD-002（G3 D 交付唯一性）尚未落地並已排入下一批交付工具批，維持 planned；2026-12-14 複核（main 9f40d983）：無 MUST_READ_BLOCK_INVALID 同症再發；TD-001／TD-002 帳本獨占已於 B117-G3-DELIVERY-CORE-R1-261205 結案，惟 docs/TASKBOARD.md G3 列「交付檔名唯一性（同 TASK_ID 不同 SHA 拒絕）」與 C3/C4/C6/U-01/U-02 尚待閉環，維持 planned 並依 M-261214-0856-SO-1 建議 5 更新指向 TASKBOARD G3 列；2026-12-22 複核（main 46d518ed，M-261222-1429-SO-1 N2）：無 MUST_READ_BLOCK_INVALID 同症再發（S1C-030 根因不同）；docs/TASKBOARD.md G3 列「交付檔名唯一性（同 TASK_ID 不同 SHA 拒絕）」與 C3/C4/C6/U-01/U-02 尚待閉環，維持 planned"
+        "by": "審查官 AUD-GEMINI-261217（2026-12-27 7 天複核）",
+        "date": "2026-12-27",
+        "basis": "看板 B-107／B-112 列與 AUDIT-LOG 流程事故列；docs/refactor-backlog.md §5.3 第 21 項過渡規則；排程（三）G3 D；TODO-LEDGER TD-001／TD-002（TD-142 3b 補齊 todoIds）；2026-12-05 複核（main 18bb5b82）：無同症再發；TD-001／TD-002（G3 D 交付唯一性）尚未落地並已排入下一批交付工具批，維持 planned；2026-12-14 複核（main 9f40d983）：無 MUST_READ_BLOCK_INVALID 同症再發；TD-001／TD-002 帳本獨占已於 B117-G3-DELIVERY-CORE-R1-261205 結案，惟 docs/TASKBOARD.md G3 列「交付檔名唯一性（同 TASK_ID 不同 SHA 拒絕）」與 C3/C4/C6/U-01/U-02 尚待閉環，維持 planned 並依 M-261214-0856-SO-1 建議 5 更新指向 TASKBOARD G3 列；2026-12-22 複核（main 46d518ed，M-261222-1429-SO-1 N2）：無 MUST_READ_BLOCK_INVALID 同症再發（S1C-030 根因不同）；docs/TASKBOARD.md G3 列「交付檔名唯一性（同 TASK_ID 不同 SHA 拒絕）」與 C3/C4/C6/U-01/U-02 尚待閉環，維持 planned；2026-12-27 複核（main 4de12192）：無 MUST_READ_BLOCK_INVALID 同症再發（2026-12-26 21:09:41 RUNNER_UPDATED 停頓非 S1）；G3 其餘 7 項依 D-GOV-01 補齊欄位並連結本項，維持 planned"
       },
       "confirmed": true,
       "todoIds": [

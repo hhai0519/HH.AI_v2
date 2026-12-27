@@ -193,10 +193,28 @@ def _build_valid_d5_pack(
     mat_p.write_bytes((json.dumps(mat_doc) + "\n").encode("utf-8"))
 
     out_zip = tmp_path / "pack.zip"
+    ar_tree_oid = ap.affected_tests.compute_author_tree_oid(repo, base_oid, [rel_path], worktree_root=cand_work)
+    ar_doc = ap.affected_tests.build_affected_receipt(
+        base_oid=base_oid,
+        author_tree_oid=ar_tree_oid,
+        author_paths=[rel_path],
+        result={
+            "status": "PASS",
+            "scope": "AFFECTED",
+            "selected_files": ["scripts/tests/test_sample.py"],
+            "executed_files": ["scripts/tests/test_sample.py"],
+            "tests_total": 1,
+            "failures": 0,
+            "errors": 0,
+            "skipped": 0,
+        },
+    )
+    ar_p = ap.affected_tests.write_affected_receipt(tmp_path / "affected-receipt.json", ar_doc)
     args = [
         "dso-pack", "--repo", str(repo), "--base", base_oid, "--task-id", task_id,
         "--stage-dir", str(stage), "--out-zip", str(out_zip),
         "--patch", str(patch_p), "--definition", str(defn_p),
+        "--affected-receipt", str(ar_p),
         "--zip-entry-time", "taiwan",
     ]
     if rel_path.startswith("scripts/"):
@@ -207,7 +225,7 @@ def _build_valid_d5_pack(
     args.extend(["--json-out", str(pack_json)])
     rc = ap.main(args)
     assert rc == 0 and out_zip.is_file()
-    return {"repo": repo, "base_oid": base_oid, "task_id": task_id, "stage": stage, "out_zip": out_zip}
+    return {"repo": repo, "base_oid": base_oid, "task_id": task_id, "stage": stage, "out_zip": out_zip, "affected_receipt": ar_p}
 
 
 def _repack_zip_with_sums(src_dir: Path, out_zip: Path, *, drop_sums: bool = False, extra_file: tuple[str, bytes] | None = None, tamper_sums: bool = False) -> None:
@@ -484,12 +502,27 @@ def test_fast_unit_t1a_t1c_dso_pack_d5_check_parity_and_c2_readonly_git(tmp_path
         assert ap.main([
             "dso-pack", "--repo", str(c_built["repo"]), "--base", c_built["base_oid"],
             "--task-id", c_built["task_id"], "--stage-dir", str(st_sub),
-            "--patch", str(st_sub / "author.patch"), "--out-zip", str(z_out), *extra_cli,
+            "--patch", str(st_sub / "author.patch"), "--affected-receipt", str(c_built["affected_receipt"]),
+            "--out-zip", str(z_out), *extra_cli,
         ]) == 0
         with zipfile.ZipFile(z_out) as zf:
             em_case = json.loads(zf.read("EVIDENCE_MANIFEST.json").decode("utf-8"))
         assert ("RUNNER_UPDATE" in em_case["d5_eligibility"]["reasons"]) is want_ru
         assert em_case["d5_eligibility"]["eligible"] is (not want_ru)
+    # NB1 negative: omitting --affected-receipt on a patched pack fails closed
+    z_miss_ar = tmp_path / "missing_ar.zip"
+    st_miss = tmp_path / "st_missing_ar"
+    shutil.copytree(built["stage"], st_miss)
+    for rm_name in ("EVIDENCE_MANIFEST.json", "SHA256SUMS.txt"):
+        if (st_miss / rm_name).exists():
+            (st_miss / rm_name).unlink()
+    if (st_miss / "evidence" / "affected-receipt.json").exists():
+        (st_miss / "evidence" / "affected-receipt.json").unlink()
+    assert ap.main([
+        "dso-pack", "--repo", str(built["repo"]), "--base", built["base_oid"],
+        "--task-id", built["task_id"], "--stage-dir", str(st_miss),
+        "--patch", str(st_miss / "author.patch"), "--out-zip", str(z_miss_ar),
+    ]) == ap.EXIT_CHECK_FAIL and not z_miss_ar.exists()
 
     # C2(b) negative: writing into repo/.git would mutate snapshot and be caught by the guard.
     (repo / ".git" / "c2_probe.tmp").write_bytes(b"dirty")
