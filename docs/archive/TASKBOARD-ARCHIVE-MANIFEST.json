@@ -2091,6 +2091,22 @@
      "unit_bytes": 1787
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0076.md",
+   "batch": "B117-AUD261228-TAKEOVER-STATE-R1-261228",
+   "checkpoint_oid": "2dc2821e589e05e3a00b636867c95db1223930a5",
+   "file_sha256": "e1fe844576696dbffcefcc598dcf7f1cb7fb6c91431cd9d33cec6130f264572b",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD219-GATEWAY-PRE-E2E-FIX-R1-261223",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "656bb5ecda07f9090ceff03eeba5ead0d658120cd3926697b84e9c44b8fa12d8",
+     "unit_bytes": 1830
+    }
+   ]
   }
  ]
 }
