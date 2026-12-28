@@ -1255,3 +1255,42 @@ def test_td212_dso_verify_memory_limit_arg_and_forwarding_b3(tmp_path: Path, mon
     cmd = seen_cmds[0]
     assert "--mutant-memory-limit-mb" in cmd and cmd[cmd.index("--mutant-memory-limit-mb") + 1] == "512"
     assert "memory_limit_mb" in rep["mutation"]
+
+
+def test_nb26a_derive_mutate_test_cmd_with_test_map_placeholder(tmp_path, monkeypatch):
+    """NB26(a): with --test-map, default mutate test cmd contains {tests} placeholder even without focused tests."""
+    assert dv._derive_mutate_test_cmd({}, tmp_path, has_test_map=True) == "{python} -m pytest -p no:cacheprovider -q -x {tests}"
+    with pytest.raises(dv.DsoVerifyError) as exc_info_def:
+        dv._derive_mutate_test_cmd({}, tmp_path)
+    assert exc_info_def.value.reason_code == "TEST_CMD_MISSING"
+    with pytest.raises(dv.DsoVerifyError) as exc_info:
+        dv._derive_mutate_test_cmd({}, tmp_path, has_test_map=False)
+    assert exc_info.value.reason_code == "TEST_CMD_MISSING"
+
+    tfile = tmp_path / "scripts" / "tests" / "test_focus.py"
+    tfile.parent.mkdir(parents=True)
+    tfile.write_text("def test_ok(): pass\n", encoding="utf-8", newline="\n")
+    defn = {"focused": {"pytest_args": ["-q", "scripts/tests/test_focus.py"]}}
+    assert dv._derive_mutate_test_cmd(defn, tmp_path, has_test_map=False) == "{python} -m pytest -p no:cacheprovider -q -x scripts/tests/test_focus.py"
+    assert dv._derive_mutate_test_cmd(defn, tmp_path, has_test_map=True) == "{python} -m pytest -p no:cacheprovider -q -x {tests}"
+
+    # Integration check inside verify_pack: passes {tests} when --test-map given & no --mutate-test-cmd
+    repo, pack_zip, _base = _make_synthetic_pack(tmp_path)
+    tm_path = tmp_path / "tm.json"
+    tm_path.write_text('{"schema_version": 1, "default": ["scripts/tests/test_mod.py"], "map": {}}\n', encoding="utf-8", newline="\n")
+    with mock.patch.object(dv.bounded_process, "run_bounded", wraps=dv.bounded_process.run_bounded) as spy_rb:
+        dv.verify_pack(repo=repo, pack_path=pack_zip, work_parent=tmp_path, skip_fast=True, test_map_path=tm_path)
+    seen_cmds = [
+        list(c.args[0] if c.args else c.kwargs["cmd"])
+        for c in spy_rb.call_args_list
+        if any("diff_ast_mutate.py" in str(tok) for tok in (c.args[0] if c.args else c.kwargs["cmd"]))
+    ]
+    assert seen_cmds and seen_cmds[-1][seen_cmds[-1].index("--test-cmd") + 1] == "{python} -m pytest -p no:cacheprovider -q -x {tests}"
+    with mock.patch.object(dv.bounded_process, "run_bounded", wraps=dv.bounded_process.run_bounded) as spy_rb2:
+        dv.verify_pack(repo=repo, pack_path=pack_zip, work_parent=tmp_path, skip_fast=True, test_map_path=tm_path, mutate_test_cmd="explicit-cmd")
+    seen_cmds2 = [
+        list(c.args[0] if c.args else c.kwargs["cmd"])
+        for c in spy_rb2.call_args_list
+        if any("diff_ast_mutate.py" in str(tok) for tok in (c.args[0] if c.args else c.kwargs["cmd"]))
+    ]
+    assert seen_cmds2 and seen_cmds2[-1][seen_cmds2[-1].index("--test-cmd") + 1] == "explicit-cmd"

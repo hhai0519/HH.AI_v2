@@ -1348,6 +1348,7 @@ def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_ti
                     expected_base_oid=base,
                     expected_author_tree_oid=author_tree_oid,
                     expected_author_paths=author_paths,
+                    repo_root=cand,
                 )
             except affected_tests.AffectedSelectError as exc:
                 raise DraftError(exc.code) from None

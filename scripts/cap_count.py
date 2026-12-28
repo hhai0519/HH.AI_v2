@@ -30,6 +30,8 @@ EXEC_RECORD_REL = 'docs/governance/execution-record.json'
 PRODUCT_PREFIXES = ('runtime/', 'skills/', 'SOP/', 'shared/', 'templates/')
 CAP2_ANCHOR_TASK = 'B117-G5-BRANCH-MATCH-R4-261115'
 CAP2_TARGET = 20
+PRECOND_CLEAN_REFUSAL_WINDOW = 20
+PRECOND_CLEAN_REFUSAL_THRESHOLD = 2
 
 OID40_RE = re.compile(r'^[0-9a-f]{40}$')
 HEX_RE = re.compile(r'^[0-9a-f]{7,40}$')
@@ -42,6 +44,10 @@ FREEZE_LINE_RE = re.compile(
 )
 CAP_RESET_RE = re.compile(
     r'\bCAP_RESET=(ERROR_INTO_MAIN|S1|MANUAL_REMEDIATION|PATCH_BATCH):([A-Za-z0-9_-]+)\b'
+)
+PRECOND_REFUSAL_TOKEN_RE = re.compile(r'\bPRECOND_CLEAN_REFUSAL=([^\s|;,，。）)]+)')
+PRECOND_REFUSAL_VAL_RE = re.compile(
+    r'^([A-Z][A-Z0-9_]+):((?:PROMOTE-|READONLY-)?B[0-9]+[A-Za-z0-9]*-[A-Za-z0-9-]+-[0-9]{6})$'
 )
 TABLE_HEADER_PREFIX = '| 批次 commit |'
 
@@ -654,7 +660,53 @@ def count_cap2(root_dir: str, ref: str = 'HEAD', *, use_git: bool | None = None)
     }
 
 
-def format_lines(d6_data: dict | None = None, cap2_data: dict | None = None) -> list[str]:
+def count_precond_clean_refusal(
+    root_dir: str,
+    ref: str = 'HEAD',
+    *,
+    use_git: bool | None = None,
+    window: int = PRECOND_CLEAN_REFUSAL_WINDOW,
+) -> dict:
+    """§5.3 #38 / TD-193 read-only non-blocking counter for pre-write clean refusals."""
+    if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
+        raise CapCountError('WINDOW_INVALID', str(window))
+    root = os.path.abspath(root_dir)
+    ref_oid = _resolve_ref_oid(root, ref)
+    git_docs = (ref != 'HEAD') if use_git is None else bool(use_git)
+    audit_text = _read_doc_lf(root, AUDIT_LOG_REL, ref_oid=ref_oid, use_git=git_docs)
+    rows = parse_audit_log_rows(audit_text)
+    scanned = [r for r in rows if not r['is_readonly']][-window:]
+    items = []
+    for row in scanned:
+        for token in PRECOND_REFUSAL_TOKEN_RE.findall(row['raw']):
+            m = PRECOND_REFUSAL_VAL_RE.fullmatch(token)
+            if not m:
+                raise CapCountError('PRECOND_REFUSAL_MARKER_INVALID', token)
+            items.append({
+                'code': m.group(1),
+                'task': m.group(2),
+                'audit_oid': row['oid'],
+                'line_no': row['line_no'],
+            })
+    return {
+        'source': 'repo',
+        'ref': ref,
+        'ref_oid': ref_oid,
+        'window': window,
+        'rows_scanned': len(scanned),
+        'count': len(items),
+        'threshold': PRECOND_CLEAN_REFUSAL_THRESHOLD,
+        'defect_flag': len(items) >= PRECOND_CLEAN_REFUSAL_THRESHOLD,
+        'items': items,
+        'note': '§5.3 #38 寫產物前環境前置乾淨拒絕公開計數；不計 S1、不在 CI 判 FAIL，20 批內達 2 次視為流程缺陷',
+    }
+
+
+def format_lines(
+    d6_data: dict | None = None,
+    cap2_data: dict | None = None,
+    precond_data: dict | None = None,
+) -> list[str]:
     """Render deterministic single-line summaries for D6 and Cap Condition (2)."""
     lines = []
     if d6_data is not None:
@@ -673,18 +725,27 @@ def format_lines(d6_data: dict | None = None, cap2_data: dict | None = None) -> 
             f'product_batches={cap2_data["product_batches_total"]} '
             f'resets={len(cap2_data["resets_applied"])}'
         )
+    if precond_data is not None:
+        defect_flag = 'YES' if precond_data['defect_flag'] else 'NO'
+        lines.append(
+            f'CAP_COUNT_PRECOND_CLEAN_REFUSAL source={precond_data["source"]} '
+            f'count={precond_data["count"]} window={precond_data["window"]} '
+            f'threshold={precond_data["threshold"]} defect_flag={defect_flag}'
+        )
     return lines
 
 
 def compute_all(root_dir: str, ref: str = 'HEAD', mode: str = 'all', *, use_git: bool | None = None) -> dict:
     """Compute requested mode ('all', 'd6', or 'cap2') and return structured dict."""
-    if mode not in ('all', 'd6', 'cap2'):
+    if mode not in ('all', 'd6', 'cap2', 'precond'):
         raise CapCountError('MODE_INVALID', mode)
     result = {'source': 'repo', 'mode': mode}
     if mode in ('all', 'd6'):
         result['d6'] = count_d6(root_dir, ref=ref, use_git=use_git)
     if mode in ('all', 'cap2'):
         result['cap2'] = count_cap2(root_dir, ref=ref, use_git=use_git)
+    if mode in ('all', 'precond'):
+        result['precond_clean_refusal'] = count_precond_clean_refusal(root_dir, ref=ref, use_git=use_git)
     return result
 
 
@@ -692,7 +753,7 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description='TD-008 shared read-only counter for D6 freeze and cap condition (2)')
     parser.add_argument('--repo', default='.')
     parser.add_argument('--ref', default='HEAD')
-    parser.add_argument('--mode', choices=('all', 'd6', 'cap2'), default='all')
+    parser.add_argument('--mode', choices=('all', 'd6', 'cap2', 'precond'), default='all')
     parser.add_argument('--from-git', action='store_true', help='force reading docs from git --ref instead of working tree')
     parser.add_argument('--json', action='store_true')
     args = parser.parse_args(argv)
@@ -708,7 +769,7 @@ def main(argv=None) -> int:
     if args.json:
         print(json.dumps(data, ensure_ascii=False, sort_keys=True))
     else:
-        for line in format_lines(data.get('d6'), data.get('cap2')):
+        for line in format_lines(data.get('d6'), data.get('cap2'), data.get('precond_clean_refusal')):
             print(line)
     return 0
 

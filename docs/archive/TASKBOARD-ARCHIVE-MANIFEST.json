@@ -2075,6 +2075,22 @@
      "unit_bytes": 1874
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0075.md",
+   "batch": "B117-TD221-TD193-PRELOOP-SAFETY-R1-261228",
+   "checkpoint_oid": "7b1d9fd36ed3009011466695cbd39a9bfc901f1c",
+   "file_sha256": "c4dcf4ba9dddd122eade94b3fbca740ac0c1b3e61a5f22dd427852e0b5fbe21c",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-G6-WIN-CI-TESTS-SHARD-R1-261222",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "2f1b5f38e2e939202b0bb660f227a6a691027034eb0b4b0fcb660cca5ca16b09",
+     "unit_bytes": 1787
+    }
+   ]
   }
  ]
 }

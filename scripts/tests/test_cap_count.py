@@ -503,3 +503,90 @@ def test_d6_committed_audit_row_task_excluded_from_registry_diff_resets(tmp_path
     assert d6_b['counted_tasks'] == ['B117-CLEAN-1-261123', 'B117-CLEAN-2-REG-261124'], d6_b
     assert d6_b['repo_resets'] == ['B117-OWN-S1-261122'], d6_b
     assert d6_b['match'] is True and d6_b['reset_mismatch'] is None, d6_b
+
+
+# --- TD-193 / §5.3 #38: PRECOND_CLEAN_REFUSAL read-only counter tests ---
+
+def test_mut_fast_precond_clean_refusal_counts_window_readonly_and_errors(tmp_path, capsys):
+    repo, anchor_oid = _init_repo(tmp_path)
+    freeze = f'**治理凍結**：USER 2026-11-20 決定；連續無 S1 批數 0/20；最後歸零：{ANCHOR_TASK}（OK）；起算：{ANCHOR_TASK}（不含）'
+    base_rows = [f'| {anchor_oid} | 2026-11-15 | §4.1；{ANCHOR_TASK} | POST-MAIN VERIFIED | ok |']
+
+    # 0 items
+    _write_docs(repo, freeze_line=freeze, audit_rows=base_rows)
+    res0 = cc.count_precond_clean_refusal(str(repo))
+    assert res0['count'] == 0 and res0['defect_flag'] is False and res0['threshold'] == 2 and res0['window'] == 20
+    assert res0['items'] == [] and res0['rows_scanned'] == 1
+    assert cc.main(['--repo', str(repo), '--mode', 'precond']) == 0
+    out0 = capsys.readouterr().out
+    assert 'CAP_COUNT_PRECOND_CLEAN_REFUSAL source=repo count=0 window=20 threshold=2 defect_flag=NO' in out0
+
+    # 1 item -> defect_flag=False; readonly row with marker skipped
+    oid1 = 'a' * 40
+    oid2 = 'b' * 40
+    oid3 = 'c' * 40
+    rows1 = base_rows + [
+        f'| {oid1} | 2026-11-20 | §4.1；B117-A-R1-261120 | POST-MAIN VERIFIED | PRECOND_CLEAN_REFUSAL=SYNC_CLIENT_RUNNING:B117-A-R1-261120 |',
+        f'| {oid2} | 2026-11-21 | §4.1；READONLY-B117-RO-261121 只讀批 | POST-MAIN VERIFIED | PRECOND_CLEAN_REFUSAL=W2_REPARSE_FOUND:B117-RO-261121 |',
+    ]
+    _write_docs(repo, freeze_line=freeze, audit_rows=rows1)
+    res1 = cc.count_precond_clean_refusal(str(repo))
+    assert res1['count'] == 1 and res1['defect_flag'] is False and res1['rows_scanned'] == 2
+    assert res1['items'] == [{'code': 'SYNC_CLIENT_RUNNING', 'task': 'B117-A-R1-261120', 'audit_oid': oid1, 'line_no': 6}]
+
+    # 2 items -> defect_flag=True; CLI mode=all includes JSON key & text line
+    rows2 = rows1 + [
+        f'| {oid3} | 2026-11-22 | §4.1；B117-B-R1-261122 | POST-MAIN VERIFIED | PRECOND_CLEAN_REFUSAL=W2_DESKTOP_INI_FOUND:B117-B-R1-261122 |',
+    ]
+    _write_docs(repo, freeze_line=freeze, audit_rows=rows2)
+    res2 = cc.count_precond_clean_refusal(str(repo))
+    assert res2['count'] == 2 and res2['defect_flag'] is True
+    assert cc.main(['--repo', str(repo), '--mode', 'precond']) == 0
+    assert 'count=2 window=20 threshold=2 defect_flag=YES' in capsys.readouterr().out
+    assert cc.main(['--repo', str(repo), '--mode', 'precond', '--json']) == 0
+    j = json.loads(capsys.readouterr().out)
+    assert j['precond_clean_refusal']['count'] == 2 and j['precond_clean_refusal']['defect_flag'] is True
+
+    # Window boundary: 21st oldest non-readonly row falls outside window=20
+    filler = [f'| {f"{i:040x}"} | 2026-11-23 | §4.1；B117-F{i}-R1-261123 | POST-MAIN VERIFIED | ok |' for i in range(1, 21)]
+    rows_win = [rows2[0], rows2[1], *filler]
+    _write_docs(repo, freeze_line=freeze, audit_rows=rows_win)
+    res_win = cc.count_precond_clean_refusal(str(repo), window=20)
+    assert res_win['rows_scanned'] == 20 and res_win['count'] == 0 and res_win['defect_flag'] is False
+
+    # Malformed marker fails closed
+    rows_bad = base_rows + [f'| {oid1} | 2026-11-20 | §4.1；B117-X-R1-261120 | POST-MAIN VERIFIED | PRECOND_CLEAN_REFUSAL=bad_token |']
+    _write_docs(repo, freeze_line=freeze, audit_rows=rows_bad)
+    with pytest.raises(cc.CapCountError) as exc_bad:
+        cc.count_precond_clean_refusal(str(repo))
+    assert exc_bad.value.code == 'PRECOND_REFUSAL_MARKER_INVALID'
+
+    # Invalid window (bool, float, 0, negative) + valid boundary window=1
+    for bad_w in (True, False, 1.5, 0, -3):
+        with pytest.raises(cc.CapCountError) as exc_w:
+            cc.count_precond_clean_refusal(str(repo), window=bad_w)
+        assert exc_w.value.code == 'WINDOW_INVALID'
+    _write_docs(repo, freeze_line=freeze, audit_rows=base_rows)
+    res_w1 = cc.count_precond_clean_refusal(str(repo), window=1)
+    assert res_w1['rows_scanned'] == 1
+    # Explicit use_git=True vs use_git=False (kills use_git is None mutants: committed 3 rows vs dirty 1 row)
+    _write_docs(repo, freeze_line=freeze, audit_rows=rows2)
+    import subprocess as _sp
+    _sp.check_call(['git', '-C', str(repo), 'add', '.'])
+    _sp.check_call(['git', '-C', str(repo), 'commit', '-qm', 'precond_git'])
+    _write_docs(repo, freeze_line=freeze, audit_rows=base_rows)
+    assert cc.count_precond_clean_refusal(str(repo), ref='HEAD', use_git=True)['rows_scanned'] == 3
+    assert cc.count_precond_clean_refusal(str(repo), ref='HEAD', use_git=False)['rows_scanned'] == 1
+    assert cc.count_precond_clean_refusal(str(repo), ref='HEAD')['rows_scanned'] == 1
+    assert cc.count_precond_clean_refusal(str(repo), ref='HEAD~0')['rows_scanned'] == 3
+    # Invalid mode on compute_all
+    with pytest.raises(cc.CapCountError) as exc_m:
+        cc.compute_all(str(repo), mode='bogus')
+    assert exc_m.value.code == 'MODE_INVALID'
+
+    # Real repo compute_all(mode='all') includes precond_clean_refusal
+    if (REPO_ROOT / '.git').exists() and (REPO_ROOT / 'docs' / 'AUDIT-LOG.md').is_file():
+        all_res = cc.compute_all(str(REPO_ROOT), mode='all')
+        assert 'precond_clean_refusal' in all_res
+        assert all_res['precond_clean_refusal']['count'] == 0
+        assert all_res['precond_clean_refusal']['defect_flag'] is False

@@ -194,15 +194,17 @@ def _build_valid_d5_pack(
 
     out_zip = tmp_path / "pack.zip"
     ar_tree_oid = ap.affected_tests.compute_author_tree_oid(repo, base_oid, [rel_path], worktree_root=cand_work)
+    ar_sel = ap.affected_tests.select_affected_tests(cand_work, [rel_path])
     ar_doc = ap.affected_tests.build_affected_receipt(
         base_oid=base_oid,
         author_tree_oid=ar_tree_oid,
         author_paths=[rel_path],
         result={
             "status": "PASS",
-            "scope": "AFFECTED",
-            "selected_files": ["scripts/tests/test_sample.py"],
-            "executed_files": ["scripts/tests/test_sample.py"],
+            "scope": ar_sel["scope"],
+            "selected_files": ar_sel["selected_files"],
+            "executed_files": ar_sel["selected_files"],
+            "groups": [{"name": "g1", "files": ar_sel["selected_files"], "rc": 0, "tests": 1, "failures": 0, "errors": 0}],
             "tests_total": 1,
             "failures": 0,
             "errors": 0,

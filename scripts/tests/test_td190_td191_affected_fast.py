@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import stat
+import statistics
 import sys
 import types
 
@@ -216,7 +217,9 @@ def test_td195_estimate_duration_and_invalid_timings_fail_closed(tmp_path: Path,
     """TD-195 A5 + C5: gate4_timings.json missing vs median uncalibrated default vs fail-closed TIMINGS_FILE_INVALID."""
     real_est = af.estimate_affected_duration_sec(REPO_ROOT, ["scripts/tests/test_reply_check.py", "scripts/tests/test_uncalibrated_xyz.py"])
     assert real_est["timings_source"] == "gate4_timings.json"
-    assert real_est["uncalibrated_count"] == 1 and real_est["uncalibrated_default_sec"] >= 20.0
+    assert real_est["uncalibrated_count"] == 1
+    real_files = json.loads((REPO_ROOT / "scripts" / "gate4_timings.json").read_text(encoding="utf-8"))["files"]
+    assert real_est["uncalibrated_default_sec"] == round(statistics.median(real_files.values()), 3) > 0
     assert real_est["estimated_sec"] > real_est["uncalibrated_default_sec"]
 
     syn_missing = _make_min_repo(tmp_path / "no_tim", {"test_ok.py": "def test_ok():\n    assert True\n"})

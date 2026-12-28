@@ -2484,7 +2484,9 @@ def test_fast_unit_collect_dso_stage_flat_and_structured_compat(tmp_path: Path, 
             encoding="utf-8",
             newline="\n",
         )
-        subprocess.run(["git", "-C", str(repo), "add", "docs/note.md", "scripts/diff_ast_mutate.py"], check=True)
+        (repo / "scripts" / "tests").mkdir(parents=True, exist_ok=True)
+        (repo / "scripts/tests/test_check_consistency.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8", newline="\n")
+        subprocess.run(["git", "-C", str(repo), "add", "docs/note.md", "scripts/diff_ast_mutate.py", "scripts/tests/test_check_consistency.py"], check=True)
         subprocess.run(["git", "-C", str(repo), "commit", "-qm", "doc"], check=True)
         base_doc = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
         (repo / "docs/note.md").write_text("hi v2\n", encoding="utf-8", newline="\n")
@@ -2504,7 +2506,7 @@ def test_fast_unit_collect_dso_stage_flat_and_structured_compat(tmp_path: Path, 
         doc_tree = ap.affected_tests.compute_author_tree_oid(repo, base_doc, ["docs/note.md"], worktree_root=wt_doc)
         ar_doc = ap.affected_tests.build_affected_receipt(
             base_oid=base_doc, author_tree_oid=doc_tree, author_paths=["docs/note.md"],
-            result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_check_consistency.py"], "executed_files": ["scripts/tests/test_check_consistency.py"], "tests_total": 1, "failures": 0, "errors": 0, "skipped": 0},
+            result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_check_consistency.py"], "executed_files": ["scripts/tests/test_check_consistency.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_check_consistency.py"], "tests": 1}], "tests_total": 1, "failures": 0, "errors": 0, "skipped": 0},
         )
         ar_doc_p = ap.affected_tests.write_affected_receipt(root_p / "ar_doc.json", ar_doc)
 
@@ -4418,8 +4420,47 @@ def test_fast_unit_parse_ci_artifacts_b5() -> None:
 
 # ---- TD-211 / TD-212(c) / B5 / NB2 / NB4 / NB5 tests ----
 
+
+def test_fast_unit_r56_dso_pack_nb25_passes_live_patched_repo_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """NB25 / SO §四: dso-pack --patch calls verify_affected_receipt inside TemporaryDirectory with live ar_wc."""
+    stub_dam = (
+        b"import json, pathlib, sys\n"
+        b"out = sys.argv[sys.argv.index('--json-out') + 1]\n"
+        b"pathlib.Path(out).write_bytes(json.dumps({'summary': {'total': 0}}).encode('utf-8'))\n"
+    )
+    repo_p = tmp_path / "r56_dp"
+    base_oid = _init_mini_repo(repo_p, {"docs/HANDOVER.md": b"base\n", "scripts/diff_ast_mutate.py": stub_dam})
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    (stage / "hello.txt").write_bytes(b"ok\n")
+    (repo_p / "docs" / "HANDOVER.md").write_text("v2\n", encoding="utf-8", newline="\n")
+    patch_p = tmp_path / "p.patch"
+    patch_p.write_text(subprocess.check_output(["git", "-C", str(repo_p), "diff"], text=True), encoding="utf-8", newline="\n")
+    (repo_p / "docs" / "HANDOVER.md").write_text("base\n", encoding="utf-8", newline="\n")
+    ar_p = tmp_path / "ar.json"
+    ar_p.write_text("{}", encoding="utf-8", newline="\n")
+
+    seen: list[tuple[bool, Path | None]] = []
+    def _spy(path, **kw):
+        rr = kw.get("repo_root")
+        seen.append((rr is not None and Path(rr).is_dir() and Path(rr).resolve() != repo_p.resolve(), Path(rr) if rr else None))
+        return {"status": "PASS", "scope": "NO_EFFECT", "base_oid": base_oid, "author_tree_oid": "c" * 40, "tests_total": 0}
+    monkeypatch.setattr(ap.affected_tests, "verify_affected_receipt", _spy)
+    oz = tmp_path / "out.zip"
+    rc = ap.main(["dso-pack", "--repo", str(repo_p), "--base", base_oid, "--task-id", "T-NB25", "--stage-dir", str(stage), "--patch", str(patch_p), "--affected-receipt", str(ar_p), "--out-zip", str(oz)])
+    assert rc == 0 and len(seen) == 1 and seen[0][0] is True
+
+    # Without --patch, repo_root is repo_p itself (keep working tree edit so author_tree_oid != base)
+    (repo_p / "docs" / "HANDOVER.md").write_text("v2\n", encoding="utf-8", newline="\n")
+    seen.clear()
+    monkeypatch.setattr(ap.affected_tests, "verify_affected_receipt", lambda p, **kw: (seen.append((Path(kw["repo_root"]).resolve() == repo_p.resolve(), Path(kw["repo_root"]))), {"status": "PASS", "scope": "NO_EFFECT", "base_oid": base_oid, "author_tree_oid": "c" * 40, "tests_total": 0})[1])
+    oz2 = tmp_path / "out2.zip"
+    rc2 = ap.main(["dso-pack", "--repo", str(repo_p), "--base", base_oid, "--task-id", "T-NB25B", "--stage-dir", str(stage), "--changed-files", "docs/HANDOVER.md", "--affected-receipt", str(ar_p), "--out-zip", str(oz2)])
+    assert rc2 == 0 and len(seen) == 1 and seen[0][0] is True
+
+
 def test_fast_unit_td211_output_form_failed_nodeids_and_nb5() -> None:
-    assert ap.DEFAULT_POSTMAIN_AUDIT_TIMEOUT == 1800.0
+    assert ap.DEFAULT_POSTMAIN_AUDIT_TIMEOUT == 3000.0
     sample = (
         "\x1b[31mFAILED\x1b[0m scripts/tests/test_a.py::test_one - AssertionError: boom\n"
         "ERROR scripts/tests/test_collect.py\n"

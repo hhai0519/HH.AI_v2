@@ -177,25 +177,25 @@ def test_mut_fast_constants_and_helpers(tmp_path: Path, monkeypatch: pytest.Monk
     with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_INVALID"):
         af.verify_affected_receipt(list_p, expected_base_oid="1" * 40, expected_author_tree_oid="2" * 40, expected_author_paths=["scripts/a.py"])
     base, tree, paths = "1" * 40, "2" * 40, ["scripts/a.py"]
-    af_base = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result={"status": "PASS", "scope": "AFFECTED", "executed_files": ["scripts/tests/test_a.py"], "tests_total": 1})
+    af_base = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "executed_files": ["scripts/tests/test_a.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1}], "tests_total": 1})
     assert af.verify_affected_receipt(af.write_affected_receipt(tmp_path / "af_one.json", af_base), expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)["tests_total"] == 1
     af_ne = af.write_affected_receipt(tmp_path / "af_ne.json", ar)
     assert af.verify_affected_receipt(af_ne, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)["scope"] == "NO_EFFECT"
-    for lbl, mut in [("bool", lambda d: d.__setitem__("tests_total", True)), ("err", lambda d: d.__setitem__("errors", 1)), ("no_exec", lambda d: d.__setitem__("executed_files", []))]:
+    for lbl, mut, want in [("bool", lambda d: d.__setitem__("tests_total", True), "AFFECTED_RECEIPT_EMPTY_OR_FAILED"), ("err", lambda d: d.__setitem__("errors", 1), "AFFECTED_RECEIPT_EMPTY_OR_FAILED"), ("no_exec", lambda d: d.__setitem__("executed_files", []), "AFFECTED_RECEIPT_EXECUTED_MISMATCH")]:
         bad = dict(af_base)
         mut(bad)
         bp = af.write_affected_receipt(tmp_path / f"af_{lbl}.json", bad)
-        with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_EMPTY_OR_FAILED"):
+        with pytest.raises(af.AffectedSelectError, match=want):
             af.verify_affected_receipt(bp, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)
     af_nb18 = af.build_affected_receipt(
         base_oid=base, author_tree_oid=tree, author_paths=paths, author_patch_sha256="A" * 64,
-        result={"status": "PASS", "scope": "AFFECTED", "executed_files": ["scripts/tests/test_a.py"], "tests_total": 1, "workers": 4, "groups": [{"name": "g1", "rc": 0}]},
+        result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "executed_files": ["scripts/tests/test_a.py"], "tests_total": 1, "workers": 4, "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1}]},
     )
     nb18_doc = af.verify_affected_receipt(af.write_affected_receipt(tmp_path / "af_nb18.json", af_nb18), expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)
     assert nb18_doc["workers"] == 4 and nb18_doc["author_patch_sha256"] == "A" * 64
     for lbl, bad_rc in [("rc1", 1), ("rcnone", None)]:
         bad_g = dict(af_nb18)
-        bad_g["groups"] = [{"name": "g1", "rc": bad_rc}]
+        bad_g["groups"] = [{"name": "g1", "rc": bad_rc, "files": ["scripts/tests/test_a.py"], "tests": 1}]
         bp_g = af.write_affected_receipt(tmp_path / f"af_g_{lbl}.json", bad_g)
         with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_EMPTY_OR_FAILED"):
             af.verify_affected_receipt(bp_g, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)
@@ -212,6 +212,103 @@ def test_mut_fast_constants_and_helpers(tmp_path: Path, monkeypatch: pytest.Monk
     # prompt_builder.py M-00c421c5b4 (run_protocol_text RUNNER_UPDATED same-turn line)
     pb_lines = pb.run_protocol_text("production", runner_update=True)
     assert any("RUN_STOPPED CODE=RUNNER_UPDATED" in ln and "請立即再次執行第一個命令" in ln for ln in pb_lines)
+
+
+
+def test_mut_fast_nb25_and_nb26b_receipt_tampering_and_regex(tmp_path: Path) -> None:
+    """NB25: re-selection, executed==selected, non-empty groups, test sum, group files union (no dupes), NO_EFFECT strictness; NB26(b): .+.md$ -> .+\\.md$."""
+    syn = _make_min_repo(
+        tmp_path / "nb25_repo",
+        {
+            "test_a.py": "import mod_a\ndef test_a(): pass\n",
+            "test_b.py": "import mod_a\ndef test_b(): pass\n",
+            "test_check_27_secret_guidance.py": "def test_c27(): pass\n",
+            "test_check_consistency.py": "def test_cc(): pass\n",
+            "test_rule_loadability.py": "def test_rl(): pass\n",
+            "test_rule_traceability.py": "def test_rt(): pass\n",
+        },
+        scripts={"mod_a.py": "X = 1\n"},
+    )
+    # NB26(b): .agents/fooXmd MUST NOT match rule tests (escalates to FULL instead)
+    (syn / ".agents").mkdir(exist_ok=True)
+    sel_xmd = af.select_affected_tests(syn, [".agents/fooXmd"])
+    assert sel_xmd["status"] == "ESCALATE_FULL_SUITE" and sel_xmd["scope"] == "FULL"
+    sel_md = af.select_affected_tests(syn, [".agents/foo.md"])
+    assert sel_md["status"] == "APPLICABLE" and "scripts/tests/test_rule_loadability.py" in sel_md["selected_files"]
+    sel_cmd = af.select_affected_tests(syn, [".claude/bar.md"])
+    assert sel_cmd["status"] == "APPLICABLE" and "scripts/tests/test_rule_loadability.py" in sel_cmd["selected_files"]
+
+    base, tree, paths = "1" * 40, "2" * 40, ["scripts/mod_a.py"]
+    good_res = {
+        "status": "PASS", "scope": "AFFECTED",
+        "selected_files": ["scripts/tests/test_a.py", "scripts/tests/test_b.py"],
+        "executed_files": ["scripts/tests/test_b.py", "scripts/tests/test_a.py"],
+        "groups": [
+            {"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 2},
+            {"name": "g2", "rc": 0, "files": ["scripts/tests/test_b.py"], "tests": 3},
+        ],
+        "tests_total": 5, "failures": 0, "errors": 0,
+    }
+    good = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result=good_res)
+    gp = af.write_affected_receipt(tmp_path / "good.json", good)
+    assert af.verify_affected_receipt(gp, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths, repo_root=syn)["tests_total"] == 5
+
+    # All SO tampering scenarios MUST fail closed
+    tamper_cases = [
+        ("exec_truncated", lambda d: d.__setitem__("executed_files", ["scripts/tests/test_a.py"]), "AFFECTED_RECEIPT_EXECUTED_MISMATCH"),
+        ("groups_empty", lambda d: d.__setitem__("groups", []), "AFFECTED_RECEIPT_EMPTY_OR_FAILED"),
+        ("groups_not_list", lambda d: d.__setitem__("groups", "nope"), "AFFECTED_RECEIPT_INVALID"),
+        ("groups_non_dict", lambda d: d.__setitem__("groups", ["bad"]), "AFFECTED_RECEIPT_INVALID"),
+        ("sel_dup", lambda d: d.__setitem__("selected_files", ["scripts/tests/test_a.py", "scripts/tests/test_a.py"]), "AFFECTED_RECEIPT_INVALID"),
+        ("exec_dup", lambda d: d.__setitem__("executed_files", ["scripts/tests/test_a.py", "scripts/tests/test_a.py"]), "AFFECTED_RECEIPT_INVALID"),
+        ("sel_forged", lambda d: d.__setitem__("selected_files", ["scripts/tests/test_a.py"]), "AFFECTED_RECEIPT_SELECTED_MISMATCH"),
+        ("scope_no_effect", lambda d: (d.__setitem__("scope", "NO_EFFECT"), d.__setitem__("tests_total", 0), d.__setitem__("selected_files", []), d.__setitem__("executed_files", []), d.__setitem__("groups", [])), "AFFECTED_RECEIPT_SCOPE_MISMATCH"),
+        ("group_tests_zero", lambda d: d.__setitem__("groups", [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 0}, {"name": "g2", "rc": 0, "files": ["scripts/tests/test_b.py"], "tests": 5}]), "AFFECTED_RECEIPT_GROUPS_TOTAL_MISMATCH"),
+        ("group_tests_bool", lambda d: d.__setitem__("groups", [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": True}, {"name": "g2", "rc": 0, "files": ["scripts/tests/test_b.py"], "tests": 4}]), "AFFECTED_RECEIPT_GROUPS_TOTAL_MISMATCH"),
+        ("group_sum_mismatch", lambda d: d.__setitem__("tests_total", 6), "AFFECTED_RECEIPT_GROUPS_TOTAL_MISMATCH"),
+        ("group_files_empty", lambda d: d.__setitem__("groups", [{"name": "g1", "rc": 0, "files": [], "tests": 2}, {"name": "g2", "rc": 0, "files": ["scripts/tests/test_b.py"], "tests": 3}]), "AFFECTED_RECEIPT_GROUPS_FILES_MISMATCH"),
+        ("group_files_dup", lambda d: d.__setitem__("groups", [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 2}, {"name": "g2", "rc": 0, "files": ["scripts/tests/test_a.py", "scripts/tests/test_b.py"], "tests": 3}]), "AFFECTED_RECEIPT_GROUPS_FILES_MISMATCH"),
+        ("group_files_missing", lambda d: d.__setitem__("groups", [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 5}]), "AFFECTED_RECEIPT_GROUPS_FILES_MISMATCH"),
+        ("sel_non_list", lambda d: d.__setitem__("selected_files", "bad"), "AFFECTED_RECEIPT_INVALID"),
+        ("sel_non_str", lambda d: d.__setitem__("selected_files", [123]), "AFFECTED_RECEIPT_INVALID"),
+        ("exec_non_list", lambda d: d.__setitem__("executed_files", "bad"), "AFFECTED_RECEIPT_INVALID"),
+        ("exec_non_str", lambda d: d.__setitem__("executed_files", [123]), "AFFECTED_RECEIPT_INVALID"),
+        ("groups_int", lambda d: d.__setitem__("groups", 123), "AFFECTED_RECEIPT_INVALID"),
+        ("group_files_int", lambda d: d.__setitem__("groups", [{"name": "g1", "rc": 0, "files": 123, "tests": 2}, {"name": "g2", "rc": 0, "files": ["scripts/tests/test_b.py"], "tests": 3}]), "AFFECTED_RECEIPT_GROUPS_FILES_MISMATCH"),
+        ("group_files_non_str", lambda d: d.__setitem__("groups", [{"name": "g1", "rc": 0, "files": [123], "tests": 2}, {"name": "g2", "rc": 0, "files": ["scripts/tests/test_b.py"], "tests": 3}]), "AFFECTED_RECEIPT_GROUPS_FILES_MISMATCH"),
+    ]
+    for lbl, mut, want in tamper_cases:
+        bad = json.loads(json.dumps(good))
+        mut(bad)
+        bp = af.write_affected_receipt(tmp_path / f"tamper_{lbl}.json", bad)
+        with pytest.raises(af.AffectedSelectError, match=want) as exc_t:
+            af.verify_affected_receipt(bp, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths, repo_root=syn)
+        if lbl in ("group_files_empty", "group_files_int", "group_files_non_str"):
+            assert "group_files_invalid" in str(exc_t.value), (lbl, str(exc_t.value))
+    # Kill L580 bool(exec_files) check (without repo_root, empty sel/exec with non-empty groups & tests_total>0)
+    bad_no_exec = json.loads(json.dumps(good))
+    bad_no_exec["selected_files"] = []
+    bad_no_exec["executed_files"] = []
+    bp_ne = af.write_affected_receipt(tmp_path / "tamper_empty_exec_both.json", bad_no_exec)
+    with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_EMPTY_OR_FAILED"):
+        af.verify_affected_receipt(bp_ne, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)
+
+    # NO_EFFECT receipt with forged non-empty fields rejected even without repo_root
+    ne_base = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=["docs/HANDOVER.md"], result={"status": "PASS", "scope": "NO_EFFECT"})
+    for lbl, mut in [
+        ("ne_tests", lambda d: d.__setitem__("tests_total", 1)),
+        ("ne_bool", lambda d: d.__setitem__("tests_total", False)),
+        ("ne_groups", lambda d: d.__setitem__("groups", [{"name": "g1", "rc": 0}])),
+        ("ne_fail", lambda d: d.__setitem__("failures", 1)),
+        ("ne_err", lambda d: d.__setitem__("errors", 1)),
+        ("ne_sel", lambda d: d.__setitem__("selected_files", ["scripts/tests/test_a.py"])),
+        ("ne_exec", lambda d: d.__setitem__("executed_files", ["scripts/tests/test_a.py"])),
+    ]:
+        bad_ne = json.loads(json.dumps(ne_base))
+        mut(bad_ne)
+        bp_ne = af.write_affected_receipt(tmp_path / f"bad_{lbl}.json", bad_ne)
+        with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_INVALID"):
+            af.verify_affected_receipt(bp_ne, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=["docs/HANDOVER.md"])
 
 
 def test_mut_fast_git_ro_and_compute_tree_mocked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -739,10 +836,12 @@ def test_mut_fast_draft_precheck_winemu_and_nb5(tmp_path: Path, monkeypatch: pyt
     # _run_base_diff_verify_all with valid affected_receipt -> REUSED_RECEIPT, and failing status raises
     w_ar = tmp_path / "w_ar"
     (w_ar / "candclone" / "scripts" / "tests").mkdir(parents=True)
+    (w_ar / "candclone" / "scripts" / "a.py").write_text("X = 1\n", encoding="utf-8", newline="\n")
+    (w_ar / "candclone" / "scripts" / "tests" / "test_a.py").write_text("import a\ndef test_a():\n    assert a.X == 1\n", encoding="utf-8", newline="\n")
     (w_ar / "plan.json").write_text('{"allowed_paths": ["scripts/a.py"]}', encoding="utf-8", newline="\n")
     rp_ar = af.write_affected_receipt(
         tmp_path / "ar_ok.json",
-        af.build_affected_receipt(base_oid="1" * 40, author_tree_oid="2" * 40, author_paths=["scripts/a.py"], result={"status": "PASS", "scope": "AFFECTED", "executed_files": ["scripts/tests/test_a.py"], "tests_total": 1}),
+        af.build_affected_receipt(base_oid="1" * 40, author_tree_oid="2" * 40, author_paths=["scripts/a.py"], result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "executed_files": ["scripts/tests/test_a.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1}], "tests_total": 1}),
     )
     monkeypatch.setattr(q2.affected_tests, "compute_author_tree_oid", lambda *a, **k: "2" * 40)
     monkeypatch.setattr(q2, "assert_baseclone", lambda *a, **k: "t" * 40)
@@ -945,7 +1044,7 @@ def test_b2_b3_q2_receipt_verification_matrices(tmp_path: Path) -> None:
     paths = ["scripts/a.py"]
     res_ok = {
         "status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"],
-        "executed_files": ["scripts/tests/test_a.py"], "groups": [], "tests_total": 3,
+        "executed_files": ["scripts/tests/test_a.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 3}], "tests_total": 3,
         "failures": 0, "errors": 0, "skipped": 0, "elapsed_sec": 1.2, "timeout_sec": 60.0,
     }
     rec = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result=res_ok)

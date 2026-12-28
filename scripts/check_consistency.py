@@ -2851,6 +2851,7 @@ def _parse_workflow_jobs_and_steps(wf_content: str) -> dict:
                 'line_no': line_no,
                 'continue_on_error': False,
                 'if': None,
+                'timeout_minutes': None,
                 'steps': []
             }
             jobs[job_name] = current_job
@@ -2866,6 +2867,8 @@ def _parse_workflow_jobs_and_steps(wf_content: str) -> dict:
                 current_job['continue_on_error'] = (val == "true")
             elif stripped.startswith("if:"):
                 current_job['if'] = stripped.split(":", 1)[1].strip()
+            elif stripped.startswith("timeout-minutes:"):
+                current_job['timeout_minutes'] = _strip_yaml_comment(stripped.split(":", 1)[1]).strip()
             continue
 
         if stripped.startswith("- "):
@@ -3061,6 +3064,113 @@ _YAML_LINE_RE = re.compile(r"""^(?:'[^']*'|"[^"]*"|[^'"#]|(?<=[^\s])#)*""")
 _YAML_QUOTED_RE = re.compile(r"""^(['"])(.*)\1$""")
 _YAML_WRITE_VALUE_RE = re.compile(r""":\s*(?:['"]\s*)?write\b""", re.IGNORECASE)
 _YAML_USES_RE = re.compile(r"""(?:^|[\s,{])(?:(['"])uses\1|uses)\s*:\s*([^\s}#]+)""")
+_STRICT_WF_KV_RE = re.compile(r"""^([ ]*)(- )?([A-Za-z0-9_-]+):(?:[ ]+(.*))?$""")
+_WF_FORBIDDEN_VAL_PREFIXES = ('!', '&', '*', '>', '|', '?', '{')
+_WF_NONEMPTY_KEYS = ('continue-on-error', 'uses', 'timeout-minutes', 'if', 'shell', 'runs-on')
+_WF_TIMEOUT_RE = re.compile(r'^[1-9]\d*$')
+
+
+def _validate_workflow_yaml_and_permissions(wf_lines, rel):
+    """TD-221 / B1: Strict whole-file workflow YAML subset & canonical 2-line permissions."""
+    fails = []
+    perm_count = 0
+    has_top_level_contents_read = False
+    before_jobs = True
+    in_run_block = False
+    run_block_indent = None
+    expect_contents_read_at = None
+    expect_perm_end_at = False
+
+    for line_no, raw_line in enumerate(wf_lines, 1):
+        body = raw_line.rstrip('\n')
+        lead_ws = body[: len(body) - len(body.lstrip(' \t'))]
+        stripped_raw = body.strip()
+        if in_run_block:
+            if not stripped_raw:
+                continue
+            if len(lead_ws) > run_block_indent and '\t' not in lead_ws:
+                continue
+            in_run_block = False
+
+        if not stripped_raw or stripped_raw.startswith('#'):
+            if expect_contents_read_at == line_no:
+                fails.append(f"{rel}:{line_no}  頂層 permissions 必須為標準兩行 'permissions:\\n  contents: read'")
+                expect_contents_read_at = None
+            continue
+
+        code = _strip_yaml_comment(body).rstrip()
+        stripped = code.strip()
+
+        if _YAML_WRITE_VALUE_RE.search(code):
+            fails.append(f"{rel}:{line_no}  工作流程包含未授權之寫入權限: {stripped}")
+
+        for m_uses in _YAML_USES_RE.finditer(code):
+            uses_part = _unquote_yaml_scalar(m_uses.group(2).rstrip(','))
+            if not uses_part.startswith('./'):
+                if '@' not in uses_part:
+                    fails.append(f"{rel}:{line_no}  Action '{uses_part}' 缺少版本/SHA: {uses_part}")
+                else:
+                    act, ref = uses_part.split('@', 1)
+                    if not re.fullmatch(r'[0-9a-fA-F]{40}', ref.strip()):
+                        fails.append(f"{rel}:{line_no}  Action '{act}' 未固定至 40-hex commit SHA (實際為 '{ref.strip()}')")
+
+        if '\t' in lead_ws:
+            fails.append(f"{rel}:{line_no}  工作流程禁止使用 Tab 縮排")
+            continue
+
+        m_kv = _STRICT_WF_KV_RE.match(code)
+        if not m_kv:
+            fails.append(f"{rel}:{line_no}  工作流程包含非法 YAML 語法或非標準鍵名: {stripped}")
+            if expect_contents_read_at == line_no:
+                fails.append(f"{rel}:{line_no}  頂層 permissions 必須為標準兩行 'permissions:\\n  contents: read'")
+                expect_contents_read_at = None
+            continue
+
+        indent = len(m_kv.group(1))
+        dash = m_kv.group(2)
+        key = m_kv.group(3)
+        val = (m_kv.group(4) or '').strip()
+
+        if val:
+            is_run_block = (key == 'run' and val == '|')
+            if val[0] in _WF_FORBIDDEN_VAL_PREFIXES and not is_run_block:
+                fails.append(f"{rel}:{line_no}  工作流程包含禁止之 YAML 標記/區塊/錨點/流式映射: {stripped}")
+            if key != 'run' and '\\' in val:
+                fails.append(f"{rel}:{line_no}  工作流程包含禁止之跳脫字元: {stripped}")
+            if is_run_block:
+                in_run_block = True
+                run_block_indent = indent
+        elif key in _WF_NONEMPTY_KEYS:
+            fails.append(f"{rel}:{line_no}  工作流程鍵 '{key}' 不可換行或空值")
+
+        if expect_contents_read_at is not None:
+            if indent == 2 and dash is None and key == 'contents' and val == 'read':
+                has_top_level_contents_read = True
+                expect_contents_read_at = None
+                expect_perm_end_at = True
+                continue
+            fails.append(f"{rel}:{line_no}  頂層 permissions 必須為標準兩行 'permissions:\\n  contents: read'")
+            expect_contents_read_at = None
+
+        if expect_perm_end_at:
+            if indent > 0:
+                fails.append(f"{rel}:{line_no}  頂層 permissions 僅允許單一 'contents: read' 項目: {stripped}")
+            else:
+                expect_perm_end_at = False
+
+        if indent == 0 and dash is None and key == 'jobs':
+            before_jobs = False
+
+        if key.lower() == 'permissions':
+            perm_count += 1
+            if perm_count == 1 and before_jobs and indent == 0 and dash is None and key == 'permissions' and val == '':
+                expect_contents_read_at = line_no + 1
+            else:
+                fails.append(f"{rel}:{line_no}  工作流程 permissions 僅允許於頂層出現一次標準兩行: {stripped}")
+
+    if not has_top_level_contents_read:
+        fails.append(f"{rel}:0  工作流程缺少頂層 'permissions: contents: read' 宣告")
+    return fails, has_top_level_contents_read
 
 
 def _strip_yaml_comment(line):
@@ -3098,56 +3208,9 @@ def check_22_ci_supply_chain(root_dir=None):
             with open(workflow_path, "r", encoding="utf-8") as f:
                 wf_lines = f.readlines()
 
-            has_top_level_contents_read = False
-            before_jobs = True
-            perm_block_indent = None
-
-            for line_no, raw_line in enumerate(wf_lines, 1):
-                code = _strip_yaml_comment(raw_line).rstrip()
-                stripped = code.strip()
-                if not stripped:
-                    continue
-                indent = len(code) - len(code.lstrip())
-
-                # 檢查 jobs 內外每一行是否含未授權 write / write-all 權限（B2(a) / M4）
-                if _YAML_WRITE_VALUE_RE.search(raw_line):
-                    fails.append(f"{rel}:{line_no}  工作流程包含未授權之寫入權限: {stripped}")
-
-                if indent == 0 and stripped.startswith("jobs:"):
-                    before_jobs = False
-                    continue
-
-                if before_jobs:
-                    if perm_block_indent is not None and indent <= perm_block_indent:
-                        perm_block_indent = None
-                    if indent == 0 and stripped.startswith("permissions:"):
-                        rest = stripped.split(":", 1)[1].strip()
-                        if not rest:
-                            perm_block_indent = 0
-                        elif "{" in rest:
-                            for pair in rest.strip("{}").split(","):
-                                if ":" in pair:
-                                    pk, pv = pair.split(":", 1)
-                                    if pk.strip() == "contents" and _unquote_yaml_scalar(pv) == "read":
-                                        has_top_level_contents_read = True
-                    elif perm_block_indent == 0 and ":" in stripped:
-                        pk, pv = stripped.split(":", 1)
-                        if pk.strip() == "contents" and _unquote_yaml_scalar(pv) == "read":
-                            has_top_level_contents_read = True
-                # 檢查所有非本地遠端 uses: action（含行內 flow/引號/冒號前空白）是否固定至 40-hex commit SHA（B2(b) / R2）
-                for m_uses in _YAML_USES_RE.finditer(raw_line):
-                    uses_part = _unquote_yaml_scalar(m_uses.group(2).rstrip(","))
-                    if not uses_part.startswith("./"):
-                        if "@" not in uses_part:
-                            fails.append(f"{rel}:{line_no}  Action '{uses_part}' 缺少版本/SHA: {uses_part}")
-                        else:
-                            act, ref = uses_part.split("@", 1)
-                            if not re.fullmatch(r"[0-9a-fA-F]{40}", ref.strip()):
-                                fails.append(f"{rel}:{line_no}  Action '{act}' 未固定至 40-hex commit SHA (實際為 '{ref.strip()}')")
-
-            if not has_top_level_contents_read:
-                fails.append(f"{rel}:0  工作流程缺少頂層 'permissions: contents: read' 宣告")
-            else:
+            wf_fails, _has_top_level_contents_read = _validate_workflow_yaml_and_permissions(wf_lines, rel)
+            fails.extend(wf_fails)
+            if not wf_fails:
                 infos.append(f"{rel} 頂層權限驗證通過 (contents: read, zero write)")
 
             # 2. 檢驗 CI 管道 Fail-Closed 與必要閘門不變量（S1：所有 workflow 禁 continue-on-error: true）
@@ -3161,6 +3224,9 @@ def check_22_ci_supply_chain(root_dir=None):
                     fails.append(f"{rel}:{job['line_no']}  工作 '{job_name}' 包含禁止之 'continue-on-error: true'")
                 if is_req_job and job.get("if"):
                     fails.append(f"{rel}:{job['line_no']}  必要驗證工作 '{job_name}' 包含禁止之條件式跳過 'if: {job['if']}'")
+                raw_tm = job.get("timeout_minutes")
+                if not (isinstance(raw_tm, str) and _WF_TIMEOUT_RE.fullmatch(raw_tm) and int(raw_tm) <= 120):
+                    fails.append(f"{rel}:{job['line_no']}  工作 '{job_name}' 缺少或非法的 'timeout-minutes'（須為 1-120 整數）")
 
                 for step in job["steps"]:
                     s_name = step.get("name") or f"Line {step['line_no']}"

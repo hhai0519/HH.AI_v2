@@ -175,7 +175,9 @@ def test_real_repo_registry_passes_check_and_summary():
     assert {k: v['causes'] for k, v in data['by_class'].items()} == {
         k: class_counter.get(k, 0) for k in ('A', 'B', 'C', 'D', 'E', 'F')
     }
-    assert data['stale_unfixed_7d'] == []
+    assert isinstance(data['stale_unfixed_7d'], list)
+    by_id = {c['id']: c for c in causes}
+    assert all(by_id[item['id']]['status'] not in ('fixed', 'accepted') or by_id[item['id']].get('followUp') is not None for item in data['stale_unfixed_7d'])
     assert data['unclassified'] == {'count': 0, 'ids': []}
 
 
@@ -1163,3 +1165,77 @@ def test_failed_nodeids_validation():
         d['causes'][0]['failedNodeids'] = bad
         fails = reg.validate_doc(d, {'TD-001'})
         assert any('failedNodeids' in f for f in fails), (bad, fails)
+
+
+# --- TD-141: fixed/accepted with followUp included in non-blocking stale_unfixed_7d ---
+
+def test_td141_stale_7d_includes_fixed_and_accepted_with_followup_only(tmp_path):
+    doc = _make_doc()
+    doc['causes'] = [
+        {
+            'id': 'S1C-001',
+            'title': 'Fixed with followUp',
+            'tasks': ['T-1'],
+            'status': 'fixed',
+            'class': 'A',
+            'fixedIn': 'B117-FIX-1-261120',
+            'fixedCommit': 'a' * 40,
+            'followUp': {'plannedIn': 'TD-001', 'note': 'watch'},
+            'watch': ['precommit:X'],
+            'evidence': 'ev',
+            'by': 'AUD',
+            'verified': {'by': 'AUD', 'date': '2026-11-15', 'basis': 'main'},
+            'confirmed': True,
+            'reverseVerification': {'fixTask': 'B117-FIX-1-261120', 'injectable': False, 'status': 'not_injectable', 'notInjectableReason': 'fixture'},
+        },
+        {
+            'id': 'S1C-002',
+            'title': 'Accepted with followUp',
+            'tasks': ['T-2'],
+            'status': 'accepted',
+            'class': 'C',
+            'reason': 'accepted risk',
+            'followUp': {'plannedIn': 'TD-002', 'note': 'watch'},
+            'watch': ['precommit:Y'],
+            'evidence': 'ev',
+            'by': 'AUD',
+            'verified': {'by': 'AUD', 'date': '2026-11-15', 'basis': 'main'},
+            'confirmed': True,
+        },
+        {
+            'id': 'S1C-003',
+            'title': 'Fixed without followUp',
+            'tasks': ['T-3'],
+            'status': 'fixed',
+            'class': 'D',
+            'fixedIn': 'B117-FIX-3-261120',
+            'fixedCommit': 'b' * 40,
+            'watch': ['precommit:Z'],
+            'evidence': 'ev',
+            'by': 'AUD',
+            'verified': {'by': 'AUD', 'date': '2026-11-01', 'basis': 'main'},
+            'confirmed': True,
+            'reverseVerification': {'fixTask': 'B117-FIX-3-261120', 'injectable': False, 'status': 'not_injectable', 'notInjectableReason': 'fixture'},
+        },
+        {
+            'id': 'S1C-004',
+            'title': 'Accepted without followUp',
+            'tasks': ['T-4'],
+            'status': 'accepted',
+            'class': 'E',
+            'reason': 'closed accepted',
+            'watch': ['precommit:W'],
+            'evidence': 'ev',
+            'by': 'AUD',
+            'verified': {'by': 'AUD', 'date': '2026-11-01', 'basis': 'main'},
+            'confirmed': True,
+        },
+    ]
+    repo, _ = _git_init_repo(tmp_path, commit_registry=True, initial_doc=doc)
+    s7 = reg.summary(str(repo), as_of='2026-11-22')
+    assert s7['stale_unfixed_7d'] == []
+    s8 = reg.summary(str(repo), as_of='2026-11-23')
+    assert [x['id'] for x in s8['stale_unfixed_7d']] == ['S1C-001', 'S1C-002']
+    assert all(x['age_days'] == 8 for x in s8['stale_unfixed_7d'])
+    fails, _ = reg.check(str(repo))
+    assert fails == [], fails

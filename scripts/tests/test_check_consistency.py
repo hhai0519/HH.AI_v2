@@ -1896,6 +1896,7 @@ def _setup_check_22_env(tmp_path, workflow_content=None, req_content=None, pin="
             "jobs:\n"
             "  verify:\n"
             "    runs-on: ubuntu-latest\n"
+            "    timeout-minutes: 60\n"
             "    steps:\n"
             "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
             "      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020\n"
@@ -1904,6 +1905,7 @@ def _setup_check_22_env(tmp_path, workflow_content=None, req_content=None, pin="
             "          python-version: \"3.14\"\n"
             "  gateway-windows:\n"
             "    runs-on: windows-latest\n"
+            "    timeout-minutes: 30\n"
             "    steps:\n"
             "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
             "      - name: Set up Python\n"
@@ -2132,14 +2134,14 @@ def test_check_22_py_parity_extra_job_with_other_version_fails(tmp_path):
     _setup_check_22_env(tmp_path)
     path = tmp_path / ".github/workflows/verify.yml"
     path.write_text(path.read_text(encoding="utf-8") +
-                    "  extra:\n    runs-on: ubuntu-latest\n    steps:\n"
+                    "  extra:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n"
                     "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n"
                     "        with:\n          python-version: '3.11'\n", encoding="utf-8", newline="\n")
     fails, _ = check_22_ci_supply_chain(str(tmp_path))
     assert any("[PY-PARITY]" in f and "extra" in f for f in fails)
 
 
-_OTHER_WORKFLOW = ("name: Other\non: [push]\npermissions:\n  contents: read\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    steps:\n"
+_OTHER_WORKFLOW = ("name: Other\non: [push]\npermissions:\n  contents: read\njobs:\n  lint:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n"
                    "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n"
                    "        with:\n          python-version: {version}\n")
 
@@ -2186,7 +2188,7 @@ def test_check_22_py_parity_non_workflow_files_are_not_scanned(tmp_path):
     assert fails == []
 
 
-_INDENT4_WORKFLOW = ("name: Other\non: [push]\npermissions:\n  contents: read\njobs:\n    lint:\n        runs-on: ubuntu-latest\n        steps:\n"
+_INDENT4_WORKFLOW = ("name: Other\non: [push]\npermissions:\n  contents: read\njobs:\n    lint:\n        runs-on: ubuntu-latest\n        timeout-minutes: 30\n        steps:\n"
                      "            - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n"
                      "              with:\n                  python-version: {version}\n")
 
@@ -2268,6 +2270,7 @@ def test_check_22_control_c_direct_verify_all_pass(tmp_path):
         "jobs:\n"
         "  verify:\n"
         "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
         "      - name: Run verification gates\n"
@@ -2329,6 +2332,7 @@ def test_check_22_control_f_diagnostic_if_failure_pass(tmp_path):
         "jobs:\n"
         "  verify:\n"
         "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
         "      - name: Run verification gates\n"
@@ -2351,6 +2355,7 @@ def test_check_22_control_g_run_pipe_block_marker_pass(tmp_path):
         "jobs:\n"
         "  verify:\n"
         "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
         "      - name: Run verification gates\n"
@@ -2364,7 +2369,7 @@ def test_check_22_control_g_run_pipe_block_marker_pass(tmp_path):
 
 
 def test_check_22_control_h_run_gt_block_marker_pass(tmp_path):
-    """Control H: run: > with no pipeline -> PASS"""
+    """Control H (updated by TD-221/B1): run: > folded block scalar is now rejected -> FAIL"""
     wf = (
         "name: Verify\n"
         "permissions:\n"
@@ -2372,6 +2377,7 @@ def test_check_22_control_h_run_gt_block_marker_pass(tmp_path):
         "jobs:\n"
         "  verify:\n"
         "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
         "      - name: Run verification gates\n"
@@ -2380,7 +2386,7 @@ def test_check_22_control_h_run_gt_block_marker_pass(tmp_path):
     )
     _setup_check_22_env(tmp_path, workflow_content=wf)
     fails, infos = check_22_ci_supply_chain(str(tmp_path))
-    assert _pipeline_fails(fails) == []
+    assert any("禁止之 YAML 標記" in f for f in fails), fails
 
 
 def test_check_22_control_i_quoted_pipe_pass(tmp_path):
@@ -2392,6 +2398,7 @@ def test_check_22_control_i_quoted_pipe_pass(tmp_path):
         "jobs:\n"
         "  verify:\n"
         "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
         "      - name: Run verification gates\n"
@@ -2413,6 +2420,7 @@ def test_check_22_control_j_expression_or_not_pipeline_pass(tmp_path):
         "jobs:\n"
         "  verify:\n"
         "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
         "      - name: Run verification gates\n"
@@ -2434,6 +2442,7 @@ def test_check_22_control_k_pipeline_with_shell_bash_pass(tmp_path):
         "jobs:\n"
         "  verify:\n"
         "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
         "      - name: Run verification gates\n"
@@ -2456,6 +2465,7 @@ def test_check_22_control_l_pipeline_with_set_pipefail_pass(tmp_path):
         "jobs:\n"
         "  verify:\n"
         "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
         "      - name: Run verification gates\n"
@@ -2521,7 +2531,7 @@ def test_check_22_other_workflow_write_permission_and_comment_ok(tmp_path):
     assert any("bad.yml" in f and "寫入權限" in f for f in fails), fails
     (tmp_path / ".github/workflows/bad.yml").unlink()
     good = (
-        "name: Good\npermissions:\n  contents: read # not write\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "name: Good\npermissions:\n  contents: read # not write\njobs:\n  run:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n"
         "    steps:\n      - run: echo ok\n"
     )
     (tmp_path / ".github/workflows/good.yml").write_text(good, encoding="utf-8", newline="\n")
@@ -2553,11 +2563,11 @@ def test_check_22_blank_line_and_scope_in_permissions(tmp_path):
     _setup_check_22_env(tmp_path)
     wf = (
         "name: Blank\npermissions:\n\n  contents: read\n"
-        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n"
     )
     (tmp_path / ".github/workflows/blank_ok.yml").write_text(wf, encoding="utf-8", newline="\n")
     fails, _ = check_22_ci_supply_chain(str(tmp_path))
-    assert fails == [], fails
+    assert any("標準兩行" in f and "blank_ok.yml" in f for f in fails), fails
     (tmp_path / ".github/workflows/blank_ok.yml").unlink()
 
     wf_reset = (
@@ -2571,11 +2581,11 @@ def test_check_22_blank_line_and_scope_in_permissions(tmp_path):
 
     wf_note = (
         "name: Note\npermissions:\n  note\n  contents: read\n"
-        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n"
     )
     (tmp_path / ".github/workflows/note.yml").write_text(wf_note, encoding="utf-8", newline="\n")
     fails, _ = check_22_ci_supply_chain(str(tmp_path))
-    assert fails == [], fails
+    assert any("非法 YAML 語法" in f and "note.yml" in f for f in fails), fails
     (tmp_path / ".github/workflows/note.yml").unlink()
 
     after_env = (
@@ -2599,7 +2609,7 @@ def test_check_22_blank_line_and_scope_in_permissions(tmp_path):
     indented_jobs = (
         "name: IndJobs\non:\n  workflow_dispatch:\n    inputs:\n      jobs:\n        description: x\n"
         "permissions:\n  contents: read\n"
-        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n"
+        "jobs:\n  run:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n"
     )
     (tmp_path / ".github/workflows/indjobs.yml").write_text(indented_jobs, encoding="utf-8", newline="\n")
     fails, _ = check_22_ci_supply_chain(str(tmp_path))
@@ -2671,11 +2681,12 @@ def test_check_22_required_job_if_fails(tmp_path):
 
 
 def test_check_22_other_workflow_inline_and_quoted_read_pass(tmp_path):
+    """Updated by TD-221/B1: inline flow-mapping permissions is forbidden; only canonical 2-line passes."""
     _setup_check_22_env(tmp_path)
-    wf = "name: Inline\npermissions: { contents: 'read' } # ok\njobs:\n  run:\n    if: always()\n    runs-on: ubuntu-latest\n    steps:\n      - name: s1\n        if: always()\n        run: echo ok\n"
+    wf = "name: Inline\npermissions: { contents: 'read' } # ok\njobs:\n  run:\n    if: always()\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: s1\n        if: always()\n        run: echo ok\n"
     (tmp_path / ".github/workflows/inline.yml").write_text(wf, encoding="utf-8", newline="\n")
     fails, _ = check_22_ci_supply_chain(str(tmp_path))
-    assert fails == [], fails
+    assert any("標準兩行" in f and "inline.yml" in f for f in fails), fails
 
 
 def test_check_22_other_workflow_continue_on_error_and_pipeline_fail(tmp_path):
@@ -3335,10 +3346,10 @@ def test_check_22_b2_unpinned_uses_any_jobs_key_fails(tmp_path, old, new, expect
 
 
 @pytest.mark.parametrize("line,expect", [
-    ("      - { name: Don't, uses: actions/checkout@v4 }\n", "40-hex"),
+    ("      - { name: Don't, uses: actions/checkout@v4 }\n", "非法 YAML 語法"),
     ("      - uses: actions/checkout@" + "a" * 40 + ",v4\n", "40-hex"),
     ("      - uses: actions/checkout\n", "缺少版本/SHA"),
-    ("      - { name: Don't, with: { issues: write } }\n", "寫入權限"),
+    ("      - { name: Don't, with: { issues: write } }\n", "非法 YAML 語法"),
     ("      - { name: Don't, with: { it's: 'write-all' } }\n", "寫入權限"),
 ])
 def test_check_22_b2_not_weaker_than_base(tmp_path, line, expect):
@@ -3358,8 +3369,6 @@ def test_check_22_b2_pinned_forms_pass(tmp_path):
     orig = vp.read_text(encoding="utf-8")
     sha = "a" * 40
     for line in (
-        "      - { uses: actions/checkout@" + sha + ", with: { ref: main } }\n",
-        "      - {uses: 'actions/checkout@" + sha + "'}\n",
         "      - uses: actions/checkout@" + sha + " # v7, pinned\n",
         "      - uses: ./.github/actions/x\n",
     ):
@@ -3368,3 +3377,206 @@ def test_check_22_b2_pinned_forms_pass(tmp_path):
         vp.write_text(text, encoding="utf-8", newline="\n")
         fails, _ = check_22_ci_supply_chain(str(tmp_path))
         assert fails == [], (line, fails)
+    for bad_flow in (
+        "      - { uses: actions/checkout@" + sha + ", with: { ref: main } }\n",
+        "      - {uses: 'actions/checkout@" + sha + "'}\n",
+    ):
+        text, count = re.subn(r"(?m)^      - uses: actions/checkout@[0-9a-f]{40}\n", lambda _m: bad_flow, orig, count=1)
+        assert count == 1
+        vp.write_text(text, encoding="utf-8", newline="\n")
+        fails, _ = check_22_ci_supply_chain(str(tmp_path))
+        assert any("非法 YAML 語法" in f for f in fails), (bad_flow, fails)
+
+
+# ---------------------------------------------------------------------------
+# TD-221 / B1 / TD-034: Strict whole-file workflow YAML & timeout-minutes
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("bad_wf", [
+    # 1. newline value under contents:
+    "name: X\npermissions:\n  contents:\n    write\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    # 2. folded/literal scalar in permissions
+    "name: X\npermissions:\n  contents: >\n    write\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    "name: X\npermissions:\n  contents: |\n    write\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    # 3. YAML tag !!str
+    "name: X\npermissions:\n  contents: !!str write\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    # 4. anchor & alias *
+    "name: X\nenv:\n  A: &w read\npermissions:\n  contents: *w\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    # 5. backslash escape in scalar value
+    'name: X\npermissions:\n  contents: "re\\u0061d"\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n',
+    # 6. SO B1: escaped quoted key in job layer (hides word permissions)
+    'name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    "perm\\u0069ssions": "wr\\u0069te-all"\n    steps:\n      - run: echo ok\n',
+    # 7. SO B1: continue-on-error newline true (job & step)
+    "name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    continue-on-error:\n      true\n    steps:\n      - run: echo ok\n",
+    "name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: s\n        continue-on-error:\n          true\n        run: echo ok\n",
+    # 8. complex key ?
+    "name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    ? permissions\n    : write-all\n    steps:\n      - run: echo ok\n",
+    # 9. duplicate permissions / extra indented key under permissions / lowercase/uppercase Permissions / tab indent
+    "name: X\npermissions:\n  contents: read\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    "name: X\npermissions:\n  contents: read\n  issues: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    "name: X\nPermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    "name: X\npermissions:\n\tcontents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    # 10. trailing permissions with EOF / indented comment inside permissions / after jobs
+    "name: X\npermissions:\n",
+    "name: X\npermissions:\n  # comment\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    "name: X\npermissions:\n  contents: read\n  - contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: echo ok\n",
+    "name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - run: |\n\techo badtab\n      - uses: actions/checkout@v4\n",
+    # 11. empty non-empty keys (uses/if/shell/runs-on/timeout-minutes) and flow mapping value
+    "name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - uses:\n        echo x\n",
+    "name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    env: { A: B }\n    steps:\n      - run: echo ok\n",
+    "name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n    steps:\n      - name: s\n        run: >\n          echo one\n",
+])
+def test_mut_fast_check_22_td221_b1_strict_yaml_rejections(tmp_path, bad_wf):
+    _setup_check_22_env(tmp_path)
+    p = tmp_path / ".github/workflows/b1_bad.yml"
+    p.write_text(bad_wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("b1_bad.yml" in f for f in fails), (bad_wf, fails)
+
+
+@pytest.mark.parametrize("tm_line,ok", [
+    ("", False),
+    ("    timeout-minutes: 0\n", False),
+    ("    timeout-minutes: -1\n", False),
+    ("    timeout-minutes: 121\n", False),
+    ("    timeout-minutes: abc\n", False),
+    ("    timeout-minutes: 1\n", True),
+    ("    timeout-minutes: 60\n", True),
+    ("    timeout-minutes: 120\n", True),
+])
+def test_mut_fast_check_22_td034_timeout_minutes(tmp_path, tm_line, ok):
+    _setup_check_22_env(tmp_path)
+    wf = (
+        "name: Tm\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        + tm_line
+        + "    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/tm.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    tm_fails = [f for f in fails if "timeout-minutes" in f and "tm.yml" in f]
+    if ok:
+        assert tm_fails == [], tm_fails
+    else:
+        assert len(tm_fails) == 1, fails
+
+
+def test_mut_fast_check_22_b1_run_block_allows_shell_backslash_and_bang_and_exits_cleanly(tmp_path):
+    _setup_check_22_env(tmp_path)
+    wf = (
+        "name: RunBlock\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 15\n    steps:\n      - name: s1\n        run: |\n          echo \"a\\b\"\n\n          ! false\n"
+        "      - name: s2\n        run: echo \"c\\d\"\n"
+    )
+    (tmp_path / ".github/workflows/rb.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, infos = check_22_ci_supply_chain(str(tmp_path))
+    assert fails == [], fails
+    assert any("rb.yml 頂層權限驗證通過" in i for i in infos), infos
+    # Ensure exact single-line non-empty key error + backslash rejection outside run
+    wf_bad_esc = (
+        "name: Esc\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 15\n    env:\n      K: \"a\\b\"\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/rb.yml").write_text(wf_bad_esc, encoding="utf-8", newline="\n")
+    fails2, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("跳脫字元" in f for f in fails2), fails2
+    # Job-layer permission placed after jobs: and non-empty top-level permissions:
+    for p_bad in (
+        "name: P\npermissions: read-all\njobs:\n  run:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - run: echo ok\n",
+        "name: P\njobs:\n  run:\n    permissions:\n      contents: read\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - run: echo ok\n",
+        "name: P\n  permissions:\n    contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - run: echo ok\n",
+        "name: P\n- permissions:\n    contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - run: echo ok\n",
+        "name: P\njobs:\n  run:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - run: echo ok\npermissions:\n  contents: read\n",
+        "name: P\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    steps:\n      - name: x\n        run: |\n          echo hi\n      - uses: actions/checkout@v4\n",
+    ):
+        (tmp_path / ".github/workflows/rb.yml").write_text(p_bad, encoding="utf-8", newline="\n")
+        f_p, _ = check_22_ci_supply_chain(str(tmp_path))
+        assert f_p, p_bad
+
+
+def test_mut_fast_check_22_b1_top_level_permissions_contents_read_noncanonical_val_and_extra_uses(tmp_path):
+    _setup_check_22_env(tmp_path)
+    wf_bad_val = (
+        "name: BadVal\npermissions:\n  contents: 'read'\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 15\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/bv.yml").write_text(wf_bad_val, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("標準兩行" in f for f in fails), fails
+    # Also ensure uses: unpinned with exact 40-hex upper/lower + missing ref inside strict parser
+    wf_ok_pin = (
+        "name: Pin\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 15\n    steps:\n      - uses: actions/checkout@" + "A" * 40 + "\n"
+    )
+    (tmp_path / ".github/workflows/bv.yml").write_text(wf_ok_pin, encoding="utf-8", newline="\n")
+    assert check_22_ci_supply_chain(str(tmp_path))[0] == []
+    # Also verify job timeout-minutes fails with comment-stripped invalid token and non-int
+    wf_bad_tm = (
+        "name: Tm2\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 60s\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/bv.yml").write_text(wf_bad_tm, encoding="utf-8", newline="\n")
+    fails_tm, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("timeout-minutes" in f for f in fails_tm), fails_tm
+    # Verify dash-prefixed contents: read fails
+    wf_dash_c = (
+        "name: DC\npermissions:\n  - contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 15\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/bv.yml").write_text(wf_dash_c, encoding="utf-8", newline="\n")
+    assert any("標準兩行" in f for f in check_22_ci_supply_chain(str(tmp_path))[0])
+    # Kill remaining 31 CHECK 22 mutants precisely
+    precise_cases = [
+        # L3079 in_run_block starts False (indented bad line 2 NOT skipped)
+        ("name: X\n  bad: !!str x\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "禁止之 YAML 標記", ":2"),
+        # L3082 expect_perm_end_at starts False
+        ("  indented: 1\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "缺少頂層", None),
+        # L3091 tab inside indented run block (> run_block_indent)
+        ("name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - name: s\n        run: |\n          \techo tab\n", "Tab 縮排", None),
+        # L3091 >= boundary & L3093 reset in_run_block at same indent (follow-up indented line MUST be parsed, not skipped)
+        ("name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - name: s\n        run: |\n          echo hi\n        uses: actions/checkout@v4\n        env:\n          BAD: !!str x\n", "禁止之 YAML 標記", None),
+        ("name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - name: s\n        run: |\n          echo hi\n        uses: actions/checkout@v4\n", "未固定至 40-hex", None),
+        # L3096-3097 comment line right after permissions:
+        ("name: X\npermissions:\n  # comment\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "標準兩行", None),
+        # L3117-3118 tab indent outside run block
+        ("name: X\npermissions:\n\tcontents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "Tab 縮排", None),
+        # L3124-3125 non-kv right after permissions: MUST report line :3 (kills == False and !=)
+        ("name: X\npermissions:\n  - baditem\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "標準兩行", ":3"),
+        # L3135 non-run key with literal '|' MUST fail forbidden marker
+        ("name: |\n  X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "禁止之 YAML 標記", None),
+        # L3143-3144 nonempty key empty value
+        ("name: X\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - uses:\n", "不可換行或空值", None),
+        # L3147 indent==2 and key=='contents'
+        ("name: X\npermissions:\n    contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "標準兩行", None),
+        ("name: X\npermissions:\n  issues: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "標準兩行", None),
+        # L3156 indent==1 extra item under permissions
+        ("name: X\npermissions:\n  contents: read\n issues: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "僅允許單一", None),
+        # L3166 indent/dash/val checks on permissions
+        ("name: X\n  permissions:\n    contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "頂層出現一次", None),
+        ("name: X\n- permissions:\n    contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "頂層出現一次", None),
+        ("name: X\npermissions: read-all\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", "頂層出現一次", None),
+    ]
+    for bad_txt, want_msg, want_ln in precise_cases:
+        (tmp_path / ".github/workflows/bv.yml").write_text(bad_txt, encoding="utf-8", newline="\n")
+        fc, ic = check_22_ci_supply_chain(str(tmp_path))
+        assert any(want_msg in f and (want_ln is None or want_ln in f) for f in fc), (want_msg, want_ln, fc)
+        assert not any("bv.yml 頂層權限驗證通過" in i for i in ic), ic
+        if "缺少頂層" in want_msg:
+            assert not any("僅允許單一" in f for f in fc), fc
+    # L3161 indent==0 and dash is None for key=='jobs' (nested/dashed jobs MUST NOT flip before_jobs)
+    wf_nested_jobs = (
+        "name: NJ\nenv:\n  jobs: 1\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 15\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/bv.yml").write_text(wf_nested_jobs, encoding="utf-8", newline="\n")
+    assert check_22_ci_supply_chain(str(tmp_path))[0] == []
+    wf_dash_jobs = (
+        "name: DJ\n- jobs: 1\npermissions:\n  contents: read\njobs:\n  run:\n    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 15\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/bv.yml").write_text(wf_dash_jobs, encoding="utf-8", newline="\n")
+    fdj, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert not any("頂層出現一次" in f for f in fdj), fdj
+    # Verify real repo verify.yml has timeout-minutes 60 and 30
+    repo_root_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    v_txt = open(os.path.join(repo_root_path, ".github", "workflows", "verify.yml"), "r", encoding="utf-8").read()
+    assert "timeout-minutes: 60" in v_txt and "timeout-minutes: 30" in v_txt

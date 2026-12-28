@@ -100,7 +100,7 @@ EXPLICIT_FAMILY_RULES = (
     (re.compile(r"^runtime/channel-gateway/.+\.(?:js|json)$"), _GW),
     (re.compile(r"^SOP/.+\.(?:md|json)$"), _CC_C27),
     (re.compile(r"^skills/.+\.(?:md|json|ya?ml)$"), (*_CC_C27, "scripts/tests/test_validate_skills.py")),
-    (re.compile(r"^\.(?:claude|agents)/.+.md$"), _RULE_TESTS),
+    (re.compile(r"^\.(?:claude|agents)/.+\.md$"), _RULE_TESTS),
 )
 
 SCRUB_ENV_KEYS = frozenset({
@@ -542,15 +542,55 @@ write_affected_receipt = _write_json_receipt
 write_winemu_receipt = _write_json_receipt
 
 
-def verify_affected_receipt(receipt_path: str | Path, *, expected_base_oid: str, expected_author_tree_oid: str, expected_author_paths: list[str]) -> dict[str, Any]:
+def verify_affected_receipt(
+    receipt_path: str | Path,
+    *,
+    expected_base_oid: str,
+    expected_author_tree_oid: str,
+    expected_author_paths: list[str],
+    repo_root: str | Path | None = None,
+) -> dict[str, Any]:
     doc = _load_receipt_common(receipt_path, kind="affected", expected_base_oid=expected_base_oid, expected_author_tree_oid=expected_author_tree_oid, expected_author_paths=expected_author_paths, prefix="AFFECTED_RECEIPT")
     scope = doc.get("scope")
     if scope not in ("AFFECTED", "FULL", "NO_EFFECT"):
         raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", str(scope))
-    if scope != "NO_EFFECT" and not (type(doc.get("tests_total")) is int and doc["tests_total"] > 0 and all(doc.get(k) == 0 for k in ("failures", "errors")) and bool(doc.get("executed_files"))):
-        raise AffectedSelectError("AFFECTED_RECEIPT_EMPTY_OR_FAILED", str(scope))
-    if any(g.get("rc") != 0 for g in doc.get("groups", [])):
+    sel_files = doc.get("selected_files")
+    exec_files = doc.get("executed_files")
+    if not (isinstance(sel_files, list) and all(isinstance(x, str) for x in sel_files) and len(sel_files) == len(set(sel_files))):
+        raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "selected_files")
+    if not (isinstance(exec_files, list) and all(isinstance(x, str) for x in exec_files) and len(exec_files) == len(set(exec_files))):
+        raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "executed_files")
+    if repo_root is not None:
+        sel = select_affected_tests(repo_root, normalize_author_paths(expected_author_paths))
+        if scope != sel["scope"]:
+            raise AffectedSelectError("AFFECTED_RECEIPT_SCOPE_MISMATCH", f"{scope}!={sel['scope']}")
+        if sorted(sel_files) != sorted(sel["selected_files"]):
+            raise AffectedSelectError("AFFECTED_RECEIPT_SELECTED_MISMATCH", str(len(sel_files)))
+    groups = doc.get("groups")
+    if not isinstance(groups, list) or not all(isinstance(g, dict) for g in groups):
+        raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "groups")
+    if scope == "NO_EFFECT":
+        if sel_files or exec_files or groups or type(doc.get("tests_total")) is not int or doc["tests_total"] != 0 or doc.get("failures") != 0 or doc.get("errors") != 0:
+            raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "no_effect_nonempty")
+        return doc
+    if sorted(exec_files) != sorted(sel_files):
+        raise AffectedSelectError("AFFECTED_RECEIPT_EXECUTED_MISMATCH", f"{len(exec_files)}!={len(sel_files)}")
+    if any(g.get("rc") != 0 for g in groups):
         raise AffectedSelectError("AFFECTED_RECEIPT_EMPTY_OR_FAILED", "group_rc_nonzero")
+    if not (type(doc.get("tests_total")) is int and doc["tests_total"] > 0 and all(doc.get(k) == 0 for k in ("failures", "errors")) and bool(exec_files) and bool(groups)):
+        raise AffectedSelectError("AFFECTED_RECEIPT_EMPTY_OR_FAILED", str(scope))
+    if not all(type(g.get("tests")) is int and g["tests"] > 0 for g in groups):
+        raise AffectedSelectError("AFFECTED_RECEIPT_GROUPS_TOTAL_MISMATCH", "group_tests_invalid")
+    if sum(g["tests"] for g in groups) != doc["tests_total"]:
+        raise AffectedSelectError("AFFECTED_RECEIPT_GROUPS_TOTAL_MISMATCH", "sum_mismatch")
+    all_gf: list[str] = []
+    for g in groups:
+        gf = g.get("files")
+        if not isinstance(gf, list) or not gf or not all(isinstance(x, str) for x in gf):
+            raise AffectedSelectError("AFFECTED_RECEIPT_GROUPS_FILES_MISMATCH", "group_files_invalid")
+        all_gf.extend(gf)
+    if sorted(all_gf) != sorted(sel_files):
+        raise AffectedSelectError("AFFECTED_RECEIPT_GROUPS_FILES_MISMATCH", "group_files_mismatch")
     return doc
 
 

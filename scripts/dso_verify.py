@@ -653,7 +653,9 @@ def _load_json_bytes(path: Path, label: str) -> Any:
         raise DsoVerifyError("PACK_INVALID", f"cannot load {label}: {exc}") from None
 
 
-def _derive_mutate_test_cmd(defn: dict[str, Any], work_patched: Path) -> str:
+def _derive_mutate_test_cmd(defn: dict[str, Any], work_patched: Path, *, has_test_map: bool = False) -> str:
+    if has_test_map:
+        return "{python} -m pytest -p no:cacheprovider -q -x {tests}"
     focused = defn.get("focused")
     if isinstance(focused, dict) and isinstance(focused.get("pytest_args"), list):
         tests = [
@@ -1100,7 +1102,7 @@ def verify_pack(
             rem_sec = _remaining()
             q_filters = _select_mutation_qualnames(changed_non_test_py, qualnames)
             defn_doc = _load_json_bytes(pack_dir / "definition.json", "definition.json")
-            test_cmd = mutate_test_cmd or _derive_mutate_test_cmd(defn_doc, work_patched)
+            test_cmd = mutate_test_cmd or _derive_mutate_test_cmd(defn_doc, work_patched, has_test_map=(test_map_path is not None))
             sibling_dam = Path(__file__).resolve().parent / "diff_ast_mutate.py"
             dam_script = sibling_dam if sibling_dam.is_file() else (work_base / "scripts/diff_ast_mutate.py")
             mut_out = iso_root / "mutate-report.json"

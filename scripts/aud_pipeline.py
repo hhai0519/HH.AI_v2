@@ -165,7 +165,7 @@ ABLATE_FORBIDDEN_ENV_KEYS = frozenset({"TEMP", "TMP"})
 PYTEST_DURATION_LINE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)s\s+(?:call|setup|teardown)\s+(\S+)")
 PYTEST_SKIPPED_RE = re.compile(r"\b([1-9]\d*)\s+skipped\b")
 EMX_PATCH_MAX_REL_LEN = 146
-DEFAULT_POSTMAIN_AUDIT_TIMEOUT = 1800.0
+DEFAULT_POSTMAIN_AUDIT_TIMEOUT = 3000.0
 DEFAULT_MUTATE_TOTAL_TIMEOUT = dso_verify.DEFAULT_STEP_TIMEOUTS["diff_ast_mutate_total"]
 DEFAULT_DSO_OVERALL_BUDGET = dso_verify.DEFAULT_OVERALL_BUDGET_SEC
 DEFAULT_MUTATE_WORKERS = "2"
@@ -2314,14 +2314,22 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
                     if Path(ns.patch).resolve().read_bytes().strip():
                         _run_git_bounded(ar_wc, ["apply", str(Path(ns.patch).resolve())])
                     want_tree_oid = affected_tests.compute_author_tree_oid(repo_p, base_oid, author_paths, worktree_root=ar_wc)
+                    ar_doc = affected_tests.verify_affected_receipt(
+                        ar_source_p,
+                        expected_base_oid=base_oid,
+                        expected_author_tree_oid=want_tree_oid,
+                        expected_author_paths=author_paths,
+                        repo_root=ar_wc,
+                    )
             else:
                 want_tree_oid = affected_tests.compute_author_tree_oid(repo_p, base_oid, author_paths, worktree_root=repo_p)
-            ar_doc = affected_tests.verify_affected_receipt(
-                ar_source_p,
-                expected_base_oid=base_oid,
-                expected_author_tree_oid=want_tree_oid,
-                expected_author_paths=author_paths,
-            )
+                ar_doc = affected_tests.verify_affected_receipt(
+                    ar_source_p,
+                    expected_base_oid=base_oid,
+                    expected_author_tree_oid=want_tree_oid,
+                    expected_author_paths=author_paths,
+                    repo_root=repo_p,
+                )
         except affected_tests.AffectedSelectError as exc:
             checks.append({
                 "name": "affected_receipt_guard", "status": "FAIL",

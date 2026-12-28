@@ -3044,3 +3044,25 @@ def test_nb13_merge_winemu_junit_and_receipt_roundtrip_no_mocks(tmp_path):
         expected_pytest_args=['-q', '-rs', 'scripts/tests/test_a.py'],
     )
     assert ver['kind'] == 'winemu' and ver['tests_count'] == 2 and ver['junit_sha256'] == parsed['junit_sha256']
+
+
+def test_r56_nb25_draft_precheck_passes_cand_repo_root(tmp_path, monkeypatch):
+    work = tmp_path / 'w_nb25_dp'
+    cand = work / 'candclone'
+    (cand / 'scripts' / 'tests').mkdir(parents=True)
+    (work / 'plan.json').write_text('{"allowed_paths": ["scripts/affected_tests.py"]}', encoding='utf-8', newline='\n')
+    ar = tmp_path / 'ar.json'
+    ar.write_text('{}', encoding='utf-8', newline='\n')
+    seen_rr = []
+    monkeypatch.setattr(q2.affected_tests, 'compute_author_tree_oid', lambda *a, **kw: 't' * 40)
+    def _spy(path, **kw):
+        seen_rr.append(kw.get('repo_root'))
+        return {'status': 'PASS', 'scope': 'AFFECTED', 'selected_files': ['scripts/tests/test_a.py']}
+    monkeypatch.setattr(q2.affected_tests, 'verify_affected_receipt', _spy)
+    monkeypatch.setattr(q2, 'assert_baseclone', lambda *a, **kw: 'b' * 40)
+    monkeypatch.setattr(q2, '_build_verify_all_env', lambda *a, **kw: {})
+    monkeypatch.setattr(q2, '_run_or_load_base_verify', lambda *a, **kw: (0, {'FAIL_IDS': [], 'FAILED_GATES': [], 'LOG_SHA256': 'a'}, {'status': 'HIT'}))
+    monkeypatch.setattr(q2, '_run_verify_clone', lambda *a, **kw: (0, {'FAIL_IDS': [], 'FAILED_GATES': [], 'LOG_SHA256': 'b'}, None))
+    monkeypatch.setattr(q2, 'classify_base_candidate', lambda *a, **kw: 'VERIFY_ALL_PASS')
+    det, _ = q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=ar)
+    assert seen_rr == [cand] and det['AFFECTED_FAST']['reason_code'] == 'REUSED_RECEIPT'

@@ -671,7 +671,7 @@ def summary(root_dir: str, as_of: str = None, compare_checkpoint: bool = True) -
             by_class[cls]['incidents'] += len(c['tasks'])
             by_class[cls]['ids'].append(c['id'])
 
-        if c['status'] not in ('fixed', 'accepted'):
+        if c['status'] not in ('fixed', 'accepted') or c.get('followUp') is not None:
             vdate = _parse_iso_date(c['verified']['date'], f'{c["id"]} verified.date')
             age = (as_of_date - vdate).days
             if age > STALE_DAYS:
