@@ -91,14 +91,14 @@ SEC-01 → SEC-02 → SEC-03 → SEC-04 → 有界 Gateway 行為修正 → TG-M
 
 | ID | 類型 | 儲存類別 | TargetName | 舊名稱 | 目標狀態 | 遷移 owner |
 |---|---|---|---|---|---|---|
-| `gateway-telegram-bot-token` | INDEPENDENT_SECRET | CREDMAN_GENERIC | `HH.AI_v2/channel-gateway/v1/telegram/<encoded-account-id>/bot-token` | — | DECIDED_NOT_IMPLEMENTED | SEC-02、SEC-03 |
+| `gateway-telegram-bot-token` | INDEPENDENT_SECRET | CREDMAN_GENERIC | `HH.AI_v2/channel-gateway/v1/telegram/<encoded-account-id>/bot-token` | — | IMPLEMENTED_PENDING_LIVE_E2E | SEC-02、SEC-03 |
 | `gateway-line-channel-access-token` | INDEPENDENT_SECRET | CREDMAN_GENERIC | `HH.AI_v2/channel-gateway/v1/line/<encoded-account-id>/channel-access-token` | — | DECIDED_NOT_IMPLEMENTED | future LINE slice |
 | `gateway-line-channel-secret` | INDEPENDENT_SECRET | CREDMAN_GENERIC | `HH.AI_v2/channel-gateway/v1/line/<encoded-account-id>/channel-secret` | — | DECIDED_NOT_IMPLEMENTED | future LINE slice |
-| `gateway-local-api-hmac` | INDEPENDENT_SECRET | CREDMAN_GENERIC | `HH.AI_v2/channel-gateway/v1/local-api/hmac` | — | DECIDED_NOT_IMPLEMENTED | SEC-02、SEC-03 |
-| `mcp-jules-api-key` | INDEPENDENT_SECRET | CREDMAN_GENERIC | `HH.AI_v2/mcp-launcher/v1/jules/api-key` | `JULES_API_KEY` | DECIDED_NOT_IMPLEMENTED | SEC-04 |
-| `mcp-notion-api-token` | INDEPENDENT_SECRET | CREDMAN_GENERIC | `HH.AI_v2/mcp-launcher/v1/notion/api-token` | `NOTION_API_TOKEN`、`NOTION_TOKEN` | DECIDED_NOT_IMPLEMENTED | SEC-04、SEC-05 |
-| `mcp-notion-openapi-headers` | DERIVED_CONFIG | DERIVED_AT_LAUNCH | — | `OPENAPI_MCP_HEADERS` | DECIDED_NOT_IMPLEMENTED | SEC-04 |
-| `github-delegated-token` | INDEPENDENT_SECRET | GH_CLI_DELEGATED | — | `GITHUB_PERSONAL_ACCESS_TOKEN`、`GITHUB_TOKEN` | DECIDED_NOT_IMPLEMENTED | SEC-04、SEC-05 |
+| `gateway-local-api-hmac` | INDEPENDENT_SECRET | CREDMAN_GENERIC | `HH.AI_v2/channel-gateway/v1/local-api/hmac` | — | IMPLEMENTED_PENDING_LIVE_E2E | SEC-02、SEC-03 |
+| `mcp-jules-api-key` | INDEPENDENT_SECRET | CREDMAN_GENERIC | `HH.AI_v2/mcp-launcher/v1/jules/api-key` | `JULES_API_KEY` | RETIRED | SEC-04 |
+| `mcp-notion-api-token` | INDEPENDENT_SECRET | CREDMAN_GENERIC | `HH.AI_v2/mcp-launcher/v1/notion/api-token` | `NOTION_API_TOKEN`、`NOTION_TOKEN` | IMPLEMENTED_SUSPENDED | SEC-04、SEC-05 |
+| `mcp-notion-openapi-headers` | DERIVED_CONFIG | DERIVED_AT_LAUNCH | — | `OPENAPI_MCP_HEADERS` | RETIRED | SEC-04 |
+| `github-delegated-token` | INDEPENDENT_SECRET | GH_CLI_DELEGATED | — | `GITHUB_PERSONAL_ACCESS_TOKEN`、`GITHUB_TOKEN` | SUSPENDED_NOT_IMPLEMENTED | SEC-04、SEC-05 |
 | `gemini-api-key` | INDEPENDENT_SECRET | CREDMAN_GENERIC | — | `GEMINI_API_KEY` | TARGET_PENDING_CONSUMER_IDENTIFICATION | SEC-04 |
 | `git-credential-manager` | REGISTERED_ONLY | EXTERNAL_TOOL_MANAGED | — | — | NOT_MANAGED_BY_HH_AI_V2 | — |
 | `ide-secret-storage` | REGISTERED_ONLY | EXTERNAL_TOOL_MANAGED | — | — | NOT_MANAGED_BY_HH_AI_V2 | — |
@@ -124,3 +124,18 @@ SEC-01 → SEC-02 → SEC-03 → SEC-04 → 有界 Gateway 行為修正 → TG-M
 1. **修訂第 6 節（`D-SEC-4` GitHub 授權模式）**：確認維持 `docs/ops/antigravity-environment-baseline.md` 之 USER 決定——**不安裝 `gh` CLI**（取代原 `gh auth login` 路線）。GitHub MCP 目前停用（`SUSPENDED`）；日後若決定恢復，改採僅限本 repo 且設定到期日之 fine-grained 唯讀 PAT，存入 Windows Credential Manager 專用目標 `HH.AI_v2/mcp-launcher/v1/github/ro-pat`（由 `TD-215` 於恢復前實作）。
 2. **遷移條件例外（已停用之 MCP server）**：上方「三態區分 → 遷移條件」要求唯讀 `doctor` 通過前不得清理舊環境變數；依 USER 2026-12-22 決定，**對於已確認於 IDE 停用（`SUSPENDED`）之 MCP server**，得以一次性明確鍵名指令清除其對應舊持久環境變數（不讀值、不印值）。
 3. **`SEC-04` 結案口徑**：`SEC-04` 結案依據為「launcher 已交付並通過驗證；使用受管金鑰之 MCP 全數停用；舊持久環境變數已清除；恢復時再切換至 launcher」。舊 `mcp_config.json` 殘留 classic 權杖欄位、Notion Refresh 與無備份檔三項殘留由 `B-114` 承接。
+
+## 2026-12-28 補充（TD-214）：受管金鑰目標狀態校準
+
+本節依歷史更正慣例新增，上方原文（除附錄 A「目標狀態」欄同步外）保留不改。
+
+依 Base `511f97f9a485c2c8239ed6dc912924b3697910d8` 實庫核對與 `M-261228-2312-SO-1` Q2／§二.4，`docs/governance/secret-inventory.json`（6 筆變更、5 筆不變）與本 ADR 附錄 A 11 列已完成一次整批校準，改採 **4 個不含待辦編號之目標狀態代碼**：
+
+1. **`IMPLEMENTED_PENDING_LIVE_E2E`**：元件、精確 TargetName 契約與設定精靈已入庫，尚待真實 `TG-MVP-15` live E2E 驗證，使用者本機存在狀態仍為 `UNKNOWN`（`gateway-telegram-bot-token`、`gateway-local-api-hmac`；實庫錨點 `managed-credential-target.js:83,86`、`setup-gateway.ps1`、`setup-cli.js`、`setup-engine.js`）。
+2. **`IMPLEMENTED_SUSPENDED`**：launcher 與設定精靈已入庫，但對應 MCP server 依 USER 2026-12-22 決定停用且尚未切入真實執行（`mcp-notion-api-token`；實庫錨點 `managed-credential-target.js:87,92`、`setup-mcp.ps1`、`mcp-launcher.js:378,411`）。
+3. **`RETIRED`**：已永久退役或不再組裝注入，不再作為現役憑證目標（`mcp-jules-api-key` 依 `ADR-0028` 退役、`mcp-launcher.js:8,133` 拋 `RETIRED_SERVER_FORBIDDEN`；`mcp-notion-openapi-headers` 依 `mcp-launcher.js:10,12,77,411` 不再組裝注入 `OPENAPI_MCP_HEADERS` 且僅注入 `NOTION_TOKEN`，`secret-guidance-exceptions.json` 例外數為 `0`）。
+4. **`SUSPENDED_NOT_IMPLEMENTED`**：對應 MCP server 已停用且原路線已取消、替代方案尚未實作（`github-delegated-token`；依 2026-12-22 補充不安裝 `gh` CLI，不將待辦編號寫入狀態代碼，`TD-215` 保留於 `current_state` 欄；`storage_class` 維持 `GH_CLI_DELEGATED`、`target_name` 維持 `null` 至 `TD-215` 實作 CredMan PAT）。
+
+不變項目（5 筆）：`gateway-line-channel-access-token`、`gateway-line-channel-secret`（維持 `DECIDED_NOT_IMPLEMENTED`）、`gemini-api-key`（維持 `TARGET_PENDING_CONSUMER_IDENTIFICATION`）、`git-credential-manager`、`ide-secret-storage`（維持 `NOT_MANAGED_BY_HH_AI_V2`）。
+
+自動比對測試（`NB30`）：本附錄 A 與 `secret-inventory.json` 11 筆狀態目前為兩份手寫，尚未有自動比對測試；已依 `M-261228-2312-SO-1` §四登錄併入 `TD-232`（`5.4.9b` `b1`）新增逐筆比對測試（不另開批）。

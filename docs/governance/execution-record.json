@@ -1,18 +1,21 @@
 {
   "schema_version": 1,
   "governance_version": "B109-M2",
-  "task_id": "B117-AUD261228-TAKEOVER-STATE-R1-261228",
-  "base_oid": "2dc2821e589e05e3a00b636867c95db1223930a5",
+  "task_id": "B117-TD226-TD214-ADR0022-SECRET-SYNC-R1-261228",
+  "base_oid": "511f97f9a485c2c8239ed6dc912924b3697910d8",
   "plan": {
     "allowed_paths": [
       "docs/AUDIT-LOG.md",
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
+      "docs/adr/0022-channel-gateway-architecture.md",
+      "docs/adr/0027-managed-secret-inventory-and-storage-policy.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0076.md",
+      "docs/archive/TASKBOARD-RECORDS-0077.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
+      "docs/governance/secret-inventory.json",
       "docs/refactor-backlog.md"
     ],
     "required_paths": [
@@ -20,10 +23,13 @@
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
+      "docs/adr/0022-channel-gateway-architecture.md",
+      "docs/adr/0027-managed-secret-inventory-and-storage-policy.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0076.md",
+      "docs/archive/TASKBOARD-RECORDS-0077.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
+      "docs/governance/secret-inventory.json",
       "docs/refactor-backlog.md"
     ],
     "max_plan_revisions": 3,
@@ -36,10 +42,13 @@
       "docs/EXEC-LOG.md",
       "docs/TASKBOARD.md",
       "docs/TODO-LEDGER.md",
+      "docs/adr/0022-channel-gateway-architecture.md",
+      "docs/adr/0027-managed-secret-inventory-and-storage-policy.md",
       "docs/archive/TASKBOARD-ARCHIVE-MANIFEST.json",
-      "docs/archive/TASKBOARD-RECORDS-0076.md",
+      "docs/archive/TASKBOARD-RECORDS-0077.md",
       "docs/fingerprints/exec-latest.json",
       "docs/governance/execution-record.json",
+      "docs/governance/secret-inventory.json",
       "docs/refactor-backlog.md"
     ]
   },

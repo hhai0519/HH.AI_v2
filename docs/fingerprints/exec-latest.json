@@ -1,5 +1,5 @@
 {
-  "base_head": "2dc2821",
+  "base_head": "511f97f",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -587,16 +587,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 499,
-      "sha256": "20f5346f730cfe714b9d1f0699a99ae44ae195e7daad5aeb1c35ce7b4c259464"
+      "lines": 500,
+      "sha256": "29d9fa0fc256d05bfed27af34207e34f54b7e2ecabcb9573dde18e089c3b475f"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 469,
-      "sha256": "9c5b71b3ed7018fb7998b6a50b55333e5bbc8fc0d9cf676a3a8b889713f6ccc0"
+      "lines": 470,
+      "sha256": "8ecfd893c4df2dc36bdb10031b2ba80786032a15b414d1d58c54e79d8a492e88"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -639,7 +639,7 @@
         "## 封存區"
       ],
       "lines": 474,
-      "sha256": "3b58b9f5753631e4f9c09ff4a1c61250626404a8cbbe9c80606d8d5ce4257b70"
+      "sha256": "28944c3e790bb40654bb8462325424291b1cfa654d24d964a225adedef0a147f"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -652,7 +652,7 @@
         "## 五、清冊"
       ],
       "lines": 293,
-      "sha256": "e7e37379743e0fba85d01c8e90868d975511991dad366cfd0701b62cd203cf61"
+      "sha256": "f149cc536253614c4ae43bf74e6ccd72784008ca3c8b56388e859f6f1cd28c5c"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -954,10 +954,14 @@
         "## TG-MVP-11 架構演進與邊界收斂 (TG-MVP-11 Evolution & Boundaries)",
         "## TG-MVP-14 架構演進：對話歸檔與主題管理 (Conversation Archive & Topics)",
         "## Consequences",
-        "## 2026-10-05 更正（SEC-01）"
+        "## 2026-10-05 更正（SEC-01）",
+        "## 2026-12-29 補充（TD-226／TD-230 第 0 項；含 M-261229-0037-SO-1 修正）",
+        "### 1. D2 2026-12 修訂定案（TD-226 結案）",
+        "### 2. 手機遠端路線、三路定位、`TD-227` 前置、`CAP2` 代價與舊 CDP 橋接",
+        "### 3. `TD-230` 第 0 項（`5.4.9b` LOOP 邊界；`M-261229-0037-SO-1` §一，USER 2026-12-29 同意）"
       ],
-      "lines": 210,
-      "sha256": "9e7f24b4cab74ae7be06a46640ec8a19f35b62009b4ec2756159a031ea2ed454"
+      "lines": 245,
+      "sha256": "b3751a810d11001ef303b6f04a7632c41ca964335502abfa6da85eee351f8ab9"
     },
     "docs/adr/0023-channel-gateway-state-store-sqlite.md": {
       "fences": 0,
@@ -1080,10 +1084,11 @@
         "## 2026-10-05 補充（SEC-01 INC-2）：偵測覆蓋矩陣",
         "## 2026-10-05 補充（SEC-01 INC-3）：受管金鑰持久存放指引守衛",
         "## 2026-10-06 補充（B-113）：scanner 失效關閉與 placeholder 豁免收斂",
-        "## 2026-12-22 補充（SEC-04 INC-3／USER 2026-12-22 決定）：D-SEC-4 修訂與停用 MCP 清理例外"
+        "## 2026-12-22 補充（SEC-04 INC-3／USER 2026-12-22 決定）：D-SEC-4 修訂與停用 MCP 清理例外",
+        "## 2026-12-28 補充（TD-214）：受管金鑰目標狀態校準"
       ],
-      "lines": 126,
-      "sha256": "92218bca0d1c916501e705352396511f5bc9d6b66635562bc5a016b04a1cd53a"
+      "lines": 141,
+      "sha256": "8389fba38c5c88405d8bbe93bac2f440822f860426e8adccf9b9ee3f0043a37b"
     },
     "docs/adr/0028-jules-retirement.md": {
       "fences": 0,
@@ -1162,8 +1167,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6580,
-      "sha256": "a63dfb94bf57cf090571099dac798a1cdaeb8082cb7460dca9bf2635047eecd2"
+      "lines": 6582,
+      "sha256": "34756bb5598297137b30b5a1c3b856f4eff938ceeddf0f5e120ce19ca4fdc10d"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -3013,7 +3018,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-28T12:32:10Z",
+  "generated_at": "2026-12-29T01:03:59Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {
