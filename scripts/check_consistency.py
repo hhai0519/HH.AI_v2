@@ -2803,129 +2803,170 @@ def _establishes_pipefail(cmd_text: str) -> bool:
     return False
 
 
-def _parse_workflow_jobs_and_steps(wf_content: str) -> dict:
-    """確定性解析 GitHub Actions 工作流程中的 jobs 與 steps。"""
-    lines = wf_content.splitlines()
+def _split_wf_lines(wf_content: str) -> list[str]:
+    """Split workflow text strictly on LF after normalizing CRLF (M3c)."""
+    return wf_content.replace("\r\n", "\n").split("\n")
+
+
+def _record_step_kv(step: dict, key: str, raw_val: str, line_no: int, run_key_col: int) -> tuple[bool, int]:
+    """Record one direct step-level key/value. Returns (in_multiline_run, run_block_col)."""
+    step['keys'].append((line_no, key))
+    val = _strip_yaml_comment(raw_val).strip()
+    if key == "name":
+        step['name'] = val.strip('"').strip("'")
+    elif key == "uses":
+        step['uses'] = val
+    elif key == "shell":
+        step['shell'] = val
+    elif key == "continue-on-error":
+        step['continue_on_error_raw'] = val
+        step['continue_on_error'] = (val != "false")
+    elif key == "if":
+        step['if'] = val
+    elif key == "run":
+        if val in ("|", "|-", "|+", ">", ">-", ">+"):
+            step['run_multiline'] = True
+            return True, run_key_col
+        step['run'] = val
+        step['run_multiline'] = False
+    return False, 0
+
+
+def _parse_workflow_structure(wf_content: str) -> tuple[list[tuple[int, str]], dict]:
+    """Parse top-level keys, jobs, and direct step attributes without leaking nested env/with/matrix keys."""
+    lines = _split_wf_lines(wf_content)
+    top_level_keys: list[tuple[int, str]] = []
     in_jobs = False
     current_job = None
     current_step = None
-    jobs = {}
+    step_dash_indent = None
+    step_key_indent = None
+    jobs: dict = {}
 
     in_multiline_run = False
-    run_indent = 0
-    run_lines = []
+    run_block_col = None
+    run_lines: list[str] = []
 
     for line_no, raw_line in enumerate(lines, 1):
         stripped = raw_line.strip()
-        indent = len(raw_line) - len(raw_line.lstrip())
+        indent = len(raw_line) - len(raw_line.lstrip(" "))
 
         if in_multiline_run:
             if not stripped:
                 run_lines.append("")
                 continue
-            if indent >= run_indent:
-                run_lines.append(raw_line.strip())
+            if indent > run_block_col:
+                run_lines.append(stripped)
                 continue
-            else:
-                if current_step:
-                    current_step['run'] = "\n".join(run_lines)
-                in_multiline_run = False
-                run_lines = []
+            current_step['run'] = "\n".join(run_lines)
+            in_multiline_run = False
+            run_lines = []
 
         if not stripped or stripped.startswith("#"):
             continue
 
-        if raw_line.startswith("jobs:"):
-            in_jobs = True
+        code = _strip_yaml_comment(raw_line).rstrip()
+        m_kv = _STRICT_WF_KV_RE.match(code)
+
+        if indent == 0:
             current_job = None
             current_step = None
+            step_dash_indent = None
+            step_key_indent = None
+            if m_kv and m_kv.group(2) is None:
+                t_key = m_kv.group(3)
+                top_level_keys.append((line_no, t_key))
+                in_jobs = (t_key == "jobs")
+            else:
+                in_jobs = False
             continue
 
         if not in_jobs:
             continue
 
-        if indent == 2 and stripped.endswith(":") and not stripped.startswith("-"):
-            job_name = stripped[:-1].strip()
+        if indent == 2 and m_kv and m_kv.group(2) is None and (m_kv.group(4) or "").strip() == "":
+            job_name = m_kv.group(3)
             current_job = {
                 'name': job_name,
                 'line_no': line_no,
                 'continue_on_error': False,
+                'continue_on_error_raw': None,
                 'if': None,
                 'timeout_minutes': None,
-                'steps': []
+                'keys': [],
+                'steps': [],
             }
             jobs[job_name] = current_job
             current_step = None
+            in_steps = False
+            step_dash_indent = None
+            step_key_indent = None
             continue
 
         if current_job is None:
             continue
 
-        if indent == 4 and not stripped.startswith("-"):
-            if stripped.startswith("continue-on-error:"):
-                val = _unquote_yaml_scalar(_strip_yaml_comment(stripped.split(":", 1)[1])).lower()
-                current_job['continue_on_error'] = (val == "true")
-            elif stripped.startswith("if:"):
-                current_job['if'] = stripped.split(":", 1)[1].strip()
-            elif stripped.startswith("timeout-minutes:"):
-                current_job['timeout_minutes'] = _strip_yaml_comment(stripped.split(":", 1)[1]).strip()
+        if indent == 4:
+            current_step = None
+            step_dash_indent = None
+            step_key_indent = None
+            if m_kv and m_kv.group(2) is None:
+                j_key = m_kv.group(3)
+                j_val = m_kv.group(4) or ""
+                current_job['keys'].append((line_no, j_key))
+                in_steps = (j_key == "steps")
+                if j_key == "continue-on-error":
+                    raw_coe = _strip_yaml_comment(j_val).strip()
+                    current_job['continue_on_error_raw'] = raw_coe
+                    current_job['continue_on_error'] = (raw_coe != "false")
+                elif j_key == "if":
+                    current_job['if'] = _strip_yaml_comment(j_val).strip()
+                elif j_key == "timeout-minutes":
+                    current_job['timeout_minutes'] = _strip_yaml_comment(j_val).strip()
+            else:
+                in_steps = False
             continue
 
-        if stripped.startswith("- "):
-            if in_multiline_run and current_step:
-                current_step['run'] = "\n".join(run_lines)
-                in_multiline_run = False
-                run_lines = []
+        if not in_steps:
+            continue
 
+        if m_kv and m_kv.group(2) == "- " and (step_dash_indent is None or indent == step_dash_indent):
+            if step_dash_indent is None:
+                step_dash_indent = indent
+                step_key_indent = indent + 2
             current_step = {
                 'line_no': line_no,
                 'name': None,
                 'uses': None,
                 'run': None,
+                'run_multiline': False,
                 'shell': None,
                 'continue_on_error': False,
-                'if': None
+                'continue_on_error_raw': None,
+                'if': None,
+                'keys': [],
             }
             current_job['steps'].append(current_step)
-            step_part = stripped[2:].strip()
-            if step_part.startswith("name:"):
-                current_step['name'] = step_part.split(":", 1)[1].strip().strip('"').strip("'")
-            elif step_part.startswith("uses:"):
-                current_step['uses'] = step_part.split(":", 1)[1].strip()
-            elif step_part.startswith("run:"):
-                run_val = step_part.split(":", 1)[1].strip()
-                if run_val in ("|", "|-", "|+", ">", ">-", ">+"):
-                    in_multiline_run = True
-                    run_indent = indent + 2
-                    run_lines = []
-                else:
-                    current_step['run'] = run_val
+            in_multiline_run, run_block_col = _record_step_kv(
+                current_step, m_kv.group(3), m_kv.group(4) or "", line_no, step_key_indent
+            )
             continue
 
-        if current_step:
-            if stripped.startswith("name:"):
-                current_step['name'] = stripped.split(":", 1)[1].strip().strip('"').strip("'")
-            elif stripped.startswith("uses:"):
-                current_step['uses'] = stripped.split(":", 1)[1].strip()
-            elif stripped.startswith("shell:"):
-                current_step['shell'] = stripped.split(":", 1)[1].strip()
-            elif stripped.startswith("continue-on-error:"):
-                val = _unquote_yaml_scalar(_strip_yaml_comment(stripped.split(":", 1)[1])).lower()
-                current_step['continue_on_error'] = (val == "true")
-            elif stripped.startswith("if:"):
-                current_step['if'] = stripped.split(":", 1)[1].strip()
-            elif stripped.startswith("run:"):
-                run_val = stripped.split(":", 1)[1].strip()
-                if run_val in ("|", "|-", "|+", ">", ">-", ">+"):
-                    in_multiline_run = True
-                    run_indent = indent + 2
-                    run_lines = []
-                else:
-                    current_step['run'] = run_val
+        if m_kv and m_kv.group(2) is None and indent == step_key_indent:
+            in_multiline_run, run_block_col = _record_step_kv(
+                current_step, m_kv.group(3), m_kv.group(4) or "", line_no, step_key_indent
+            )
+            continue
 
-    if in_multiline_run and current_step:
+    if in_multiline_run:
         current_step['run'] = "\n".join(run_lines)
 
+    return top_level_keys, jobs
+
+
+def _parse_workflow_jobs_and_steps(wf_content: str) -> dict:
+    """確定性解析 GitHub Actions 工作流程中的 jobs 與 steps。"""
+    _, jobs = _parse_workflow_structure(wf_content)
     return jobs
 
 
@@ -2982,7 +3023,7 @@ def _python_version_parity(root_dir):
             if job is not None and step_has_setup:
                 seen.setdefault(job, []).append((step_line, step_version))
 
-        for line_no, raw in enumerate(workflow.splitlines(), 1):
+        for line_no, raw in enumerate(_split_wf_lines(workflow), 1):
             stripped = raw.strip()
             if not stripped or stripped.startswith("#"):
                 continue
@@ -3037,7 +3078,7 @@ def _python_version_parity(root_dir):
             continue
         seen = setup_python_steps(workflow)
         # 防漏網：未解析成 job 步驟的 setup-python（例如 job 縮排非 2 格）一律 FAIL，不得因解析不到而放行。
-        mentions = sum(1 for raw in workflow.splitlines()
+        mentions = sum(1 for raw in _split_wf_lines(workflow)
                        if not raw.strip().startswith("#") and re.search(r"actions/setup-python@", raw, re.IGNORECASE))
         parsed = sum(len(steps) for steps in seen.values())
         if mentions != parsed:
@@ -3068,6 +3109,21 @@ _STRICT_WF_KV_RE = re.compile(r"""^([ ]*)(- )?([A-Za-z0-9_-]+):(?:[ ]+(.*))?$"""
 _WF_FORBIDDEN_VAL_PREFIXES = ('!', '&', '*', '>', '|', '?', '{')
 _WF_NONEMPTY_KEYS = ('continue-on-error', 'uses', 'timeout-minutes', 'if', 'shell', 'runs-on')
 _WF_TIMEOUT_RE = re.compile(r'^[1-9]\d*$')
+_WF_FORBIDDEN_LINEBREAK_RE = re.compile(r"[\r\u000b\u000c\u001c-\u001e\u0085\u2028\u2029]")
+_VERIFY_TOP_LEVEL_ALLOWLIST = frozenset({"name", "on", "permissions", "jobs"})
+_VERIFY_JOB_KEYS_ALLOWLIST = frozenset({"runs-on", "timeout-minutes", "steps"})
+_VERIFY_GATE_STEP_KEYS_ALLOWLIST = frozenset({"name", "run"})
+_VERIFY_REQUIRED_GATE_RUN = "python3 scripts/verify_all.py"
+_VERIFY_REQUIRED_GATE_COUNT = 2
+
+
+def _check_workflow_linebreaks(raw_text: str, rel: str) -> list[str]:
+    """Reject YAML 1.1 / Python splitlines() line-separator chars and bare CR before splitting (M3c)."""
+    norm = raw_text.replace("\r\n", "\n")
+    return [
+        f"{rel}:{norm.count(chr(10), 0, m.start()) + 1}  工作流程包含禁止之行分隔字元 U+{ord(m.group(0)):04X}"
+        for m in _WF_FORBIDDEN_LINEBREAK_RE.finditer(norm)
+    ]
 
 
 def _validate_workflow_yaml_and_permissions(wf_lines, rel):
@@ -3139,7 +3195,7 @@ def _validate_workflow_yaml_and_permissions(wf_lines, rel):
                 fails.append(f"{rel}:{line_no}  工作流程包含禁止之跳脫字元: {stripped}")
             if is_run_block:
                 in_run_block = True
-                run_block_indent = indent
+                run_block_indent = indent + (2 if dash else 0)
         elif key in _WF_NONEMPTY_KEYS:
             fails.append(f"{rel}:{line_no}  工作流程鍵 '{key}' 不可換行或空值")
 
@@ -3205,49 +3261,90 @@ def check_22_ci_supply_chain(root_dir=None):
         workflow_path = os.path.join(wf_dir, wf_name)
         is_verify = (wf_name == "verify.yml")
         try:
-            with open(workflow_path, "r", encoding="utf-8") as f:
-                wf_lines = f.readlines()
+            with open(workflow_path, "r", encoding="utf-8", newline="") as f:
+                wf_raw = f.read()
+
+            lb_fails = _check_workflow_linebreaks(wf_raw, rel)
+            fails.extend(lb_fails)
+            wf_content = wf_raw.replace("\r\n", "\n")
+            wf_lines = [ln + "\n" for ln in wf_content.split("\n")]
 
             wf_fails, _has_top_level_contents_read = _validate_workflow_yaml_and_permissions(wf_lines, rel)
             fails.extend(wf_fails)
-            if not wf_fails:
+            if not wf_fails and not lb_fails:
                 infos.append(f"{rel} 頂層權限驗證通過 (contents: read, zero write)")
 
-            # 2. 檢驗 CI 管道 Fail-Closed 與必要閘門不變量（S1：所有 workflow 禁 continue-on-error: true）
-            wf_content = "".join(wf_lines)
-            jobs = _parse_workflow_jobs_and_steps(wf_content)
+            # 2. 檢驗 CI 管道 Fail-Closed 與必要閘門不變量（TD-232 / M1-M3）
+            top_level_keys, jobs = _parse_workflow_structure(wf_content)
             required_jobs = {"verify", "gateway-windows"} if is_verify else set()
+
+            if is_verify:
+                for tk_line, tk_name in top_level_keys:
+                    if tk_name not in _VERIFY_TOP_LEVEL_ALLOWLIST:
+                        fails.append(f"{rel}:{tk_line}  verify.yml 頂層包含非允許鍵 '{tk_name}'")
+                for req_j in ("verify", "gateway-windows"):
+                    if req_j not in jobs:
+                        fails.append(f"{rel}:0  verify.yml 缺少必要工作 '{req_j}'")
 
             for job_name, job in jobs.items():
                 is_req_job = job_name in required_jobs
+                is_verify_job = (is_verify and job_name == "verify")
                 if job.get("continue_on_error"):
-                    fails.append(f"{rel}:{job['line_no']}  工作 '{job_name}' 包含禁止之 'continue-on-error: true'")
+                    fails.append(f"{rel}:{job['line_no']}  工作 '{job_name}' 包含禁止之 'continue-on-error: {job.get('continue_on_error_raw')}'")
                 if is_req_job and job.get("if"):
                     fails.append(f"{rel}:{job['line_no']}  必要驗證工作 '{job_name}' 包含禁止之條件式跳過 'if: {job['if']}'")
+                if is_verify_job:
+                    for jk_line, jk_name in job.get("keys", []):
+                        if jk_name not in _VERIFY_JOB_KEYS_ALLOWLIST:
+                            fails.append(f"{rel}:{jk_line}  工作 'verify' 包含非允許鍵 '{jk_name}'")
                 raw_tm = job.get("timeout_minutes")
                 if not (isinstance(raw_tm, str) and _WF_TIMEOUT_RE.fullmatch(raw_tm) and int(raw_tm) <= 120):
                     fails.append(f"{rel}:{job['line_no']}  工作 '{job_name}' 缺少或非法的 'timeout-minutes'（須為 1-120 整數）")
 
+                exact_verify_gates = 0
                 for step in job["steps"]:
                     s_name = step.get("name") or f"Line {step['line_no']}"
                     s_run = step.get("run")
+                    s_run_ml = bool(step.get("run_multiline"))
                     s_shell = step.get("shell")
                     s_coe = step.get("continue_on_error")
                     s_if = step.get("if")
+                    s_keys = [k for _, k in step.get("keys", [])]
+                    s_key_set = set(s_keys)
 
                     if s_coe:
-                        fails.append(f"{rel}:{step['line_no']}  工作 '{job_name}' 步驟 '{s_name}' 包含禁止之 'continue-on-error: true'")
+                        fails.append(f"{rel}:{step['line_no']}  工作 '{job_name}' 步驟 '{s_name}' 包含禁止之 'continue-on-error: {step.get('continue_on_error_raw')}'")
 
+                    if is_verify_job and "shell" in s_key_set:
+                        fails.append(f"{rel}:{step['line_no']}  工作 'verify' 步驟 '{s_name}' 禁止指定 'shell'")
+
+                    is_primary_gate = (
+                        s_name.startswith("Run verification gates")
+                        or (isinstance(s_run, str) and "verify_all.py" in s_run)
+                    )
                     if is_req_job and s_if:
                         is_diagnostic = (s_if.strip() == "failure()")
-                        is_primary_gate = (s_name == "Run verification gates" or (s_run and "verify_all.py" in s_run))
                         if is_primary_gate or not is_diagnostic:
                             fails.append(f"{rel}:{step['line_no']}  必要驗證步驟 '{s_name}' 包含禁止之條件式跳過 'if: {s_if}'")
+
+                    if is_verify_job and is_primary_gate:
+                        exact_cmd = (not s_run_ml) and isinstance(s_run, str) and (s_run.strip() == _VERIFY_REQUIRED_GATE_RUN)
+                        keys_ok = s_key_set <= _VERIFY_GATE_STEP_KEYS_ALLOWLIST
+                        if not exact_cmd:
+                            fails.append(f"{rel}:{step['line_no']}  必要驗證步驟 '{s_name}' 之 run 必須完全等於單行 '{_VERIFY_REQUIRED_GATE_RUN}'")
+                        if not keys_ok:
+                            bad_sk = sorted(s_key_set - _VERIFY_GATE_STEP_KEYS_ALLOWLIST)
+                            fails.append(f"{rel}:{step['line_no']}  必要驗證步驟 '{s_name}' 包含非允許鍵 {bad_sk}")
+                        if exact_cmd and keys_ok:
+                            exact_verify_gates += 1
 
                     if _has_unquoted_pipeline(s_run):
                         has_pipefail = (s_shell == "bash" or _establishes_pipefail(s_run))
                         if not has_pipefail:
                             fails.append(f"{rel}:{step['line_no']}  步驟 '{s_name}' 包含未保護之 shell pipeline（缺少 'shell: bash' 或 'set -o pipefail'）: '{s_run.strip()}'")
+
+                if is_verify_job and exact_verify_gates != _VERIFY_REQUIRED_GATE_COUNT:
+                    fails.append(f"{rel}:{job['line_no']}  工作 'verify' 必要驗證步驟 '{_VERIFY_REQUIRED_GATE_RUN}' 數量必須恰為 {_VERIFY_REQUIRED_GATE_COUNT}（實際 {exact_verify_gates}）")
 
             infos.append(f"{rel} 工作流程管道與必要閘門 fail-closed 驗證通過")
 

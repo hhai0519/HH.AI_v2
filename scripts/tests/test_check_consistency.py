@@ -1903,6 +1903,10 @@ def _setup_check_22_env(tmp_path, workflow_content=None, req_content=None, pin="
             "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n"
             "        with:\n"
             "          python-version: \"3.14\"\n"
+            "      - name: Run verification gates at .nvmrc\n"
+            "        run: python3 scripts/verify_all.py\n"
+            "      - name: Run verification gates at reviewed pinned LTS\n"
+            "        run: python3 scripts/verify_all.py\n"
             "  gateway-windows:\n"
             "    runs-on: windows-latest\n"
             "    timeout-minutes: 30\n"
@@ -2273,8 +2277,15 @@ def test_check_22_control_c_direct_verify_all_pass(tmp_path):
         "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
-        "      - name: Run verification gates\n"
+        "      - name: Run verification gates at .nvmrc\n"
         "        run: python3 scripts/verify_all.py\n"
+        "      - name: Run verification gates at reviewed pinned LTS\n"
+        "        run: python3 scripts/verify_all.py\n"
+        "  gateway-windows:\n"
+        "    runs-on: windows-latest\n"
+        "    timeout-minutes: 30\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
     )
     _setup_check_22_env(tmp_path, workflow_content=wf)
     fails, infos = check_22_ci_supply_chain(str(tmp_path))
@@ -2335,11 +2346,18 @@ def test_check_22_control_f_diagnostic_if_failure_pass(tmp_path):
         "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
-        "      - name: Run verification gates\n"
+        "      - name: Run verification gates at .nvmrc\n"
+        "        run: python3 scripts/verify_all.py\n"
+        "      - name: Run verification gates at reviewed pinned LTS\n"
         "        run: python3 scripts/verify_all.py\n"
         "      - name: Diagnostic output\n"
         "        if: failure()\n"
         "        run: echo 'diagnostics'\n"
+        "  gateway-windows:\n"
+        "    runs-on: windows-latest\n"
+        "    timeout-minutes: 30\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
     )
     _setup_check_22_env(tmp_path, workflow_content=wf)
     fails, infos = check_22_ci_supply_chain(str(tmp_path))
@@ -2358,10 +2376,19 @@ def test_check_22_control_g_run_pipe_block_marker_pass(tmp_path):
         "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
-        "      - name: Run verification gates\n"
+        "      - name: Run verification gates at .nvmrc\n"
+        "        run: python3 scripts/verify_all.py\n"
+        "      - name: Run verification gates at reviewed pinned LTS\n"
+        "        run: python3 scripts/verify_all.py\n"
+        "      - name: Multiline non-gate step\n"
         "        run: |\n"
-        "          python3 scripts/verify_all.py\n"
+        "          echo 'one'\n"
         "          echo 'done'\n"
+        "  gateway-windows:\n"
+        "    runs-on: windows-latest\n"
+        "    timeout-minutes: 30\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
     )
     _setup_check_22_env(tmp_path, workflow_content=wf)
     fails, infos = check_22_ci_supply_chain(str(tmp_path))
@@ -2401,10 +2428,17 @@ def test_check_22_control_i_quoted_pipe_pass(tmp_path):
         "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
-        "      - name: Run verification gates\n"
+        "      - name: Run verification gates at .nvmrc\n"
+        "        run: python3 scripts/verify_all.py\n"
+        "      - name: Run verification gates at reviewed pinned LTS\n"
         "        run: python3 scripts/verify_all.py\n"
         "      - name: Quoted pipe test\n"
         "        run: echo \"option_a|option_b\"\n"
+        "  gateway-windows:\n"
+        "    runs-on: windows-latest\n"
+        "    timeout-minutes: 30\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
     )
     _setup_check_22_env(tmp_path, workflow_content=wf)
     fails, infos = check_22_ci_supply_chain(str(tmp_path))
@@ -2423,10 +2457,17 @@ def test_check_22_control_j_expression_or_not_pipeline_pass(tmp_path):
         "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
-        "      - name: Run verification gates\n"
+        "      - name: Run verification gates at .nvmrc\n"
+        "        run: python3 scripts/verify_all.py\n"
+        "      - name: Run verification gates at reviewed pinned LTS\n"
         "        run: python3 scripts/verify_all.py\n"
         "      - name: Expression test\n"
-        "        run: echo \"${{ github.ref == 'refs/heads/main' || github.event_name == 'push' }}\"\n"
+        "        run: echo \"${ github.ref == 'refs/heads/main' || github.event_name == 'push' }\"\n"
+        "  gateway-windows:\n"
+        "    runs-on: windows-latest\n"
+        "    timeout-minutes: 30\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
     )
     _setup_check_22_env(tmp_path, workflow_content=wf)
     fails, infos = check_22_ci_supply_chain(str(tmp_path))
@@ -2445,8 +2486,15 @@ def test_check_22_control_k_pipeline_with_shell_bash_pass(tmp_path):
         "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
-        "      - name: Run verification gates\n"
+        "      - name: Run verification gates at .nvmrc\n"
         "        run: python3 scripts/verify_all.py\n"
+        "      - name: Run verification gates at reviewed pinned LTS\n"
+        "        run: python3 scripts/verify_all.py\n"
+        "  gateway-windows:\n"
+        "    runs-on: windows-latest\n"
+        "    timeout-minutes: 30\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
         "      - name: Pipeline with bash\n"
         "        shell: bash\n"
         "        run: echo 'hello' | tr a-z A-Z\n"
@@ -2468,12 +2516,19 @@ def test_check_22_control_l_pipeline_with_set_pipefail_pass(tmp_path):
         "    timeout-minutes: 60\n"
         "    steps:\n"
         "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
-        "      - name: Run verification gates\n"
+        "      - name: Run verification gates at .nvmrc\n"
+        "        run: python3 scripts/verify_all.py\n"
+        "      - name: Run verification gates at reviewed pinned LTS\n"
         "        run: python3 scripts/verify_all.py\n"
         "      - name: Pipefail pipeline\n"
         "        run: |\n"
         "          set -o pipefail\n"
         "          echo 'hello' | tr a-z A-Z\n"
+        "  gateway-windows:\n"
+        "    runs-on: windows-latest\n"
+        "    timeout-minutes: 30\n"
+        "    steps:\n"
+        "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
     )
     _setup_check_22_env(tmp_path, workflow_content=wf)
     fails, infos = check_22_ci_supply_chain(str(tmp_path))
@@ -3580,3 +3635,391 @@ def test_mut_fast_check_22_b1_top_level_permissions_contents_read_noncanonical_v
     repo_root_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
     v_txt = open(os.path.join(repo_root_path, ".github", "workflows", "verify.yml"), "r", encoding="utf-8").read()
     assert "timeout-minutes: 60" in v_txt and "timeout-minutes: 30" in v_txt
+
+
+# ---------------------------------------------------------------------------
+# TD-232 (M1-M3): verify.yml allowlists, ==2 verify_all, continue-on-error, linebreaks, dash run block
+# ---------------------------------------------------------------------------
+
+def _valid_verify_yml(extra_top: str = "", extra_verify_keys: str = "", extra_verify_step: str = "", gate_count: int = 2, include_gw: bool = True) -> str:
+    gates = ""
+    for idx in range(gate_count):
+        lbl = ".nvmrc" if idx == 0 else f"reviewed pinned LTS {idx}"
+        gates += (
+            f"      - name: Run verification gates at {lbl}\n"
+            "        run: python3 scripts/verify_all.py\n"
+        )
+    gw = ""
+    if include_gw:
+        gw = (
+            "  gateway-windows:\n"
+            "    runs-on: windows-latest\n"
+            "    timeout-minutes: 30\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
+            "      - name: Set up Python\n"
+            "        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n"
+            "        with:\n"
+            "          python-version: \"3.14\"\n"
+        )
+    return (
+        "name: Verify\n"
+        "on:\n"
+        "  push:\n"
+        "    branches: [ main ]\n"
+        "permissions:\n"
+        "  contents: read\n"
+        + extra_top
+        + "jobs:\n"
+        "  verify:\n"
+        "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes: 60\n"
+        + extra_verify_keys
+        + "    steps:\n"
+        "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
+        "      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065\n"
+        "        with:\n"
+        "          python-version: \"3.14\"\n"
+        + gates
+        + extra_verify_step
+        + gw
+    )
+
+
+@pytest.mark.parametrize("bad_count", [0, 1, 3])
+def test_mut_fast_check_22_td232_m1_exact_two_gates_and_required_jobs(tmp_path, bad_count):
+    _setup_check_22_env(tmp_path, workflow_content=_valid_verify_yml(gate_count=bad_count))
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("數量必須恰為 2" in f for f in fails), (bad_count, fails)
+
+    _setup_check_22_env(tmp_path, workflow_content=_valid_verify_yml(include_gw=False))
+    fails_gw, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("缺少必要工作 'gateway-windows'" in f for f in fails_gw), fails_gw
+
+
+def test_mut_fast_check_22_td232_m2_allowlists_and_nested_spoof_rejection(tmp_path):
+    # Top-level defaults forbidden
+    _setup_check_22_env(tmp_path, workflow_content=_valid_verify_yml(extra_top="defaults:\n  run:\n    shell: bash\n"))
+    assert any("頂層包含非允許鍵 'defaults'" in f for f in check_22_ci_supply_chain(str(tmp_path))[0])
+
+    # verify job forbidden keys (defaults, env, strategy, container, working-directory)
+    for bad_jk, label in (
+        ("    defaults:\n      run:\n        shell: bash\n", "defaults"),
+        ("    env:\n      run: python3 scripts/verify_all.py\n", "env"),
+        ("    strategy:\n      matrix:\n        include:\n          - run: python3 scripts/verify_all.py\n", "strategy"),
+        ("    container: alpine\n", "container"),
+        ("    working-directory: sub\n", "working-directory"),
+    ):
+        _setup_check_22_env(tmp_path, workflow_content=_valid_verify_yml(extra_verify_keys=bad_jk))
+        fails, _ = check_22_ci_supply_chain(str(tmp_path))
+        assert any(f"非允許鍵 '{label}'" in f for f in fails), (label, fails)
+
+    # Spoofed run: python3 scripts/verify_all.py inside with:/env: must NOT count toward == 2
+    spoof_with = (
+        "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
+        "        with:\n"
+        "          run: python3 scripts/verify_all.py\n"
+    )
+    _setup_check_22_env(tmp_path, workflow_content=_valid_verify_yml(gate_count=1, extra_verify_step=spoof_with))
+    fails_sw, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("數量必須恰為 2（實際 1）" in f for f in fails_sw), fails_sw
+
+    spoof_env = (
+        "      - name: Env spoof\n"
+        "        env:\n"
+        "          run: python3 scripts/verify_all.py\n"
+        "        run: echo ok\n"
+    )
+    _setup_check_22_env(tmp_path, workflow_content=_valid_verify_yml(gate_count=1, extra_verify_step=spoof_env))
+    fails_se, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("數量必須恰為 2（實際 1）" in f for f in fails_se), fails_se
+
+    # verify job step shell forbidden & extra gate step keys / multiline run forbidden
+    _setup_check_22_env(
+        tmp_path,
+        workflow_content=_valid_verify_yml(extra_verify_step="      - name: Bad shell\n        shell: bash\n        run: echo hi\n"),
+    )
+    assert any("禁止指定 'shell'" in f for f in check_22_ci_supply_chain(str(tmp_path))[0])
+
+    bad_gate = _valid_verify_yml().replace(
+        "      - name: Run verification gates at .nvmrc\n        run: python3 scripts/verify_all.py\n",
+        "      - name: Run verification gates at .nvmrc\n        env:\n          A: 1\n        run: |\n          python3 scripts/verify_all.py\n          echo ok\n",
+        1,
+    )
+    _setup_check_22_env(tmp_path, workflow_content=bad_gate)
+    fails_bg, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("必須完全等於單行" in f for f in fails_bg), fails_bg
+    assert any("非允許鍵 ['env']" in f for f in fails_bg), fails_bg
+
+    # First-line - if: on step must be caught!
+    bad_first_if = _valid_verify_yml(extra_verify_step="      - if: always()\n        run: echo hi\n")
+    _setup_check_22_env(tmp_path, workflow_content=bad_first_if)
+    assert any("條件式跳過 'if: always()'" in f for f in check_22_ci_supply_chain(str(tmp_path))[0])
+
+
+@pytest.mark.parametrize("bad_coe", ["true", "'true'", '"true"', "${{ true }}", "${{ false }}", "True", "'false'", "yes", "1", "0"])
+def test_mut_fast_check_22_td232_m3b_continue_on_error_strict_literal_false(tmp_path, bad_coe):
+    _setup_check_22_env(tmp_path)
+    wf = (
+        "name: Coe\npermissions:\n  contents: read\njobs:\n  j:\n"
+        f"    continue-on-error: {bad_coe}\n"
+        "    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n"
+        f"      - name: s\n        continue-on-error: {bad_coe}\n        run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/coe.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert sum("continue-on-error" in f and "coe.yml" in f for f in fails) == 2, (bad_coe, fails)
+
+
+def test_mut_fast_check_22_td232_m3ab_dash_run_block_and_literal_false_pass(tmp_path):
+    _setup_check_22_env(tmp_path)
+    ok_wf = (
+        "name: OkCoe\npermissions:\n  contents: read\njobs:\n  j:\n"
+        "    continue-on-error: false\n"
+        "    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n"
+        "      - run: |\n          echo inside\n        continue-on-error: false\n"
+    )
+    (tmp_path / ".github/workflows/okcoe.yml").write_text(ok_wf, encoding="utf-8", newline="\n")
+    assert check_22_ci_supply_chain(str(tmp_path))[0] == []
+
+    # Same-indent sibling line right after `- run: |` MUST be parsed (not swallowed as run body!)
+    bad_dash = (
+        "name: BadDash\npermissions:\n  contents: read\njobs:\n  j:\n"
+        "    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n"
+        "      - run: |\n          echo inside\n        continue-on-error: ${{ true }}\n"
+    )
+    (tmp_path / ".github/workflows/okcoe.yml").write_text(bad_dash, encoding="utf-8", newline="\n")
+    fails_d, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("continue-on-error" in f and "okcoe.yml" in f for f in fails_d), fails_d
+
+    # Same-column line right after `- run: |` inside _validate_workflow_yaml_and_permissions (M3a)
+    bad_dash_tag = (
+        "name: BadDashTag\npermissions:\n  contents: read\njobs:\n  j:\n"
+        "    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n"
+        "      - run: |\n          echo inside\n        env: !!str x\n"
+    )
+    (tmp_path / ".github/workflows/okcoe.yml").write_text(bad_dash_tag, encoding="utf-8", newline="\n")
+    fails_t, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("禁止之 YAML 標記" in f and "okcoe.yml" in f for f in fails_t), fails_t
+
+
+@pytest.mark.parametrize("sep", ["\u000b", "\u000c", "\u001c", "\u001d", "\u001e", "\u0085", "\u2028", "\u2029"])
+def test_mut_fast_check_22_td232_m3c_forbidden_linebreaks(tmp_path, sep):
+    _setup_check_22_env(tmp_path)
+    wf = (
+        f"name: LB\n# comment {sep} trailing\npermissions:\n  contents: read\n"
+        "jobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n"
+    )
+    (tmp_path / ".github/workflows/lb.yml").write_text(wf, encoding="utf-8", newline="\n")
+    fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any(f"lb.yml:2" in f and f"U+{ord(sep):04X}" in f for f in fails), (repr(sep), fails)
+    # Only linebreak fail (valid permissions) must not emit top-level permissions pass info
+    _, infos = check_22_ci_supply_chain(str(tmp_path))
+    assert not any("lb.yml 頂層權限驗證通過" in i for i in infos), infos
+
+
+    # Linebreak at index 1 after leading LF kills norm.count(10, 0, m.start()) 0->1
+    (tmp_path / ".github/workflows/lb.yml").write_text(f"\n# {sep}\npermissions:\n  contents: read\njobs:\n  j:\n    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n      - run: echo ok\n", encoding="utf-8", newline="\n")
+    fails_l0, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any(f"lb.yml:2" in f and f"U+{ord(sep):04X}" in f for f in fails_l0), (repr(sep), fails_l0)
+
+
+def test_mut_fast_check_22_td232_parser_and_edge_cases(tmp_path):
+    from scripts.check_consistency import _parse_workflow_structure, _record_step_kv, _validate_workflow_yaml_and_permissions
+
+    # Direct _record_step_kv checks (kills name/uses/run_multiline/return tuple)
+    step = {"keys": [], "name": None, "uses": None, "run": None, "run_multiline": False, "shell": None, "continue_on_error": False, "continue_on_error_raw": None, "if": None}
+    assert _record_step_kv(step, "name", ' "My Step" ', 1, 8) == (False, 0)
+    assert step["name"] == "My Step"
+    assert _record_step_kv(step, "uses", "actions/checkout@abc", 2, 8) == (False, 0)
+    assert step["uses"] == "actions/checkout@abc"
+    assert _record_step_kv(step, "run", "|", 3, 8) == (True, 8)
+    assert step["run_multiline"] is True
+    assert _record_step_kv(step, "run", "echo ok", 4, 8) == (False, 0)
+    assert step["run_multiline"] is False and step["run"] == "echo ok"
+
+    # No jobs: section at all (kills in_jobs init False->True)
+    _, no_jobs = _parse_workflow_structure("name: None\n  stray:\n    runs-on: ubuntu-latest\n")
+    assert no_jobs == {}
+
+    # Direct _parse_workflow_structure checks (kills EOF multiline flush, top-level dash, non-jobs,
+    # non-step dash list, indented dash inside env, job-level non-kv, quoted job name, default False flags,
+    # non-kv resetting in_jobs & in_steps, empty group(4), stray dash at indent 0/2/4/8, current_step is None guard)
+    sample_wf = (
+        "name: Sample\n"
+        "outside:\n"
+        "  ignored_job:\n"
+        "    steps:\n"
+        "      - run: echo ignored\n"
+        "jobs:\n"
+        "  - stray_job:\n"
+        "  not_a_job\n"
+        "  env_job: scalar\n"
+        "  no_steps_job:\n"
+        "      - stray_step_before_steps: 1\n"
+        "    runs-on: ubuntu-latest\n"
+        "    - stray_indent4: 1\n"
+        "  real:\n"
+        "    env:\n"
+        "      - not_a_step: 1\n"
+        "    runs-on: ubuntu-latest\n"
+        "    timeout-minutes:\n"
+        "    steps:\n"
+        "      name: stray_before_dash\n"
+        "      - name:\n"
+        "        uses: actions/checkout@abc\n"
+        "        env:\n"
+        "          run: spoof\n"
+        "        - nested_dash_at_key_col: 1\n"
+        "        not_step_kv\n"
+        "      - run: |\n"
+        "          line1\n"
+        "        shell: bash\n"
+        "    not_a_job_kv\n"
+        "      - run: echo after_bad_job_kv\n"
+        "        foo: bar\n"
+        "- stray_top: 1\n"
+        "  after_top_dash:\n"
+        "    runs-on: ubuntu-latest\n"
+        "not_a_kv\n"
+        "  after_non_kv:\n"
+        "    runs-on: ubuntu-latest\n"
+        "jobs:\n"
+        "  eof_job:\n"
+        "    steps:\n"
+        "      - run: |\n"
+        "          eof_line"
+    )
+    top_keys, jobs = _parse_workflow_structure(sample_wf)
+    assert [k for _, k in top_keys] == ["name", "outside", "jobs", "jobs"]
+    assert list(jobs.keys()) == ["no_steps_job", "real", "eof_job"]
+    assert jobs["no_steps_job"]["steps"] == []
+    assert [k for _, k in jobs["no_steps_job"]["keys"]] == ["runs-on"]
+    real = jobs["real"]
+    assert real["continue_on_error"] is False
+    assert len(real["steps"]) == 2
+    s0, s1 = real["steps"]
+    assert s0["continue_on_error"] is False and s0["run_multiline"] is False
+    assert s0["uses"] == "actions/checkout@abc" and s0["run"] is None
+    assert "nested_dash_at_key_col" not in [k for _, k in s0["keys"]]
+    assert s1["run"] == "line1" and s1["shell"] == "bash" and s1["run_multiline"] is True
+    assert jobs["eof_job"]["steps"][0]["run"] == "eof_line"
+
+    # _validate_workflow_yaml_and_permissions dash run block exact indent+2+1=9 vs non-dash indent+1=9
+    dash_lines = [
+        "permissions:\n",
+        "  contents: read\n",
+        "jobs:\n",
+        "  j:\n",
+        "    steps:\n",
+        "      - run: |\n",
+        "         echo one_space_past_dash_run_key\n",
+    ]
+    assert _validate_workflow_yaml_and_permissions(dash_lines, "dash.yml")[0] == []
+    nondash_lines = [
+        "permissions:\n",
+        "  contents: read\n",
+        "jobs:\n",
+        "  j:\n",
+        "    steps:\n",
+        "      - name: s\n",
+        "        run: |\n",
+        "         echo one_space_past_run\n",
+    ]
+    assert _validate_workflow_yaml_and_permissions(nondash_lines, "nd.yml")[0] == []
+
+    # check_22_ci_supply_chain edge cases: no trailing newline, other workflow job named 'verify' allows shell,
+    # non-verify job step with verify_all.py, primary gate named 'Run verification gates' with echo,
+    # diagnostic step if: always() on gateway-windows, setup-python parity exact line number
+    _setup_check_22_env(tmp_path)
+    no_nl = (
+        "name: NoNL\npermissions:\n  contents: read\njobs:\n  verify:\n"
+        "    runs-on: ubuntu-latest\n    timeout-minutes: 10\n    steps:\n"
+        "      - name: Run verification gates\n        shell: bash\n        run: echo other\n"
+        "      - name: Run helper\n        run: echo verify_all.py"
+    )
+    (tmp_path / ".github/workflows/nonl.yml").write_text(no_nl, encoding="utf-8", newline="\n")
+    fails_nn, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert not any("nonl.yml" in f for f in fails_nn), fails_nn
+
+    # verify.yml: gateway-windows step with verify_all.py and diagnostic step with non-failure() if
+    gw_extra = (
+        "      - name: Run verification gates echo\n        run: echo hi\n"
+        "      - name: Bad diag\n        if: always()\n        run: echo d\n"
+        "      - name: Step without run\n        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n"
+    )
+    wf_edge = _valid_verify_yml() + gw_extra
+    _setup_check_22_env(tmp_path, workflow_content=wf_edge)
+    fails_edge, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("條件式跳過 'if: always()'" in f for f in fails_edge), fails_edge
+    assert not any("數量必須恰為 2" in f for f in fails_edge), fails_edge
+
+    # verify.yml: Run verification gates step with non-exact run command (no verify_all.py) fails exact cmd
+    bad_name_gate = _valid_verify_yml().replace(
+        "      - name: Run verification gates at .nvmrc\n        run: python3 scripts/verify_all.py\n",
+        "      - name: Run verification gates at .nvmrc\n        run: echo bypassed\n",
+        1,
+    )
+    _setup_check_22_env(tmp_path, workflow_content=bad_name_gate)
+    fails_bng, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("必須完全等於單行" in f for f in fails_bng), fails_bng
+
+    # verify.yml: step with verify_all.py but different name also treated as primary gate (assert count == 1)
+    alt_name_gate = _valid_verify_yml().replace(
+        "      - name: Run verification gates at .nvmrc\n        run: python3 scripts/verify_all.py\n",
+        "      - name: Alt\n        run: python3 scripts/verify_all.py --skip\n",
+        1,
+    )
+    _setup_check_22_env(tmp_path, workflow_content=alt_name_gate)
+    fails_alt, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("必須完全等於單行" in f for f in fails_alt)
+    assert any("數量必須恰為 2（實際 1）" in f for f in fails_alt), fails_alt
+
+    # verify.yml: primary gate with if: failure() MUST still fail
+    if_gate = _valid_verify_yml().replace(
+        "      - name: Run verification gates at .nvmrc\n        run: python3 scripts/verify_all.py\n",
+        "      - name: Run verification gates at .nvmrc\n        if: failure()\n        run: python3 scripts/verify_all.py\n",
+        1,
+    )
+    _setup_check_22_env(tmp_path, workflow_content=if_gate)
+    assert any("條件式跳過 'if: failure()'" in f for f in check_22_ci_supply_chain(str(tmp_path))[0])
+
+    # verify.yml: single-line verify_all.py inside run: | MUST fail exact_cmd
+    ml_gate = _valid_verify_yml().replace(
+        "      - name: Run verification gates at .nvmrc\n        run: python3 scripts/verify_all.py\n",
+        "      - name: Run verification gates at .nvmrc\n        run: |\n          python3 scripts/verify_all.py\n",
+        1,
+    )
+    _setup_check_22_env(tmp_path, workflow_content=ml_gate)
+    fails_ml, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("必須完全等於單行" in f for f in fails_ml), fails_ml
+    assert any("數量必須恰為 2（實際 1）" in f for f in fails_ml), fails_ml
+
+    # verify.yml: primary gate without run: (s_run=None) MUST fail exact_cmd without crashing
+    norun_gate = _valid_verify_yml().replace(
+        "      - name: Run verification gates at .nvmrc\n        run: python3 scripts/verify_all.py\n",
+        "      - name: Run verification gates at .nvmrc\n        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n",
+        1,
+    )
+    _setup_check_22_env(tmp_path, workflow_content=norun_gate)
+    assert any("必須完全等於單行" in f for f in check_22_ci_supply_chain(str(tmp_path))[0])
+
+    # verify.yml: exact run command + extra key env: MUST NOT count toward == 2
+    env_gate = _valid_verify_yml().replace(
+        "      - name: Run verification gates at .nvmrc\n        run: python3 scripts/verify_all.py\n",
+        "      - name: Run verification gates at .nvmrc\n        env:\n          A: 1\n        run: python3 scripts/verify_all.py\n",
+        1,
+    )
+    _setup_check_22_env(tmp_path, workflow_content=env_gate)
+    fails_eg, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any("非允許鍵 ['env']" in f for f in fails_eg), fails_eg
+    assert any("數量必須恰為 2（實際 1）" in f for f in fails_eg), fails_eg
+
+    # setup-python exact line number parity check (kills enumerate start 1->0)
+    bad_py_wf = _valid_verify_yml().replace('python-version: "3.14"', 'python-version: "3.13"', 1)
+    _setup_check_22_env(tmp_path, workflow_content=bad_py_wf)
+    py_fails, _ = check_22_ci_supply_chain(str(tmp_path))
+    assert any(":15" in f or ":16" in f or "python-version" in f for f in py_fails), py_fails
+    # Confirm exact 1-based line number of setup-python step line
+    setup_ln = next(i for i, ln in enumerate(bad_py_wf.splitlines(), 1) if "actions/setup-python@" in ln)
+    assert any(f"verify.yml:{setup_ln}" in f for f in py_fails), (setup_ln, py_fails)

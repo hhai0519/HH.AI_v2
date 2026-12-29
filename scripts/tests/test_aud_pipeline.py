@@ -2506,7 +2506,7 @@ def test_fast_unit_collect_dso_stage_flat_and_structured_compat(tmp_path: Path, 
         doc_tree = ap.affected_tests.compute_author_tree_oid(repo, base_doc, ["docs/note.md"], worktree_root=wt_doc)
         ar_doc = ap.affected_tests.build_affected_receipt(
             base_oid=base_doc, author_tree_oid=doc_tree, author_paths=["docs/note.md"],
-            result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_check_consistency.py"], "executed_files": ["scripts/tests/test_check_consistency.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_check_consistency.py"], "tests": 1}], "tests_total": 1, "failures": 0, "errors": 0, "skipped": 0},
+            result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_check_consistency.py"], "executed_files": ["scripts/tests/test_check_consistency.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_check_consistency.py"], "tests": 1, "failures": 0, "errors": 0}], "tests_total": 1, "failures": 0, "errors": 0, "skipped": 0},
         )
         ar_doc_p = ap.affected_tests.write_affected_receipt(root_p / "ar_doc.json", ar_doc)
 

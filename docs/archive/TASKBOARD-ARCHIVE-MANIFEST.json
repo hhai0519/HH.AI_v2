@@ -2123,6 +2123,22 @@
      "unit_bytes": 2014
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0078.md",
+   "batch": "B117-TD232-NB30-LOOP-GATE-R1-261229",
+   "checkpoint_oid": "c9d8844140cc299e350e73066f5d3c55d0adbc87",
+   "file_sha256": "72f82280da5648dde69bfcf97e4ce382824fc85230794715db8fba7755446008",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD211-TD212-MUTATE-OOM-ANNOT-R1-261225",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "3c3bdcc79564c09f8a6e6e954a12bc53782f3fbdce7cbf5efb4c3e5fab16a0ef",
+     "unit_bytes": 1153
+    }
+   ]
   }
  ]
 }

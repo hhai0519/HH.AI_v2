@@ -542,6 +542,10 @@ write_affected_receipt = _write_json_receipt
 write_winemu_receipt = _write_json_receipt
 
 
+def _is_zero_int(value: Any) -> bool:
+    return type(value) is int and value == 0
+
+
 def verify_affected_receipt(
     receipt_path: str | Path,
     *,
@@ -570,15 +574,24 @@ def verify_affected_receipt(
     if not isinstance(groups, list) or not all(isinstance(g, dict) for g in groups):
         raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "groups")
     if scope == "NO_EFFECT":
-        if sel_files or exec_files or groups or type(doc.get("tests_total")) is not int or doc["tests_total"] != 0 or doc.get("failures") != 0 or doc.get("errors") != 0:
+        if sel_files or exec_files or groups or not all(_is_zero_int(doc.get(k)) for k in ("tests_total", "failures", "errors", "skipped")):
             raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "no_effect_nonempty")
         return doc
     if sorted(exec_files) != sorted(sel_files):
         raise AffectedSelectError("AFFECTED_RECEIPT_EXECUTED_MISMATCH", f"{len(exec_files)}!={len(sel_files)}")
-    if any(g.get("rc") != 0 for g in groups):
-        raise AffectedSelectError("AFFECTED_RECEIPT_EMPTY_OR_FAILED", "group_rc_nonzero")
-    if not (type(doc.get("tests_total")) is int and doc["tests_total"] > 0 and all(doc.get(k) == 0 for k in ("failures", "errors")) and bool(exec_files) and bool(groups)):
+    if any(not all(_is_zero_int(g.get(k)) for k in ("rc", "failures", "errors")) for g in groups):
+        raise AffectedSelectError("AFFECTED_RECEIPT_EMPTY_OR_FAILED", "group_rc_or_count_nonzero")
+    tests_total = doc.get("tests_total")
+    skipped = doc.get("skipped")
+    if not (
+        type(tests_total) is int and tests_total > 0
+        and _is_zero_int(doc.get("failures")) and _is_zero_int(doc.get("errors"))
+        and type(skipped) is int and skipped >= 0
+        and bool(exec_files) and bool(groups)
+    ):
         raise AffectedSelectError("AFFECTED_RECEIPT_EMPTY_OR_FAILED", str(scope))
+    if skipped >= tests_total:
+        raise AffectedSelectError("AFFECTED_RECEIPT_ALL_SKIPPED", f"{skipped}/{tests_total}")
     if not all(type(g.get("tests")) is int and g["tests"] > 0 for g in groups):
         raise AffectedSelectError("AFFECTED_RECEIPT_GROUPS_TOTAL_MISMATCH", "group_tests_invalid")
     if sum(g["tests"] for g in groups) != doc["tests_total"]:
@@ -740,6 +753,8 @@ def run_affected_tests(
             g_meta.append(gm)
         if status == "PASS" and (sorted(exec_files) != sorted(sel["selected_files"]) or totals["tests"] <= 0):
             status, reason, rc = "FAIL", "JUNIT_COVERAGE_INCOMPLETE", 1
+        elif status == "PASS" and totals["skipped"] >= totals["tests"]:
+            status, reason, rc = "FAIL", "AFFECTED_TESTS_ALL_SKIPPED", 1
     except BaseException as exc:
         primary_exc = exc
         raise
