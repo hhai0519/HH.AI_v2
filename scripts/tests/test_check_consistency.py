@@ -2462,7 +2462,7 @@ def test_check_22_control_j_expression_or_not_pipeline_pass(tmp_path):
         "      - name: Run verification gates at reviewed pinned LTS\n"
         "        run: python3 scripts/verify_all.py\n"
         "      - name: Expression test\n"
-        "        run: echo \"${ github.ref == 'refs/heads/main' || github.event_name == 'push' }\"\n"
+        "        run: echo \"${{ github.ref == 'refs/heads/main' || github.event_name == 'push' }}\"\n"
         "  gateway-windows:\n"
         "    runs-on: windows-latest\n"
         "    timeout-minutes: 30\n"

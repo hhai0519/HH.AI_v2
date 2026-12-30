@@ -1687,3 +1687,113 @@ def test_q2_run_wrapper_and_run_steps_reuse_receipt_without_step_focused(tmp_pat
     assert fake.runner_steps() == ["apply", "generate"]
     assert bs.batch_runner.SIM_ROOT_ENV not in sim.env
     assert "BATCH_SIM FOCUSED_REUSED_RECEIPT task=T-Q2 author_tree_oid=" + "d" * 40 in lines
+
+
+def test_b2_auto_resume_capability_split_and_wrapper(tmp_path):
+    """Q1 / TD-228: batch_sim splits expected log and run_through by Base runner auto_resume capability."""
+    plain = {"kind": "production", "native_preview": True, "e24": False, "focused": None}
+    steps = list(bs.production_steps(plain)) + ["push"]
+    update = dict(plain, runner_update=True)
+    assert bs.expected_production_log(update, True, base_auto_resume=False).count(
+        "BATCH_SIM RUN rc=5 stop=RUNNER_UPDATED"
+    ) == 1
+    assert bs.expected_production_log(update, True, base_auto_resume=True) == (
+        _stepline(steps) + ["BATCH_SIM RUN rc=0 stop=END"]
+    )
+
+    # Base runner declaring RUNNER_CAPABILITIES = ('auto_resume',) runs once to END
+    fake_new = Fake(tmp_path / "new")
+    fake_new.state["blobs"][br.RUNNER_REL] = b"RUNNER_CAPABILITIES = ('auto_resume',)\n"
+    fake_new.run_plan = [(FULL_STEPS + ["push"], "END")]
+    sim_new, lines_new = _sim(tmp_path / "new", fake_new)
+    path_new = _prompt(tmp_path / "new", via_run=True, runner_update=True)
+    sim_new.production(path_new)
+    assert fake_new.run_invocations == 1
+    assert lines_new == _stepline(FULL_STEPS + ["push"]) + ["BATCH_SIM RUN rc=0 stop=END"]
+
+    # New Base runner unexpectedly stopping with RUNNER_UPDATED fails (no 2nd invocation)
+    fake_bad = Fake(tmp_path / "bad")
+    fake_bad.state["blobs"][br.RUNNER_REL] = b"RUNNER_CAPABILITIES = ('auto_resume',)\n"
+    fake_bad.run_plan = [(FULL_STEPS[:4], "RUNNER_UPDATED")]
+    sim_bad, _ = _sim(tmp_path / "bad", fake_bad)
+    assert _code(sim_bad.production, _prompt(tmp_path / "bad", via_run=True, runner_update=True)) == "STEP_FAILED_RUN"
+    assert fake_bad.run_invocations == 1
+
+    # _base_supports_auto_resume passes merge=False and fails closed (strict bool False) on rc!=0 or empty blob
+    seen_merge = []
+    orig_sh = sim_bad.sh
+    sim_bad.sh = lambda *a, **kw: (seen_merge.append(kw.get("merge")) or orig_sh(*a, **kw))
+    assert sim_bad._base_supports_auto_resume(BASE) is True
+    assert seen_merge == [False]
+    sim_bad.sh = lambda *a, **kw: (1, b"RUNNER_CAPABILITIES = ('auto_resume',)\n")
+    assert sim_bad._base_supports_auto_resume(BASE) is False
+    sim_bad.sh = lambda *a, **kw: (0, b"")
+    assert sim_bad._base_supports_auto_resume(BASE) is False
+    sim_bad.sh = orig_sh
+
+    # run_through strict checks: update=False with base_auto_resume=True uses normal loop;
+    # update=True & base_auto_resume=True rejects non-zero rc, non-END stop, or non-None s1
+    for label, rc_val, stop_val, s1_val in (
+        ("bad_rc", 1, "END", None),
+        ("bad_stop", 0, "RUNNER_UPDATED", None),
+        ("bad_s1", 0, "END", "PUSH_FAILED"),
+    ):
+        sim_bad.run_command = lambda *a: (rc_val, f"RUN_END STATE=COMPLETE\n")
+        sim_bad.report_run = lambda t, r, o, _st=stop_val, _s1=s1_val: (_st, "push", _s1)
+        assert _code(sim_bad.run_through, "T-STRICT", update, True, base_auto_resume=True).startswith("STEP_FAILED_PUSH"), label
+    sim_bad.run_command = lambda *a: (0, "")
+    sim_bad.report_run = lambda t, r, o: ("END", None, None)
+    sim_bad.run_through("T-PLAIN", plain, True, base_auto_resume=True)
+    # Default base_auto_resume=False takes legacy 2-attempt RUNNER_UPDATED path
+    seen_calls = []
+    sim_bad.run_command = lambda *a: (seen_calls.append(1), (5 if len(seen_calls) == 1 else 0, ""))[1]
+    sim_bad.report_run = lambda t, r, o: ("RUNNER_UPDATED", "apply", None) if r == 5 else ("END", None, None)
+    sim_bad.run_through("T-LEGACY", update, True)
+    assert len(seen_calls) == 2
+
+    # Non-runner_update never retries RUNNER_UPDATED; wrong stop never retries; second RUNNER_UPDATED raises STEP_FAILED_APPLY
+    for label, sp_obj, stops, want_calls, want_err in (
+        ("plain_no_retry", plain, [("RUNNER_UPDATED", "apply", None)], 1, "STEP_FAILED_APPLY"),
+        ("wrong_stop", update, [("HALTED", "apply", None)], 1, "STEP_FAILED_APPLY"),
+        ("twice_fails_apply", update, [("RUNNER_UPDATED", "apply", None), ("RUNNER_UPDATED", "apply", None)], 2, "STEP_FAILED_APPLY"),
+    ):
+        cnt = []
+        sim_bad.run_command = lambda *a, _c=cnt: (_c.append(1), (5, ""))[1]
+        sim_bad.report_run = lambda t, r, o, _st=stops, _c=cnt: _st[len(_c) - 1]
+        assert _code(sim_bad.run_through, label, sp_obj, True, base_auto_resume=False) == want_err, label
+        assert len(cnt) == want_calls, label
+
+    # RUN_WRAPPER forwards timeout, runner_resumed, total_timeout, and resume_spawn when auto_resume declared
+    work = tmp_path / "wrap"
+    (work / "scripts").mkdir(parents=True)
+    (work / ".git").mkdir(parents=True)
+    _w(
+        work / "scripts" / "batch_runner.py",
+        (
+            "RUNNER_CAPABILITIES = ('auto_resume',)\n"
+            "RUN_TOTAL_TIMEOUT_SECONDS = 14400\n"
+            "SIM_ROOT_ENV = 'HHAI_BATCH_SIM_ROOT'\n"
+            "class Halt(Exception): pass\n"
+            "class StepTimeoutError(Exception):\n"
+            "    def __init__(self, s, l, k): self.s, self.l, self.k = s, l, k\n"
+            "def _git_idle_check(b): return 'GIT_IDLE_OK'\n"
+            "def _spawn_step(root, task, step, timeout=None):\n"
+            "    print(f'STEP {step} timeout={timeout}', flush=True)\n"
+            "    return 0\n"
+            "def _run_streaming_bounded(cmd, cwd, timeout):\n"
+            "    print('RESUME_CMD ' + ' '.join(cmd[1:]), flush=True)\n"
+            "    return type('R', (), {'launch_error': None, 'timed_out': False, 'returncode': 0, 'kill_status': 'NOT_NEEDED'})()\n"
+            "def run_all(root, task, spawn, idle, *, runner_resumed=False, total_timeout=0, resume_spawn=None):\n"
+            "    assert spawn(root, task, 'apply', timeout=123) == 0\n"
+            "    assert runner_resumed is True and total_timeout == 99.5\n"
+            "    assert resume_spawn(root, task, 50.0, 200.0) == 0\n"
+            "    return 0\n"
+        ).encode("utf-8"),
+    )
+    _w(work / ".git" / "batch-sim-run.py", bs.RUN_WRAPPER.encode("utf-8"))
+    res = subprocess.run(
+        [sys.executable, "-B", ".git/batch-sim-run.py", "T-AR", "--runner-resumed", "--run-budget-sec", "99.5"],
+        cwd=str(work), capture_output=True, text=True, check=True,
+    )
+    assert "STEP apply timeout=123" in res.stdout
+    assert "RESUME_CMD .git/batch-sim-run.py T-AR --runner-resumed --run-budget-sec 50.000" in res.stdout

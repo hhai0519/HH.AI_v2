@@ -63,7 +63,7 @@ def _make_base_inputs(tmp_path: Path, *, channel: str = "aud_so", now: datetime.
         "channel": channel,
         "action_kind": "relay",
         "task_id": "B117-TEST-TASK-R1-261229",
-        "target_role": "Executor" if channel == "aud_exec" else "SecondOpinion",
+        "target_role": "EXEC" if channel == "aud_exec" else "SO",
         "phase": "before_round",
         "involves_antigravity": True,
         "message_id": "M-261229-1400-AUD-1",
@@ -97,7 +97,7 @@ def _make_base_inputs(tmp_path: Path, *, channel: str = "aud_so", now: datetime.
         "pass_id": "PASS-261229-001",
         "issuer": "USER",
         "allowed_tasks": ["B117-TEST-TASK-R1-261229"],
-        "target_role": "Executor",
+        "target_role": "EXEC",
         "issued_at": (now_tw - datetime.timedelta(minutes=5)).isoformat(),
         "expires_at": (now_tw + datetime.timedelta(minutes=60)).isoformat(),
         "revoked": False,
@@ -434,6 +434,115 @@ def test_mut_fast_loop_gate_quota_noprogress_dedup_and_taskboard(tmp_path: Path)
     assert "TASKBOARD_ORDER_MISMATCH" in _eval(files, now_tw)["reasons"]
 
 
+def test_mut_fast_loop_gate_nb31_nb32_nb33_c8_hardening(tmp_path: Path, monkeypatch):
+    # NB31 + C8: channel/target_role allowlist (group excludes USER) and EXEC guards on EVERY channel
+    assert lg.ALLOWED_CHANNEL_ROLES["group"] == frozenset({"SO", "AUD", "EXEC"})
+    assert "USER" not in lg.ALLOWED_CHANNEL_ROLES["group"]
+
+    night_dt = datetime.datetime(2026, 12, 29, 23, 30, 0, tzinfo=TZ_TW)
+    for ch in ("group", "aud_so"):
+        _, cfg, state, quota, tb, pass_doc, payload, files = _make_base_inputs(tmp_path / f"ch_{ch}", channel=ch, now=night_dt)
+        cfg["switches"][ch]["night"] = True
+        cfg["switches"][ch]["day"] = True
+        state["target_role"] = "EXEC"
+        state["user_new_instruction_since_pass"] = True
+        _save(files, cfg=cfg, state=state, quota=quota, tb=tb, pass_doc=pass_doc)
+        res = _eval(files, night_dt, with_pass=False)
+        assert "CHANNEL_ROLE_MISMATCH" in res["reasons"] if ch == "aud_so" else "CHANNEL_ROLE_MISMATCH" not in res["reasons"]
+        assert "EXECUTOR_NIGHT_OFF" in res["reasons"]
+        assert "PASS_MISSING" in res["reasons"]
+        assert "PAYLOAD_MISSING" in res["reasons"]
+        assert "PASS_INVALIDATED_BY_USER_INSTRUCTION" in res["reasons"]
+        assert res["rules_verdict"] == "STOP"
+
+    # Valid group + EXEC in daytime with pass & payload -> GO
+    now_tw, cfg_g, st_g, q_g, tb_g, p_g, _pl_g, f_g = _make_base_inputs(tmp_path / "grp_ok", channel="group")
+    cfg_g["switches"]["group"]["day"] = True
+    st_g["target_role"] = "EXEC"
+    _save(f_g, cfg=cfg_g, state=st_g, quota=q_g, tb=tb_g, pass_doc=p_g)
+    assert _eval(f_g, now_tw, with_pass=True)["rules_verdict"] == "GO"
+
+    # group + USER MUST fail CHANNEL_ROLE_MISMATCH (C8)
+    st_gu = dict(st_g, target_role="USER")
+    _save(f_g, state=st_gu)
+    assert "CHANNEL_ROLE_MISMATCH" in _eval(f_g, now_tw, with_pass=False)["reasons"]
+
+    # exec_aud + AUD valid; exec_aud + SO invalid
+    _, c_ea, s_ea, q_ea, tb_ea, p_ea, _pl_ea, f_ea = _make_base_inputs(tmp_path / "ea", channel="exec_aud")
+    s_ea["target_role"] = "AUD"
+    _save(f_ea, cfg=c_ea, state=s_ea, quota=q_ea, tb=tb_ea, pass_doc=p_ea)
+    assert _eval(f_ea, now_tw)["rules_verdict"] == "GO"
+    _save(f_ea, state=dict(s_ea, target_role="SO"))
+    assert "CHANNEL_ROLE_MISMATCH" in _eval(f_ea, now_tw)["reasons"]
+
+    # NB32: MSG_ID_RE accepts EXEC and still rejects unknown roles
+    assert lg.MSG_ID_RE.fullmatch("M-261229-1500-EXEC-1") is not None
+    assert lg.MSG_ID_RE.fullmatch("M-261229-1500-BOT-1") is None
+    st_ex = dict(s_ea, message_id="M-261229-1500-EXEC-2")
+    _save(f_ea, state=st_ex)
+    assert "MESSAGE_ID_INVALID" not in _eval(f_ea, now_tw)["reasons"]
+
+    # NB33 #1/#2: future cleared_at and future antigravity_terms_checked_date rejected; equal-to-now allowed
+    _, c_f, s_f, q_f, tb_f, p_f, _pl_f, f_f = _make_base_inputs(tmp_path / "fut", channel="aud_so")
+    c_f["antigravity_terms_checked_date"] = (now_tw.date() + datetime.timedelta(days=1)).isoformat()
+    s_f["last_stop"] = {
+        "stopped_at": (now_tw - datetime.timedelta(minutes=5)).isoformat(),
+        "cleared_by": "USER",
+        "cleared_at": (now_tw + datetime.timedelta(seconds=1)).isoformat(),
+    }
+    _save(f_f, cfg=c_f, state=s_f, quota=q_f, tb=tb_f, pass_doc=p_f)
+    res_f = _eval(f_f, now_tw)
+    assert "CONFIG_TERMS_DATE_INVALID" in res_f["reasons"]
+    assert "STOP_CLEAR_INVALID" in res_f["reasons"]
+    c_f["antigravity_terms_checked_date"] = now_tw.date().isoformat()
+    s_f["last_stop"]["cleared_at"] = now_tw.isoformat()
+    _save(f_f, cfg=c_f, state=s_f)
+    res_eq = _eval(f_f, now_tw)
+    assert "CONFIG_TERMS_DATE_INVALID" not in res_eq["reasons"]
+    assert "STOP_CLEAR_INVALID" not in res_eq["reasons"]
+
+    # NB33 #4: A-B-A-B oscillation triggers NO_PROGRESS_LIMIT; A-B-A, A-B-C-B, and empty strings do not
+    for hist, should_stop in (
+        (["A", "B", "A", "B"], True),
+        (["Z", "A", "B", "A", "B"], True),
+        (["A", "B", "A"], False),
+        (["A", "B", "A", "C"], False),
+        (["A", "B", "C", "B"], False),
+        (["A", "", "A", ""], False),
+        (["", "B", "", "B"], False),
+    ):
+        _save(f_f, state=dict(s_f, last_stop=None, consecutive_no_progress=0, progress_history=hist))
+        got = "NO_PROGRESS_LIMIT" in _eval(f_f, now_tw)["reasons"]
+        assert got is should_stop, (hist, got)
+
+    # NB33 #5: Deeply nested JSON (including RecursionError) and list-typed fields never raise from evaluate_loop_gate
+    f_f["cfg"].write_text('{"a":' * 2000 + "1" + "}" * 2000, encoding="utf-8", newline="\n")
+    with monkeypatch.context() as mp:
+        def _boom(*_a, **_kw):
+            raise RecursionError("max nesting")
+        mp.setattr(lg.json, "loads", _boom)
+        res_deep = _eval(f_f, now_tw)
+    assert res_deep["verdict"] == "STOP" and "CONFIG_INVALID_JSON" in res_deep["reasons"]
+    f_f["cfg"].write_text("[" * 2000 + "]" * 2000, encoding="utf-8", newline="\n")
+    res_arr = _eval(f_f, now_tw)
+    assert res_arr["verdict"] == "STOP" and "CONFIG_NOT_OBJECT" in res_arr["reasons"]
+
+    _save(f_f, cfg=dict(c_f, antigravity_terms_checked_date=now_tw.date().isoformat()))
+    bad_list_state = dict(s_f, channel=["aud_so"], phase=["before_round"], action_kind=["relay"], target_role=["SO"])
+    _save(f_f, state=bad_list_state)
+    res_lists = _eval(f_f, now_tw)
+    for code in ("CHANNEL_INVALID", "STATE_PHASE_INVALID", "STATE_TARGET_ROLE_INVALID"):
+        assert code in res_lists["reasons"], (code, res_lists["reasons"])
+    _save(f_f, state=dict(s_f, action_kind=["relay"]))
+    assert "ACTION_NOT_ALLOWED" in _eval(f_f, now_tw)["reasons"]
+    q_list_src = {"schema_version": 1, "accounts": {
+        "acc_aud": {"source": ["antigravity_api"], "checked_at": now_tw.isoformat(), "remaining": 80},
+        "acc_so": {"source": "claude_api", "checked_at": now_tw.isoformat(), "remaining": 80},
+    }}
+    _save(f_f, state=dict(s_f, last_stop=None), quota=q_list_src)
+    assert "QUOTA_SOURCE_FORBIDDEN" in _eval(f_f, now_tw)["reasons"]
+
+
 def test_mut_fast_loop_gate_strict_json_and_cli_no_now_flag(tmp_path: Path, capsys):
     now_tw, _cfg, _state, _quota, _tb, _p, _pl, files = _make_base_inputs(tmp_path)
     # Duplicate key rejected
@@ -473,6 +582,7 @@ def test_mut_fast_loop_gate_strict_json_and_cli_no_now_flag(tmp_path: Path, caps
 
     # CLI --json emits structured payload with stage lock & authorization=NONE
     now_tw2, cfg2, st2, q2, tb2, _p2, _pl2, f2 = _make_base_inputs(tmp_path / "cli")
+    cfg2["switches"]["aud_so"]["night"] = True
     # Force current Taipei time so freshness holds
     cur_tw = datetime.datetime.now(TZ_TW)
     for acc in q2["accounts"].values():
@@ -527,11 +637,11 @@ def test_mut_fast_loop_gate_helpers_and_full_boundary_matrix(tmp_path: Path, mon
     assert lg._is_str_list([], allow_empty=True, nonempty_items=True) is True
     assert lg._is_str_list(["  "], allow_empty=False, nonempty_items=True) is False
     assert lg._is_str_list([""], allow_empty=True, nonempty_items=False) is True
-    assert lg._is_valid_date(20261229) is False
-    assert lg._is_valid_date("2026-1-1") is False
-    assert lg._is_valid_date("20261229") is False
-    assert lg._is_valid_date("2026-02-30") is False
-    assert lg._is_valid_date("2026-12-29") is True
+    assert lg._parse_valid_date(20261229) is None
+    assert lg._parse_valid_date("2026-1-1") is None
+    assert lg._parse_valid_date("20261229") is None
+    assert lg._parse_valid_date("2026-02-30") is None
+    assert lg._parse_valid_date("2026-12-29") == datetime.date(2026, 12, 29)
 
     # _parse_iso_tz edge cases (non-str, naive, tzinfo returning None utcoffset)
     class _NullOffsetTZ(datetime.tzinfo):
@@ -608,7 +718,7 @@ def test_mut_fast_loop_gate_helpers_and_full_boundary_matrix(tmp_path: Path, mon
         c_copy = json.loads(json.dumps(cfg))
         mut(c_copy)
         r_list: list[str] = []
-        assert lg._check_config(c_copy, r_list) is False, label
+        assert lg._check_config(c_copy, now_tw, r_list) is False, label
         assert want in r_list, (label, r_list)
 
     # Valid boundary values for config (sh=0, eh=23 and sh=23, eh=0, mcnp=1, min_remaining=0, max_age_sec=1, checked_date set)
@@ -620,12 +730,12 @@ def test_mut_fast_loop_gate_helpers_and_full_boundary_matrix(tmp_path: Path, mon
     c_bnd["quota_policy"]["min_remaining_running"] = 0
     c_bnd["antigravity_terms_checked_date"] = "2026-12-29"
     r_ok: list[str] = []
-    assert lg._check_config(c_bnd, r_ok) is True and r_ok == []
+    assert lg._check_config(c_bnd, now_tw, r_ok) is True and r_ok == []
     c_bnd["night_window"] = {"start_hour": 23, "end_hour": 0}
-    assert lg._check_config(c_bnd, r_ok) is True and r_ok == []
+    assert lg._check_config(c_bnd, now_tw, r_ok) is True and r_ok == []
     c_uk = dict(cfg, extra_cfg=1)
     r_uk: list[str] = []
-    assert lg._check_config(c_uk, r_uk) is False and "CONFIG_UNKNOWN_KEY" in r_uk
+    assert lg._check_config(c_uk, now_tw, r_uk) is False and "CONFIG_UNKNOWN_KEY" in r_uk
 
     # Valid state boundary values: empty lists & empty string item in progress_history
     s_bnd = json.loads(json.dumps(state))
@@ -633,10 +743,10 @@ def test_mut_fast_loop_gate_helpers_and_full_boundary_matrix(tmp_path: Path, mon
     s_bnd["progress_history"] = [""]
     s_bnd["used_payload_sha256"] = []
     r_sok: list[str] = []
-    assert lg._check_state(s_bnd, r_sok) is True and r_sok == []
+    assert lg._check_state(s_bnd, now_tw, r_sok) is True and r_sok == []
     s_uk = dict(state, extra_st=1)
     r_suk: list[str] = []
-    assert lg._check_state(s_uk, r_suk) is False and "STATE_UNKNOWN_KEY" in r_suk
+    assert lg._check_state(s_uk, now_tw, r_suk) is False and "STATE_UNKNOWN_KEY" in r_suk
 
     # cleared_by != USER with valid cleared_at > stopped_at MUST fail
     s_ai = json.loads(json.dumps(state))
@@ -646,7 +756,7 @@ def test_mut_fast_loop_gate_helpers_and_full_boundary_matrix(tmp_path: Path, mon
         "cleared_at": (now_tw - datetime.timedelta(minutes=5)).isoformat(),
     }
     r_ai: list[str] = []
-    assert lg._check_state(s_ai, r_ai) is False and "STOP_CLEAR_INVALID" in r_ai
+    assert lg._check_state(s_ai, now_tw, r_ai) is False and "STOP_CLEAR_INVALID" in r_ai
 
     # State invalid branches
     for label, mut, want in (
@@ -666,7 +776,7 @@ def test_mut_fast_loop_gate_helpers_and_full_boundary_matrix(tmp_path: Path, mon
         s_copy = json.loads(json.dumps(state))
         mut(s_copy)
         r_list = []
-        assert lg._check_state(s_copy, r_list) is False, label
+        assert lg._check_state(s_copy, now_tw, r_list) is False, label
         assert want in r_list, (label, r_list)
         if label == "st_sha_empty_str":
             assert "STATE_LIST_INVALID" not in r_list, r_list
@@ -803,6 +913,8 @@ def test_mut_fast_loop_gate_helpers_and_full_boundary_matrix(tmp_path: Path, mon
     # CLI: argv=None via monkeypatch, --pass-file & --payload, LOOP_STAGE=ENABLED returns rc=0, missing subcommand returns rc=2
     cur_tw = datetime.datetime.now(TZ_TW)
     _, c_cli, s_cli, q_cli, tb_cli, p_cli, pl_cli, f_cli = _make_base_inputs(tmp_path / "cli_go", channel="aud_exec", now=cur_tw)
+    c_cli["switches"]["aud_exec"]["night"] = True
+    c_cli["executor_night_enabled"] = True
     _save(f_cli, cfg=c_cli, state=s_cli, quota=q_cli, tb=tb_cli, pass_doc=p_cli)
     monkeypatch.setattr(lg, "LOOP_STAGE", "ENABLED")
     monkeypatch.setattr(

@@ -2139,6 +2139,22 @@
      "unit_bytes": 1153
     }
    ]
+  },
+  {
+   "file": "docs/archive/TASKBOARD-RECORDS-0079.md",
+   "batch": "B117-TD228-TD230-RUNNER-LOOP-B2-R1-261229",
+   "checkpoint_oid": "c961b137f23722dbc5162f89e829cf346f28e4ee",
+   "file_sha256": "953e40785dc293b3c157cae068f7db24d14478521076560a01f8676d861706c0",
+   "keep": 5,
+   "entries": [
+    {
+     "task_id": "B117-TD207-TD213-PROMPT-BRIEF-SWEEP-R1-261225",
+     "source_line": 132,
+     "line_count": 1,
+     "unit_sha256": "3346998c3134f193012c65d7734bf9593c321546cdaf2c0b7f6c5700ce565115",
+     "unit_bytes": 1899
+    }
+   ]
   }
  ]
 }

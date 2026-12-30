@@ -154,7 +154,7 @@ rec_p = git / 'batch-sim-winemu-receipt.json'
 saved_sim = os.environ.pop(br.SIM_ROOT_ENV, None) if rec_p.is_file() else None
 
 
-def spawn(run_root, task, step):
+def spawn(run_root, task, step, timeout=None):
     if step == 'push':
         (git / 'batch-sim-before-push').write_bytes(b'x')
         end = time.time() + 120
@@ -165,10 +165,10 @@ def spawn(run_root, task, step):
     if step == 'native_preview' and saved_sim is not None:
         os.environ[br.SIM_ROOT_ENV] = saved_sim
         try:
-            return br._spawn_step(run_root, task, step)
+            return br._spawn_step(run_root, task, step) if timeout is None else br._spawn_step(run_root, task, step, timeout=timeout)
         finally:
             os.environ.pop(br.SIM_ROOT_ENV, None)
-    rc = br._spawn_step(run_root, task, step)
+    rc = br._spawn_step(run_root, task, step) if timeout is None else br._spawn_step(run_root, task, step, timeout=timeout)
     if step == 'apply' and rc == 0 and rec_p.is_file():
         rec = json.loads(rec_p.read_text(encoding='utf-8'))
         print('FOCUSED_REUSED_RECEIPT task=' + task + ' author_tree_oid=' + str(rec.get('author_tree_oid', '')), flush=True)
@@ -176,6 +176,24 @@ def spawn(run_root, task, step):
 
 
 idle_fn = (lambda _b: 'GIT_IDLE_OK') if rec_p.is_file() else br._git_idle_check
+if 'auto_resume' in getattr(br, 'RUNNER_CAPABILITIES', ()):
+    extra = sys.argv[2:]
+    resumed = '--runner-resumed' in extra
+    budget = float(extra[extra.index('--run-budget-sec') + 1]) if '--run-budget-sec' in extra else br.RUN_TOTAL_TIMEOUT_SECONDS
+
+    def resume_spawn(run_root, task, rem, outer_timeout):
+        res = br._run_streaming_bounded(
+            [sys.executable, '.git/batch-sim-run.py', task, '--runner-resumed', '--run-budget-sec', f'{rem:.3f}'],
+            run_root, outer_timeout,
+        )
+        if res.launch_error is not None:
+            raise br.Halt('RUNNER_RESUME_LAUNCH_FAILED')
+        if res.timed_out:
+            raise br.StepTimeoutError('run', outer_timeout, res.kill_status)
+        return int(res.returncode)
+
+    sys.exit(br.run_all(str(root), sys.argv[1], spawn=spawn, idle=idle_fn,
+                        runner_resumed=resumed, total_timeout=budget, resume_spawn=resume_spawn))
 sys.exit(br.run_all(str(root), sys.argv[1], spawn=spawn, idle=idle_fn))
 '''
 GIT_TIMEOUT = 600
@@ -252,14 +270,14 @@ def prompt_uses_run(task, data):
                for line in head.splitlines())
 
 
-def expected_production_log(spec, via_run):
+def expected_production_log(spec, via_run, *, base_auto_resume=False):
     """The exact lines of a passing production rehearsal before its PASS line (native_preview checks them)."""
     steps = list(production_steps(spec)) + ['push']
     lines = ['BATCH_SIM STEP ' + s + ' rc=0' for s in steps]
     if via_run and spec.get('bundle_output') is True:
         return lines + ['BATCH_SIM RUN NOT_TESTED', 'BATCH_SIM POST_PUSH_BUNDLE NOT_TESTED']
     if via_run:
-        if spec.get('runner_update') is True:
+        if spec.get('runner_update') is True and not base_auto_resume:
             cut = steps.index('apply') + 1
             lines = lines[:cut] + ['BATCH_SIM RUN rc=%d stop=RUNNER_UPDATED' % batch_runner.RUN_RUNNER_UPDATED_EXIT] + lines[cut:]
         lines.append('BATCH_SIM RUN rc=0 stop=END')
@@ -851,15 +869,22 @@ class Sim:
         self.out('BATCH_SIM RUN rc=' + str(rc) + ' stop=' + stop)
         return stop, step, s1
 
-    def run_through(self, task, spec, handshake):
-        """Run the single command until it ends; a batch that updates the runner is run once more, as the prompt says."""
-        update = spec.get('runner_update') is True
+    def _base_supports_auto_resume(self, base):
+        """Inspect Base runner blob for RUNNER_CAPABILITIES auto_resume; unreadable defaults to False."""
+        rc, blob = self.sh(['git', '--no-optional-locks', 'cat-file', 'blob', base + ':' + batch_runner.RUNNER_REL], merge=False)
+        if rc != 0:
+            return False
+        return batch_runner.runner_declares_auto_resume(blob)
+
+    def run_through(self, task, spec, handshake, *, base_auto_resume=False):
+        """Run the single command until it ends; legacy Base runners stop once at RUNNER_UPDATED and are re-run."""
+        allow_retry = spec.get('runner_update') is True and not base_auto_resume
         for attempt in (1, 2):
             rc, out = self.run_command(task, handshake)
             stop, step, s1 = self.report_run(task, rc, out)
             if rc == 0 and stop == 'END' and s1 is None:
                 return
-            if not (update and attempt == 1 and stop == 'RUNNER_UPDATED'
+            if not (allow_retry and attempt == 1 and stop == 'RUNNER_UPDATED'
                     and rc == batch_runner.RUN_RUNNER_UPDATED_EXIT):
                 raise SimError('STEP_FAILED_' + (step or 'RUN').upper() + ('_' + s1 if s1 else ''))
         raise SimError('STEP_FAILED_RUN')
@@ -959,7 +984,7 @@ class Sim:
             return self.no_commit(base)
         self._verified_winemu_receipt = self._verify_and_stage_winemu_receipt(spec, data)
         if prompt_uses_run(task, data) and spec.get('bundle_output') is not True:
-            self.run_through(task, spec, True)
+            self.run_through(task, spec, True, base_auto_resume=self._base_supports_auto_resume(base))
         else:
             self.run_steps(task, steps)
             with self.ci_stand_in():

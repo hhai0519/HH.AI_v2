@@ -1060,3 +1060,93 @@ def test_x_the_simulator_passes_only_when_the_gate_4_log_matches_the_mode_it_cla
             s.verify_gate4_mode('T-1')
     source_text = Path(sim.__file__).read_text(encoding='utf-8')
     assert source_text.count('        self.verify_gate4_mode(task)\n        if spec.get(\'bundle_output\') is True:') == 1
+
+
+def test_b2_native_preview_passes_base_auto_resume_capability(tmp_path, source, monkeypatch):
+    """Q1 / b2: native_preview checks expected log against Base auto_resume capability in run & require_receipt."""
+    from types import SimpleNamespace
+    import bounded_process
+
+    base = git(source, 'rev-parse', 'HEAD')
+    spec = {
+        'kind': 'production', 'native_preview': True, 'e24': False, 'focused': None,
+        'runner_update': True, 'base_oid': base, 'start': {'mode': 'clean'},
+    }
+    auto_lines = sim.expected_production_log(spec, True, base_auto_resume=True) + [preview.PASS_MARKER]
+    legacy_lines = sim.expected_production_log(spec, True, base_auto_resume=False) + [preview.PASS_MARKER]
+    assert not any('RUNNER_UPDATED' in ln for ln in auto_lines)
+    assert any('RUNNER_UPDATED' in ln for ln in legacy_lines)
+    auto_bytes = ('\n'.join(auto_lines) + '\n').encode('utf-8')
+    legacy_bytes = ('\n'.join(legacy_lines) + '\n').encode('utf-8')
+
+    preview.checked_simulation_output(auto_bytes, 0, spec, True, base_auto_resume=True)
+    with pytest.raises(preview.PreviewError, match='^NATIVE_PREVIEW_LOG_INVALID$'):
+        preview.checked_simulation_output(legacy_bytes, 0, spec, True, base_auto_resume=True)
+    preview.checked_simulation_output(legacy_bytes, 0, spec, True)
+    preview.checked_simulation_output(legacy_bytes, 0, spec, True, base_auto_resume=False)
+    with pytest.raises(preview.PreviewError, match='^NATIVE_PREVIEW_LOG_INVALID$'):
+        preview.checked_simulation_output(auto_bytes, 0, spec, True, base_auto_resume=False)
+
+    # Wire check for preview.run and preview.require_receipt forwarding br.base_supports_auto_resume
+    temp = tmp_path / 't'
+    temp.mkdir()
+    cache = tmp_path / 'uv'
+    cache.mkdir()
+    monkeypatch.delenv(preview.SIM_ROOT, raising=False)
+    monkeypatch.setattr(preview, 'os', SimpleNamespace(name='nt', environ=os.environ, path=os.path))
+    monkeypatch.setattr(preview.tempfile, 'gettempdir', lambda: str(temp))
+    monkeypatch.setattr(preview, 'require_uv_version', lambda *a: None)
+    monkeypatch.setattr(preview, 'require_uv_cache', lambda *a: cache)
+    monkeypatch.setattr(sim, 'prompt_uses_run', lambda *a: True)
+
+    cap_calls = []
+    monkeypatch.setattr(br, 'base_supports_auto_resume', lambda r, b: (cap_calls.append((Path(r).resolve(), b)) or True))
+
+    def fake_bounded(cmd, cwd, timeout, env=None, merge_stderr=False, capture_path=None):
+        Path(capture_path).write_bytes(auto_bytes)
+        return bounded_process.BoundedResult(0, False, None, auto_bytes, b'', bounded_process.KILL_NOT_NEEDED)
+
+    monkeypatch.setattr(preview, 'run_bounded', fake_bounded)
+    receipts = {}
+    batch = SimpleNamespace(
+        root=str(source), task_id='T-B2', spec=spec, prompt_bytes=b'prompt',
+        write_new_artifact=lambda name, text: receipts.__setitem__(name, text),
+        artifact=lambda name: '.git/' + name,
+    )
+    preview.run(batch)
+    assert cap_calls == [(source.resolve(), base)]
+
+    # require_receipt accepts auto_bytes when Base has auto_resume and rejects legacy_bytes
+    receipt_path = source / '.git' / 'native-preview.json'
+    receipt_path.parent.mkdir(parents=True, exist_ok=True)
+    receipt_path.write_text(receipts['native-preview.json'], encoding='utf-8', newline='\n')
+    cap_calls.clear()
+    preview.require_receipt(batch)
+    assert cap_calls == [(source.resolve(), base)]
+
+    rec_obj = json.loads(receipts['native-preview.json'])
+    log_path = temp / rec_obj['temp_name'] / 'batch-sim.log'
+    log_path.write_bytes(legacy_bytes)
+    rec_obj['log_sha256'] = br.sha256_bytes(legacy_bytes)
+    receipt_path.write_text(json.dumps(rec_obj, sort_keys=True) + '\n', encoding='utf-8', newline='\n')
+    with pytest.raises(preview.PreviewError, match='^NATIVE_PREVIEW_LOG_INVALID$'):
+        preview.require_receipt(batch)
+
+    # runner_update=False never calls br.base_supports_auto_resume
+    plain_spec = dict(spec, runner_update=False)
+    plain_bytes = ('\n'.join(sim.expected_production_log(plain_spec, True) + [preview.PASS_MARKER]) + '\n').encode('utf-8')
+    cap_calls.clear()
+    monkeypatch.setattr(
+        preview, 'run_bounded',
+        lambda cmd, cwd, timeout, env=None, merge_stderr=False, capture_path=None: (
+            Path(capture_path).write_bytes(plain_bytes),
+            bounded_process.BoundedResult(0, False, None, plain_bytes, b'', bounded_process.KILL_NOT_NEEDED),
+        )[1],
+    )
+    plain_batch = SimpleNamespace(
+        root=str(source), task_id='T-B2P', spec=plain_spec, prompt_bytes=b'prompt2',
+        write_new_artifact=lambda name, text: None,
+        artifact=lambda name: '.git/' + name,
+    )
+    preview.run(plain_batch)
+    assert cap_calls == []

@@ -2936,22 +2936,43 @@ def test_g5b_main_routes_run_and_resume_check_before_any_step_validation(tmp_pat
 
 
 def test_g5b_spawn_step_runs_the_runner_file_with_the_same_python_and_the_task(tmp_path, monkeypatch):
+    import bounded_process as bp
     seen = {}
 
-    def fake_run(cmd, **kw):
-        seen.update(cmd=cmd, kw=kw)
-        return subprocess.CompletedProcess(cmd, 5)
-    monkeypatch.setattr(br.subprocess, 'run', fake_run)
+    def fake_bounded(cmd, cwd, timeout, env=None, merge_stderr=False, capture_path=None, **kw):
+        seen.update(cmd=cmd, cwd=cwd, timeout=timeout, env=env, merge_stderr=merge_stderr, capture_path=capture_path)
+        return bp.BoundedResult(5, False, None, b'', b'', 'NOT_NEEDED')
+
+    monkeypatch.setattr(br, 'run_bounded', fake_bounded)
     assert br._spawn_step(str(tmp_path), TASK, 'setup') == 5
     assert seen['cmd'] == [br.PY, str(tmp_path / br.RUNNER_REL), '--task-id', TASK, 'setup']
-    assert seen['kw']['cwd'] == str(tmp_path) and seen['kw']['stdin'] == subprocess.DEVNULL
-    assert 'stdout' not in seen['kw'] and 'capture_output' not in seen['kw']  # the step's output stays on this output
-    assert seen['kw']['env'] == br.child_env()  # the same UTF-8 and no-bytecode settings as every other child
+    assert seen['cwd'] == str(tmp_path)
+    assert seen['timeout'] == br.step_timeout_limit('setup')
+    assert seen['merge_stderr'] is True and isinstance(seen['capture_path'], str)
+    assert seen['env'] == br.child_env()  # the same UTF-8 and no-bytecode settings as every other child
 
-    def refuses(cmd, **kw):
-        raise OSError('no launch')
-    monkeypatch.setattr(br.subprocess, 'run', refuses)
+    monkeypatch.setattr(br, 'run_bounded', lambda *a, **kw: bp.BoundedResult(None, False, 'OSError', b'', b'', 'NOT_NEEDED'))
     assert br._spawn_step(str(tmp_path), TASK, 'setup') == 127
+
+    monkeypatch.setattr(br, 'run_bounded', lambda *a, **kw: bp.BoundedResult(None, True, None, b'', b'', 'CUSTOM_KILL'))
+    with pytest.raises(br.StepTimeoutError) as exc_info:
+        br._spawn_step(str(tmp_path), TASK, 'setup', timeout=77)
+    assert (exc_info.value.step, exc_info.value.limit, exc_info.value.kill_status) == ('setup', 77, 'CUSTOM_KILL')
+
+    seen_foc = {}
+
+    def _fake_batch(r, t):
+        seen_foc['batch_args'] = (r, t)
+        return type('B', (), {'spec': {'focused': {'limit_sec': 1800}}})()
+
+    monkeypatch.setattr(br, 'Batch', _fake_batch)
+    monkeypatch.setattr(
+        br, 'run_bounded',
+        lambda cmd, cwd, timeout, **kw: (seen_foc.update(timeout=timeout) or bp.BoundedResult(0, False, None, b'', b'', 'NOT_NEEDED')),
+    )
+    assert br._spawn_step(str(tmp_path), TASK, 'focused') == 0
+    assert seen_foc['batch_args'] == (str(tmp_path), TASK)
+    assert seen_foc['timeout'] == br.step_timeout_limit('focused', {'focused': {'limit_sec': 1800}})
 
 
 def test_g5b_windows_lock_uses_one_byte_far_beyond_the_end_of_the_file(monkeypatch):
@@ -3076,25 +3097,34 @@ def _run_spec(tmp_path, monkeypatch, **spec):
 
 
 def test_g5b2_run_stops_once_after_the_step_that_replaced_the_runner(tmp_path, monkeypatch, capsys):
-    _run_spec(tmp_path, monkeypatch, runner_update=True)
+    batch = _run_spec(tmp_path, monkeypatch, runner_update=True)
     digest = {'value': 'old'}
     monkeypatch.setattr(br, '_runner_digest', lambda root: digest['value'])
     calls = []
+    resume_seen = {}
     step_spawn = _run_spawn(tmp_path, calls)
 
     def spawn(root, task, step):
         rc = step_spawn(root, task, step)
-        if step == 'setup':
+        if step == 'apply':
             digest['value'] = 'new'  # the step wrote the declared successor of the runner
         return rc
-    assert br.run_all(str(tmp_path), TASK, spawn=spawn) == br.RUN_RUNNER_UPDATED_EXIT
-    assert calls == ['preflight', 'setup']
-    assert capsys.readouterr().out.splitlines()[-1] == 'RUN_STOPPED CODE=RUNNER_UPDATED NEXT=apply'
-    calls.clear()
-    assert br.run_all(str(tmp_path), TASK, spawn=spawn) == 0  # the same command, now with the new runner
-    assert calls == ['apply', 'push', 'timing']
+
+    def resume_spawn(root, task, remaining, outer_timeout):
+        resume_seen['lock'] = br._probe_run_lock(batch)
+        resume_seen['remaining'] = remaining
+        resume_seen['outer'] = outer_timeout
+        return br.run_all(root, task, spawn=spawn, runner_resumed=True, total_timeout=remaining,
+                          resume_spawn=lambda *a: pytest.fail('must not resume twice'))
+
+    assert br.run_all(str(tmp_path), TASK, spawn=spawn, resume_spawn=resume_spawn) == 0
+    assert resume_seen['lock'] == 'FREE'
+    assert 0 < resume_seen['remaining'] <= br.RUN_TOTAL_TIMEOUT_SECONDS
+    assert resume_seen['outer'] > resume_seen['remaining']
+    assert calls == ['preflight', 'setup', 'apply', 'push', 'timing']
     out = capsys.readouterr().out.splitlines()
-    assert out[0] == 'RUN_START task=' + TASK + ' state=RESUMABLE next=apply'
+    assert 'RUN_RUNNER_RESUMING NEXT=push' in out
+    assert 'RUN_START task=' + TASK + ' state=RESUMABLE next=push' in out
     assert out[-1] == 'RUN_END STATE=COMPLETE TIMING_RC=0'
 
 
@@ -3113,11 +3143,12 @@ def test_g5b2_the_real_runner_digest_follows_the_runner_file_content_and_path(tm
 
 
 def test_g5b2_a_real_rewrite_of_the_runner_file_stops_the_run_with_the_real_digest(tmp_path, monkeypatch, capsys):
-    _run_spec(tmp_path, monkeypatch, runner_update=True)
+    batch = _run_spec(tmp_path, monkeypatch, runner_update=True)
     runner = tmp_path / br.RUNNER_REL
     runner.parent.mkdir(parents=True, exist_ok=True)
     runner.write_bytes(b'old runner')
     calls = []
+    resumed = []
     step_spawn = _run_spawn(tmp_path, calls)
 
     def spawn(root, task, step):
@@ -3125,9 +3156,16 @@ def test_g5b2_a_real_rewrite_of_the_runner_file_stops_the_run_with_the_real_dige
         if step == 'setup':
             runner.write_bytes(b'new runner')
         return rc
-    assert br.run_all(str(tmp_path), TASK, spawn=spawn) == br.RUN_RUNNER_UPDATED_EXIT
+
+    def resume_spawn(root, task, remaining, outer_timeout):
+        assert br._probe_run_lock(batch) == 'FREE'
+        resumed.append((task, remaining, outer_timeout))
+        return 0
+
+    assert br.run_all(str(tmp_path), TASK, spawn=spawn, resume_spawn=resume_spawn) == 0
     assert calls == ['preflight', 'setup']
-    assert 'RUN_STOPPED CODE=RUNNER_UPDATED NEXT=apply' in capsys.readouterr().out
+    assert len(resumed) == 1 and resumed[0][0] == TASK
+    assert 'RUN_RUNNER_RESUMING NEXT=apply' in capsys.readouterr().out
 
 
 def test_g5b2_the_run_exit_codes_and_the_idle_seconds_are_the_documented_numbers():
@@ -3455,6 +3493,766 @@ def test_g5b2_a_runner_file_that_cannot_be_read_after_a_step_stops_the_run(tmp_p
         return 'old'
     monkeypatch.setattr(br, '_runner_digest', digest)
     calls = []
-    assert br.run_all(str(tmp_path), TASK, spawn=_run_spawn(tmp_path, calls)) == br.RUN_RUNNER_UPDATED_EXIT
+    assert br.run_all(str(tmp_path), TASK, spawn=_run_spawn(tmp_path, calls),
+                      resume_spawn=lambda *a: pytest.fail('must not resume unreadable runner')) == br.RUN_UNRESOLVED_EXIT
     assert calls == ['preflight']
-    assert capsys.readouterr().out.splitlines()[-1] == 'RUN_STOPPED CODE=RUNNER_UPDATED NEXT=setup'
+    assert capsys.readouterr().out.splitlines()[-1] == 'RUN_STOPPED CODE=RUNNER_UNREADABLE'
+
+
+# ---------------------------------------------------------------------------
+# 5.4.9b (b2): TD-228 auto-resume + TD-230(3) bounded streaming step/wall/push timeouts (C1-C7, Q1)
+# ---------------------------------------------------------------------------
+
+def test_b2_c2_step_timeout_constants_and_unknown_step_rejection(tmp_path, monkeypatch, capsys):
+    import native_preview
+    import s1_full_capture
+    import gate_runner
+
+    assert br.S1_CAPTURE_GIT_TIMEOUT == 180
+    assert br.NATIVE_PREVIEW_INNER_TIMEOUT == native_preview.PREVIEW_TIMEOUT
+    assert br.UV_CHECK_TIMEOUT == native_preview.UV_CHECK_TIMEOUT
+    assert 'auto_resume' in br.RUNNER_CAPABILITIES
+    assert (br.RUN_STEP_TIMEOUT_EXIT, br.RUN_TOTAL_TIMEOUT_EXIT) == (7, 8)
+    assert br.RUN_TOTAL_TIMEOUT_SECONDS == 14400
+    assert (
+        br.RUN_DEFAULT_TIMEOUT, br.RETURNCODE_DEFAULT_TIMEOUT, br.GIT_BYTES_TIMEOUT,
+        br.ARTIFACT_GUARD_TIMEOUT, br.REMOTE_PROBE_TIMEOUT, br.FETCH_TIMEOUT,
+        br.PUSH_TIMEOUT, br.COMMIT_TIMEOUT, br.RUNTIME_READINESS_TIMEOUT,
+        br.REPLY_SELF_CHECK_TIMEOUT, br.NATIVE_PREVIEW_INNER_TIMEOUT, br.UV_CHECK_TIMEOUT,
+        br.BUNDLE_GIT_TIMEOUT, br.S1_CAPTURE_GIT_TIMEOUT, br.S1_DRAFT_GIT_TIMEOUT,
+        br.STEP_S1_DIAG_OVERHEAD, br.STEP_OUTER_MARGIN,
+    ) == (600, 300, 120, 120, 60, 300, 600, 900, 50, 90, 7200, 300, 120, 180, 30, 840, 300)
+    assert br.ci_status_timeout(2, 10) == 260
+    assert br.ci_status_timeout(2, 10, 5, 100) == 365
+    assert br.ci_status_timeout(20, 100) == 1920
+    assert br.ci_status_timeout(br.CI_POLL_ATTEMPTS, br.CI_POLL_INTERVAL_SECONDS,
+                                br.CI_INITIAL_DELAY_SECONDS, br.CI_RATE_LIMIT_WAIT_BUDGET) == 5580
+    for st in ('PRECOMMIT', 'STAGED', 'POSTCOMMIT'):
+        assert br.GATE_LIMITS[st] > sum(gate_runner.stage_timeouts(st))
+    spec = {'kind': 'production', 'focused': {'limit_sec': 1800}}
+    all_steps = set(br.PRODUCTION_STEPS) | set(br.PROMOTION_STEPS) | {'timing'}
+    assert len(all_steps) == 17
+    expected_inner = {
+        'apply': 720, 'bundle': 1080, 'commit': 1500, 'e24': 840, 'focused': 2460,
+        'generate': 1800, 'native_preview': 7800, 'postcommit': 2220, 'postmain': 5640,
+        'precommit': 5880, 'preflight': 2810, 'promote': 2580, 'push': 10140,
+        'setup': 1260, 'stage': 1740, 'timing': 450, 'verify': 5130,
+    }
+    for s in sorted(all_steps):
+        inner = br.step_inner_timeout_budget(s, spec)
+        outer = br.step_timeout_limit(s, spec)
+        assert inner == expected_inner[s], (s, inner, expected_inner[s])
+        assert outer == inner + (0 if s == 'timing' else 840) + 300, (s, inner, outer)
+    assert halt_code(br.step_timeout_limit, 'bogus', spec) == 'UNKNOWN_STEP_TIMEOUT'
+    for bad_focused in ({'kind': 'production'}, {'kind': 'production', 'focused': {'limit_sec': 0}},
+                        {'kind': 'production', 'focused': {'limit_sec': -5}},
+                        {'kind': 'production', 'focused': {'limit_sec': True}}):
+        assert halt_code(br.step_timeout_limit, 'focused', bad_focused) == 'UNKNOWN_STEP_TIMEOUT', bad_focused
+    assert br.step_inner_timeout_budget('focused', {'kind': 'production', 'focused': {'limit_sec': 1}}) == 661
+    # Verify each step method invokes br.run with its exact single-source timeout (kills STMT_CALL_DELETE + const deltas)
+    run_calls = []
+    with monkeypatch.context() as mp:
+        mp.setattr(br, 'run', lambda args, label, root, timeout=br.RUN_DEFAULT_TIMEOUT: (run_calls.append((tuple(args[:2]), label, timeout)) or ''))
+        mp.setattr(br, 'git', lambda root, *a, **kw: (
+            'false' if '--is-shallow-repository' in a else (
+                BASE if ('origin/main' in a or 'HEAD~1' in a or (len(a) >= 2 and a[1].endswith('~1'))) else (
+                    'batch/t' if 'branch' in a else 'b' * 40
+                )
+            )
+        ))
+        mp.setattr(br, 'git_paths', lambda *a: ['docs/a.md'])
+        mp.setattr(br, 'expect_head_clean', lambda *a: None)
+        mp.setattr(br, 'status_lines', lambda *a: [])
+        mp.setattr(br, '_expect_head_branch', lambda *a: None)
+        mp.setattr(br, 'staged_paths', lambda *a: ['docs/a.md'])
+        mp.setattr(br, 'allowed_paths', lambda *a: ['docs/a.md'])
+        mp.setattr(br, 'verify_blob_hashes', lambda *a: None)
+        mp.setattr(br, 'final_hashes', lambda *a: {})
+        mp.setattr(br, 'returncode', lambda *a, **kw: 0)
+        b_t = object.__new__(br.Batch)
+        b_t.root = str(tmp_path)
+        b_t.task_id = TASK
+        b_t.spec = {'kind': 'production', 'base_oid': BASE, 'branch': 'batch/t', 'commit_message': 'm', 'start': {'mode': 'clean'}}
+        b_t.artifact('x.json')
+        br.runtime_readiness_check(str(tmp_path))
+        b_t.step_commit()
+        mp.setattr(b_t, 'remote_sha', lambda ref, timeout=60: ('b' * 40 if 'batch/t' in ref else BASE))
+        mp.setattr(b_t, 'ci_status', lambda *a, **kw: (0, {'conclusion': 'success'}))
+        with pytest.raises(br.Halt):
+            b_t.step_setup()
+        b_t.step_push()
+        b_v = object.__new__(br.Batch)
+        b_v.root = str(tmp_path)
+        b_v.task_id = TASK
+        b_v.spec = {'kind': 'promotion', 'base_oid': BASE, 'candidate_oid': 'b' * 40, 'candidate_branch': 'batch/t'}
+        mp.setattr(b_v, 'remote_sha', lambda ref, timeout=60: ('b' * 40 if 'batch/t' in ref else BASE))
+        mp.setattr(b_v, 'ci_status', lambda *a, **kw: (0, {'conclusion': 'success'}))
+        b_v.step_verify()
+    assert (('git', 'commit'), 'COMMIT_FAILED', br.COMMIT_TIMEOUT) in run_calls
+    assert (('git', 'fetch'), 'FETCH_FAILED', br.FETCH_TIMEOUT) in run_calls
+    assert sum(1 for item in run_calls if item == (('git', 'fetch'), 'FETCH_FAILED', br.FETCH_TIMEOUT)) == 3
+    assert any(lbl == 'ARTIFACT_PATH_GUARD_FAILED' and to == br.ARTIFACT_GUARD_TIMEOUT for _, lbl, to in run_calls)
+    assert any(lbl == 'RUNTIME_MISMATCH' and to == br.RUNTIME_READINESS_TIMEOUT for _, lbl, to in run_calls)
+    # s1_full_capture source timeout sanity (180s constant match)
+    assert 'timeout=180' in Path(s1_full_capture.__file__).read_text(encoding='utf-8')
+    # run_all refuses unknown step before acquiring lock or running any step
+    _run_world(tmp_path, monkeypatch)
+    monkeypatch.setattr(br, 'derive_steps', lambda sp: ['preflight', 'mystery'])
+    assert br.run_all(str(tmp_path), TASK, spawn=lambda *a: pytest.fail('no step may run')) == br.RUN_REFUSED_EXIT
+    assert 'RUN_REFUSED CODE=UNKNOWN_STEP_TIMEOUT' in capsys.readouterr().out
+
+
+def test_b2_c1_live_streaming_bounded_and_byte_fidelity(tmp_path, monkeypatch):
+    import io
+    import threading
+    import bounded_process as bp
+
+    go_file = tmp_path / 'go.flag'
+    child_saw_go = tmp_path / 'saw_go.flag'
+    child_code = (
+        "import os, sys, time\n"
+        "time.sleep(0.25)\n"
+        "sys.stdout.buffer.write(b'LIVE_1\\n')\n"
+        "sys.stdout.buffer.flush()\n"
+        "end = time.monotonic() + 5\n"
+        f"while not os.path.exists({str(go_file)!r}) and time.monotonic() < end:\n"
+        "    time.sleep(0.02)\n"
+        f"if os.path.exists({str(go_file)!r}):\n"
+        f"    open({str(child_saw_go)!r}, 'wb').write(b'ok')\n"
+        "payload = ('中文_' * 4000).encode('utf-8') + b'LIVE_2\\n' + b'X' * 70000 + b'\\nEND_OK\\n'\n"
+        "sys.stdout.buffer.write(payload)\n"
+        "sys.stdout.buffer.flush()\n"
+    )
+    saw_live = threading.Event()
+    chunks = []
+    buf_flushes = [0]
+
+    class _LiveBuf:
+        def write(self, data):
+            chunks.append(data)
+            if b'LIVE_1\n' in b''.join(chunks) and not saw_live.is_set():
+                saw_live.set()
+                go_file.write_bytes(b'go')
+            return len(data)
+
+        def flush(self):
+            buf_flushes[0] += 1
+
+    class _LiveStream:
+        buffer = _LiveBuf()
+
+        def flush(self):
+            pass
+
+    # stream=None defaults to sys.stdout; spy Event/Thread FIRST so stop_event.set()/relay.join() deletions fail fast (no hang)
+    class _FlushText(io.StringIO):
+        def __init__(self):
+            super().__init__()
+            self.flushes = 0
+
+        def flush(self):
+            self.flushes += 1
+
+    text_stream = _FlushText()
+    real_ev_fn = br.threading.Event
+    real_th_cls = br.threading.Thread
+    ev_sets = []
+    th_joins = []
+    held_events = []
+    held_threads = []
+    relay_errs = []
+    wait_after_set = [0]
+
+    class _SpyEvent:
+        def __init__(self):
+            self._ev = real_ev_fn()
+            self._is_stop = not held_threads
+            if self._is_stop:
+                held_events.append(self._ev)
+
+        def set(self):
+            if self._is_stop:
+                ev_sets.append(True)
+            return self._ev.set()
+
+        def wait(self, timeout=None):
+            if self._is_stop and self._ev.is_set():
+                wait_after_set[0] += 1
+                if wait_after_set[0] > 1:
+                    relay_errs.append('wait_looped_after_stop_set')
+                    return False
+            return self._ev.wait(timeout)
+
+        def is_set(self):
+            return self._ev.is_set()
+
+        def clear(self):
+            return self._ev.clear()
+
+    class _SpyThread(real_th_cls):
+        def __init__(self, *a, **kw):
+            held_threads.append(self)
+            super().__init__(*a, **kw)
+
+        def join(self, timeout=None):
+            th_joins.append(len(ev_sets))
+            if not ev_sets:
+                for ev in held_events:
+                    ev.set()
+                super().join(timeout=2)
+                raise AssertionError('stop_event.set() must be called before relay.join()')
+            return super().join(timeout=timeout)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(br.sys, 'stdout', text_stream)
+        mp.setattr(br.threading, 'Event', _SpyEvent)
+        mp.setattr(br.threading, 'Thread', _SpyThread)
+        mp.setattr(br, 'run_bounded', lambda *a, **kw: bp.BoundedResult(0, False, None, '你好\n'.encode('utf-8'), b'', 'NOT_NEEDED'))
+        res_mock = br._run_streaming_bounded([br.PY, '-c', 'pass'], str(tmp_path), 10, poll_interval=0.01)
+    for t in held_threads:
+        if t.is_alive():
+            for ev in held_events:
+                ev.set()
+            real_th_cls.join(t, timeout=2)
+    assert ev_sets == [True] and th_joins == [1] and relay_errs == []
+    assert res_mock.returncode == 0 and text_stream.getvalue() == '你好\n' and text_stream.flushes >= 1, f"mock stream rc={res_mock.returncode}"
+
+    res = br._run_streaming_bounded(
+        [br.PY, '-c', child_code], str(tmp_path), 30, stream=_LiveStream(), poll_interval=0.02,
+    )
+    assert saw_live.is_set() and child_saw_go.is_file(), 'output must be visible BEFORE child exits (C1)'
+    assert buf_flushes[0] >= 1
+    got = b''.join(chunks)
+    expected = b'LIVE_1\n' + ('中文_' * 4000).encode('utf-8') + b'LIVE_2\n' + b'X' * 70000 + b'\nEND_OK\n'
+    assert res.returncode == 0 and got == expected and res.stdout == expected, f"streaming child rc={res.returncode} stderr={res.stderr!r}"
+
+    err_stream = _FlushText()
+    with monkeypatch.context() as mp:
+        mp.setattr(br, 'run_bounded', lambda *a, **kw: bp.BoundedResult(None, False, 'OSError', b'NOPE', b'', 'NOT_NEEDED'))
+        res_err = br._run_streaming_bounded([br.PY, '-c', 'pass'], str(tmp_path), 10, stream=err_stream, poll_interval=0.01)
+    assert res_err.launch_error == 'OSError' and err_stream.getvalue() == ''
+
+    part_stream = _FlushText()
+    with monkeypatch.context() as mp:
+        mp.setattr(br, 'run_bounded', lambda *a, **kw: bp.BoundedResult(0, False, None, b'\xe4', b'', 'NOT_NEEDED'))
+        br._run_streaming_bounded([br.PY, '-c', 'pass'], str(tmp_path), 10, stream=part_stream, poll_interval=0.01)
+    assert part_stream.getvalue() == '\ufffd' and part_stream.flushes >= 1
+
+    # Direct _write_stream_bytes decoder branch, empty stdout zero writes, _LiveStream trailing partial byte,
+    # and direct _relay_stream_file final drain after stop_event is already set
+    import codecs
+    dec = codecs.getincrementaldecoder('utf-8')('replace')
+    dec_stream = _FlushText()
+    br._write_stream_bytes(dec_stream, b'\xe4\xb8', dec)
+    assert dec_stream.getvalue() == ''
+    br._write_stream_bytes(dec_stream, b'\xad', dec)
+    assert dec_stream.getvalue() == '中'
+
+    zero_wsb = []
+    with monkeypatch.context() as mp:
+        mp.setattr(br, '_write_stream_bytes', lambda *a: zero_wsb.append(a))
+        mp.setattr(br, 'run_bounded', lambda *a, **kw: bp.BoundedResult(0, False, None, b'', b'', 'NOT_NEEDED'))
+        br._run_streaming_bounded([br.PY, '-c', 'pass'], str(tmp_path), 10, stream=_FlushText(), poll_interval=0.01)
+    assert zero_wsb == []
+
+    buf_writes = []
+    dec_calls = []
+    class _OnlyBufStream:
+        class _B:
+            def write(self, data):
+                buf_writes.append(data)
+                return len(data)
+            def flush(self):
+                pass
+        buffer = _B()
+        def write(self, s):
+            raise AssertionError('buffer stream must never call text write')
+    with monkeypatch.context() as mp:
+        mp.setattr(br.codecs, 'getincrementaldecoder', lambda *a: (dec_calls.append(a) or codecs.getincrementaldecoder(*a)))
+        mp.setattr(br, 'run_bounded', lambda *a, **kw: bp.BoundedResult(0, False, None, b'\xe4', b'', 'NOT_NEEDED'))
+        br._run_streaming_bounded([br.PY, '-c', 'pass'], str(tmp_path), 10, stream=_OnlyBufStream(), poll_interval=0.01)
+    assert buf_writes == [b'\xe4'] and dec_calls == []
+
+    cap_f = tmp_path / 'final.out'
+    cap_f.write_bytes(b'HI')
+    class _AlreadySetEvent:
+        def __init__(self):
+            self.calls = 0
+
+        def wait(self, _timeout=None):
+            self.calls += 1
+            assert self.calls <= 2, 'relay loop must stop immediately when stop_event is already set'
+            return True
+
+    ev_done = _AlreadySetEvent()
+    rel_out = [0]
+    rel_stream = _FlushText()
+    br._relay_stream_file(str(cap_f), ev_done, rel_stream, codecs.getincrementaldecoder('utf-8')('replace'), 0.01, rel_out)
+    assert rel_out == [2] and rel_stream.getvalue() == 'HI'
+
+    # _call_spawn supports **kwargs doubles and StepTimeoutError.__init__ formats step:kill_status
+    kw_seen = []
+    assert br._call_spawn(lambda r, t, s, **kw: (kw_seen.append(kw) or 0), str(tmp_path), TASK, 'apply', 77) == 0
+    assert kw_seen == [{'timeout': 77}]
+    assert str(br.StepTimeoutError('apply', 10, 'SIGNALLED')) == 'apply:SIGNALLED'
+
+    # _spawn_resumed_run handles launch_error, timed_out, and normal rc
+    with monkeypatch.context() as mp:
+        mp.setattr(br, '_run_streaming_bounded', lambda *a, **kw: bp.BoundedResult(None, False, 'OSError', b'', b'', 'NOT_NEEDED'))
+        assert halt_code(br._spawn_resumed_run, str(tmp_path), TASK, 10.0, 20.0) == 'RUNNER_RESUME_LAUNCH_FAILED'
+        mp.setattr(br, '_run_streaming_bounded', lambda *a, **kw: bp.BoundedResult(None, True, None, b'', b'', 'SIG_OK'))
+        with pytest.raises(br.StepTimeoutError, match='run:SIG_OK'):
+            br._spawn_resumed_run(str(tmp_path), TASK, 10.0, 20.0)
+        mp.setattr(br, '_run_streaming_bounded', lambda *a, **kw: bp.BoundedResult(3, False, None, b'', b'', 'NOT_NEEDED'))
+        assert br._spawn_resumed_run(str(tmp_path), TASK, 10.0, 20.0) == 3
+
+
+def test_b2_c3_c4_wall_budget_non_truncating_and_step_timeout_finalization(tmp_path, monkeypatch, capsys):
+    # C3: remaining > 0 (e.g. 10s) must pass FULL step_timeout_limit, never min(limit, remaining)
+    d1, d2, d3 = tmp_path / 's1', tmp_path / 's2', tmp_path / 's3'
+    for d in (d1, d2, d3):
+        d.mkdir()
+    _run_world(d1, monkeypatch)
+    seen_timeouts = []
+    now = [0.0]
+    step_spawn = _run_spawn(d1, [])
+
+    def spawn(root, task, step, timeout=None):
+        seen_timeouts.append((step, timeout))
+        return step_spawn(root, task, step)
+
+    assert br.run_all(str(d1), TASK, spawn=spawn, total_timeout=10, clock=lambda: now[0]) == 0
+    assert seen_timeouts[0] == ('preflight', br.step_timeout_limit('preflight'))
+    assert seen_timeouts[0][1] > 10
+
+    # C3: remaining <= 0 refuses next step without modifying control
+    _run_world(d2, monkeypatch, done=['preflight'])
+    now2 = [0.0]
+
+    def clock2():
+        v = now2[0]
+        now2[0] += 50.0
+        return v
+
+    assert br.run_all(
+        str(d2), TASK,
+        spawn=lambda *a, **kw: pytest.fail('must not start next step'),
+        total_timeout=10, clock=clock2,
+    ) == br.RUN_TOTAL_TIMEOUT_EXIT
+    out2 = capsys.readouterr().out
+    assert 'RUN_STOPPED CODE=RUN_TOTAL_TIMEOUT NEXT=setup' in out2
+    ctl = json.loads((d2 / '.git' / (TASK + '-control.json')).read_text(encoding='utf-8'))
+    assert ctl['done'] == ['preflight'] and ctl['halted'] is None
+
+    # C4: StepTimeoutError prints STEP_TIMEOUT + kill status, keeps control untouched, runs timing once,
+    # and leaves an open step record so resume-check reports INTERRUPTED
+    _run_world(d3, monkeypatch, done=['preflight'])
+    t_calls = []
+
+    def timeout_spawn(root, task, step, timeout=None):
+        if step == 'setup':
+            _run_record(d3, 'setup', False)
+            raise br.StepTimeoutError('setup', timeout, 'SIGNALLED_OK')
+        t_calls.append(step)
+        return 0
+
+    assert br.run_all(str(d3), TASK, spawn=timeout_spawn) == br.RUN_STEP_TIMEOUT_EXIT
+    out4 = capsys.readouterr().out
+    assert 'RUN_STOPPED STEP=setup CODE=STEP_TIMEOUT kill=SIGNALLED_OK' in out4
+    assert t_calls == ['timing']
+    ctl4 = json.loads((d3 / '.git' / (TASK + '-control.json')).read_text(encoding='utf-8'))
+    assert ctl4['done'] == ['preflight'] and ctl4['halted'] is None
+    assert br.resume_check(str(d3), TASK) == 0
+    assert 'RESUME_CHECK STATE=INTERRUPTED NEXT=setup' in capsys.readouterr().out
+    assert br.run_all(str(d3), TASK, spawn=lambda *a: pytest.fail('must not rerun')) == br.RUN_UNRESOLVED_EXIT
+
+
+def test_b2_c5_push_and_promote_timeout_probe_never_repush(tmp_path, monkeypatch):
+    head = 'b' * 40
+    cand = 'c' * 40
+    prod_batch = object.__new__(br.Batch)
+    prod_batch.root = str(tmp_path)
+    prod_batch.task_id = TASK
+    prod_batch.spec = {'kind': 'production', 'base_oid': BASE, 'branch': 'batch/t'}
+    monkeypatch.setattr(br, 'expect_head_clean', lambda *a: None)
+    monkeypatch.setattr(br, 'git', lambda root, *a, **kw: (BASE if 'HEAD~1' in a or 'origin/main' in a else ('batch/t' if 'branch' in a else head)))
+
+    for mode, probe_ret, expected in (
+        ('landed', head, 'PUSH_TIMEOUT_REMOTE_LANDED'),
+        ('unconfirmed', '', 'PUSH_TIMEOUT_REMOTE_UNCONFIRMED'),
+        ('probe_err', br.Halt('GIT_FAILED_TIMEOUT'), 'PUSH_TIMEOUT_REMOTE_UNCONFIRMED'),
+    ):
+        pushes = []
+        probes = []
+
+        def fake_run(args, label, root, timeout=600):
+            if args[:2] == ['git', 'push']:
+                pushes.append((args, timeout))
+                raise br.Halt('PUSH_FAILED_TIMEOUT')
+            return ''
+
+        def fake_remote(ref, timeout=br.REMOTE_PROBE_TIMEOUT):
+            probes.append((ref, timeout))
+            if isinstance(probe_ret, Exception):
+                raise probe_ret
+            return probe_ret
+
+        monkeypatch.setattr(br, 'run', fake_run)
+        monkeypatch.setattr(prod_batch, 'remote_sha', fake_remote)
+        monkeypatch.setattr(prod_batch, 'ci_status', lambda *a, **kw: pytest.fail('must not call ci_status after timeout'))
+        assert halt_code(prod_batch.step_push) == expected, mode
+        assert len(pushes) == 1 and pushes[0][1] == br.PUSH_TIMEOUT
+        assert probes == [('refs/heads/batch/t', 60)]
+
+    # step_promote: COMMAND_TIMEOUT preserves AUTH_FILE_PRESENT/ABSENT and probes main with timeout=60
+    promo_batch = object.__new__(br.Batch)
+    promo_batch.root = str(tmp_path)
+    promo_batch.task_id = TASK
+    promo_batch.spec = {'kind': 'promotion', 'base_oid': BASE, 'candidate_oid': cand}
+    monkeypatch.setattr(br, 'status_lines', lambda root: [])
+    monkeypatch.setattr(br, 'git', lambda root, *a, **kw: cand)
+    auth_path = tmp_path / br.AUTH_REL
+    auth_path.parent.mkdir(parents=True, exist_ok=True)
+    for auth_present in (True, False):
+        for probe_ret, stem in (
+            (cand, 'MAIN_PUSH_TIMEOUT_REMOTE_LANDED_'),
+            ('', 'MAIN_PUSH_TIMEOUT_REMOTE_UNCONFIRMED_'),
+            (br.Halt('GIT_FAILED_TIMEOUT'), 'MAIN_PUSH_TIMEOUT_REMOTE_UNCONFIRMED_'),
+        ):
+            auth_path.unlink(missing_ok=True)
+            pushes = []
+            probes = []
+
+            def fake_run(args, label, root, timeout=600):
+                if auth_present and '--create-main-auth' in args:
+                    auth_path.write_bytes(b'{}')
+                return ''
+
+            def fake_rc(args, root, timeout=300):
+                pushes.append((args, timeout))
+                raise br.Halt('COMMAND_TIMEOUT')
+
+            def fake_remote_p(ref, timeout=br.REMOTE_PROBE_TIMEOUT):
+                probes.append((ref, timeout))
+                if len(probes) == 1:
+                    return BASE
+                if isinstance(probe_ret, Exception):
+                    raise probe_ret
+                return probe_ret
+
+            monkeypatch.setattr(br, 'run', fake_run)
+            monkeypatch.setattr(br, 'returncode', fake_rc)
+            monkeypatch.setattr(promo_batch, 'remote_sha', fake_remote_p)
+            want = stem + ('AUTH_FILE_PRESENT' if auth_present else 'AUTH_FILE_ABSENT')
+            assert halt_code(promo_batch.step_promote) == want
+            assert len(pushes) == 1 and pushes[0][1] == br.PUSH_TIMEOUT
+            assert probes == [('refs/heads/main', br.REMOTE_PROBE_TIMEOUT), ('refs/heads/main', 60)]
+
+    # Non-timeout promote failure still emits MAIN_PUSH_FAILED_*
+    auth_path.unlink(missing_ok=True)
+    monkeypatch.setattr(br, 'returncode', lambda *a, **kw: 1)
+    monkeypatch.setattr(promo_batch, 'remote_sha', lambda ref, timeout=60: BASE)
+    assert halt_code(promo_batch.step_promote) == 'MAIN_PUSH_FAILED_AUTH_FILE_ABSENT'
+
+
+def test_b2_c6_c7_resume_validation_second_change_and_cli_flags(tmp_path, monkeypatch, capsys):
+    # C6: runner_resumed=True + second runner change stops with RUNNER_CHANGED_AGAIN (not RUNNER_UPDATED*)
+    _run_spec(tmp_path, monkeypatch, runner_update=True)
+    runner = tmp_path / br.RUNNER_REL
+    runner.parent.mkdir(parents=True, exist_ok=True)
+    runner.write_bytes(b'v1')
+    _run_control(tmp_path, ['preflight', 'setup', 'apply'], runner_sha256=br.sha256_bytes(b'v0'))
+    _run_passed(tmp_path, ['preflight', 'setup', 'apply'])
+    calls = []
+    step_spawn = _run_spawn(tmp_path, calls)
+
+    def spawn_twice(root, task, step):
+        rc = step_spawn(root, task, step)
+        if step == 'push':
+            runner.write_bytes(b'v2')
+        return rc
+
+    assert br.run_all(str(tmp_path), TASK, spawn=spawn_twice, runner_resumed=True) == br.RUN_UNRESOLVED_EXIT
+    out6 = capsys.readouterr().out
+    assert 'RUN_STOPPED CODE=RUNNER_CHANGED_AGAIN NEXT=none' in out6
+    assert 'RUNNER_UPDATED' not in out6
+
+    # C7: runner_resumed preconditions reject missing control, missing apply, unchanged digest, non-runner_update
+    for label, setup_fn in (
+        ('no_control', lambda d: None),
+        ('no_apply', lambda d: _run_control(d, ['preflight'], runner_sha256=br.sha256_bytes(b'v0'))),
+        ('same_hash', lambda d: _run_control(d, ['preflight', 'setup', 'apply'], runner_sha256=br.sha256_bytes(b'v1'))),
+    ):
+        sub = tmp_path / label
+        sub.mkdir()
+        _run_spec(sub, monkeypatch, runner_update=True)
+        (sub / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+        (sub / br.RUNNER_REL).write_bytes(b'v1')
+        setup_fn(sub)
+        assert br.run_all(str(sub), TASK, spawn=lambda *a: pytest.fail(label), runner_resumed=True) == br.RUN_REFUSED_EXIT
+        assert 'RUN_REFUSED CODE=RUNNER_RESUME_INVALID' in capsys.readouterr().out
+
+    # Failed step or control-not-advanced never triggers resume
+    sub_f = tmp_path / 'fail'
+    sub_f.mkdir()
+    _run_spec(sub_f, monkeypatch, runner_update=True)
+    (sub_f / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+    (sub_f / br.RUNNER_REL).write_bytes(b'v1')
+    step_spawn_f = _run_spawn(sub_f, [])
+    def spawn_fail(root, task, step):
+        if step == 'setup':
+            (sub_f / br.RUNNER_REL).write_bytes(b'v2')
+            return 1
+        return step_spawn_f(root, task, step)
+    assert br.run_all(str(sub_f), TASK, spawn=spawn_fail,
+                      resume_spawn=lambda *a: pytest.fail('must not resume on rc!=0')) == 1
+
+    # resume_spawn launch failure / timeout reported cleanly
+    for label, exc, want_rc, want_line in (
+        ('launch', br.Halt('RUNNER_RESUME_LAUNCH_FAILED'), br.RUN_UNRESOLVED_EXIT, 'RUN_STOPPED CODE=RUNNER_RESUME_LAUNCH_FAILED'),
+        ('timeout', br.StepTimeoutError('run', 10, 'OK'), br.RUN_STEP_TIMEOUT_EXIT, 'RUN_STOPPED STEP=run CODE=RUNNER_RESUME_TIMEOUT kill=OK'),
+    ):
+        sub_r = tmp_path / label
+        sub_r.mkdir()
+        _run_spec(sub_r, monkeypatch, runner_update=True)
+        (sub_r / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+        (sub_r / br.RUNNER_REL).write_bytes(b'v1')
+        step_spawn_r = _run_spawn(sub_r, [])
+        def spawn_chg(root, task, step, _ss=step_spawn_r, _sr=sub_r):
+            rc = _ss(root, task, step)
+            if step == 'setup':
+                (_sr / br.RUNNER_REL).write_bytes(b'v2')
+            return rc
+        assert br.run_all(str(sub_r), TASK, spawn=spawn_chg,
+                          resume_spawn=lambda *a, _e=exc: (_ for _ in ()).throw(_e)) == want_rc
+        assert want_line in capsys.readouterr().out
+
+    # Exhausted budget after runner change stops with RUN_TOTAL_TIMEOUT before resuming
+    sub_b = tmp_path / 'budget'
+    sub_b.mkdir()
+    _run_spec(sub_b, monkeypatch, runner_update=True)
+    (sub_b / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+    (sub_b / br.RUNNER_REL).write_bytes(b'v1')
+    step_spawn_b = _run_spawn(sub_b, [])
+    clk = [0.0]
+    def spawn_chg_slow(root, task, step):
+        rc = step_spawn_b(root, task, step)
+        if step == 'setup':
+            (sub_b / br.RUNNER_REL).write_bytes(b'v2')
+            clk[0] = 999.0
+        return rc
+    assert br.run_all(str(sub_b), TASK, spawn=spawn_chg_slow, total_timeout=10, clock=lambda: clk[0],
+                      resume_spawn=lambda *a: pytest.fail('budget exhausted')) == br.RUN_TOTAL_TIMEOUT_EXIT
+    assert 'RUN_STOPPED CODE=RUN_TOTAL_TIMEOUT NEXT=apply' in capsys.readouterr().out
+
+    # C7: runner_declares_auto_resume positive/negative + CLI flag rejection + invalid budget
+    assert br.runner_declares_auto_resume(b"RUNNER_CAPABILITIES = ('auto_resume',)\n") is True
+    assert br.runner_declares_auto_resume(b"PRODUCTION_STEPS = ('preflight',)\n") is False
+    assert halt_code(br.runner_declares_auto_resume, b"RUNNER_CAPABILITIES = ['auto_resume']\n") == 'RUNNER_CAPABILITIES_BASE_INVALID'
+    assert halt_code(br.runner_declares_auto_resume, b"def broken(\n") == 'RUNNER_CAPABILITIES_BASE_INVALID'
+
+    monkeypatch.setattr(br.Path, 'cwd', lambda: tmp_path)
+    monkeypatch.setattr(br, '__file__', str(tmp_path / 'scripts' / 'batch_runner.py'))
+    for bad_argv in (
+        ['--task-id', TASK, '--runner-resumed', 'setup'],
+        ['--task-id', TASK, '--run-budget-sec', '100', 'run'],
+        ['--task-id', TASK, '--runner-resumed', '--run-budget-sec', '0', 'run'],
+        ['--task-id', TASK, '--runner-resumed', '--run-budget-sec', '14401', 'run'],
+        ['--task-id', TASK, '--runner-resumed', '--run-budget-sec', 'nan', 'run'],
+        ['--task-id', TASK, '--runner-resumed', '--run-budget-sec', 'inf', 'run'],
+        ['--task-id', TASK, '--runner-resumed', '--run-budget-sec', 'abc', 'run'],
+    ):
+        assert br.main(bad_argv) == 2
+        assert 'S1 USAGE' in capsys.readouterr().out
+
+    # Fake env var never triggers runner resume
+    monkeypatch.setenv('HHAI_RUNNER_RESUMED', '1')
+    captured = []
+    with monkeypatch.context() as mp:
+        mp.setattr(br, 'run_all', lambda r, t, **kw: captured.append(kw) or 0)
+        assert br.main(['--task-id', TASK, 'run']) == 0
+        assert captured == [{}]
+        assert br.main(['--task-id', TASK, '--runner-resumed', '--run-budget-sec', '120.5', 'run']) == 0
+        assert captured[-1] == {'runner_resumed': True, 'total_timeout': 120.5}
+
+    # Invalid total_timeout passed directly to run_all is refused
+    assert br.run_all(str(tmp_path), TASK, total_timeout=0) == br.RUN_REFUSED_EXIT
+    assert 'RUN_REFUSED CODE=RUN_BUDGET_INVALID' in capsys.readouterr().out
+
+    # Exhaustive _is_valid_budget_sec / _validate_resume_preconditions / exact-0 deadline / lock-before-spawn / SIGTERM
+    for good_b in (0.001, 1, 14400):
+        assert br._is_valid_budget_sec(good_b) is True
+    for bad_b in (True, False, '10', 0, -1, 14400.1, float('nan'), float('inf')):
+        assert br._is_valid_budget_sec(bad_b) is False
+
+    for bad_blob in (
+        b"x = ('auto_resume',)\n",
+        b"RUNNER_CAPABILITIES = other = ('auto_resume',)\n",
+        b"obj.RUNNER_CAPABILITIES = ('auto_resume',)\n",
+        b"RUNNER_CAPABILITIES: tuple = ('auto_resume',)\n",
+    ):
+        assert br.runner_declares_auto_resume(bad_blob) is False
+    assert halt_code(br.runner_declares_auto_resume, b"RUNNER_CAPABILITIES = (1,)\n") == 'RUNNER_CAPABILITIES_BASE_INVALID'
+    with monkeypatch.context() as mp:
+        mp.setattr(br, 'git_bytes', lambda *a: b"RUNNER_CAPABILITIES = ('auto_resume',)\n")
+        assert br.base_supports_auto_resume(str(tmp_path), BASE) is True
+
+    # _validate_resume_preconditions extra branches
+    for label, sp_ov, ctl_ov in (
+        ('promo', {'kind': 'promotion', 'runner_update': True}, {'done': ['apply'], 'runner_sha256': 'a'}),
+        ('no_upd', {'kind': 'production', 'runner_update': False}, {'done': ['apply'], 'runner_sha256': 'a'}),
+        ('no_done', {'kind': 'production', 'runner_update': True}, {'done': None, 'runner_sha256': 'a'}),
+        ('int_sha', {'kind': 'production', 'runner_update': True}, {'done': ['apply'], 'runner_sha256': 123}),
+        ('empty_sha', {'kind': 'production', 'runner_update': True}, {'done': ['apply'], 'runner_sha256': ''}),
+    ):
+        sub_v = tmp_path / ('val_' + label)
+        sub_v.mkdir()
+        (sub_v / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+        (sub_v / br.RUNNER_REL).write_bytes(b'v1')
+        fake_b = type('B', (), {'spec': sp_ov, 'root': str(sub_v)})()
+        with monkeypatch.context() as mp:
+            mp.setattr(br, 'load_control', lambda b, _c=ctl_ov: _c)
+            assert halt_code(br._validate_resume_preconditions, fake_b, str(sub_v)) == 'RUNNER_RESUME_INVALID', label
+
+    # Exact remaining == 0 & rem_after == 0 stop; remaining == 0.5 & rem_after == 0.5 proceed
+    sub_z = tmp_path / 'zero_rem'
+    sub_z.mkdir()
+    _run_spec(sub_z, monkeypatch, runner_update=True)
+    (sub_z / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+    (sub_z / br.RUNNER_REL).write_bytes(b'v1')
+    clk_zero = [0.0, 10.0, 10.0, 10.0]
+    assert br.run_all(str(sub_z), TASK, spawn=lambda *a: pytest.fail('no step'), total_timeout=10,
+                      clock=lambda: clk_zero.pop(0) if len(clk_zero) > 1 else clk_zero[0]) == br.RUN_TOTAL_TIMEOUT_EXIT
+    clk_half = [0.0, 9.5, 9.5, 9.5]
+    ss_half = _run_spawn(sub_z, [])
+    def spawn_half(root, task, step):
+        rc = ss_half(root, task, step)
+        if step == 'preflight':
+            (sub_z / br.RUNNER_REL).write_bytes(b'v2')
+        return rc
+    res_half = []
+    assert br.run_all(str(sub_z), TASK, spawn=spawn_half, total_timeout=10,
+                      clock=lambda: clk_half.pop(0) if len(clk_half) > 1 else clk_half[0],
+                      resume_spawn=lambda r, t, rem, outer: (res_half.append(rem) or 0)) == 0
+    assert res_half == [0.5]
+    # Direct _run_loop call defaults runner_resumed=False (returns _RESUME_RUNNER, never RUNNER_CHANGED_AGAIN)
+    sub_def = tmp_path / 'def_loop'
+    sub_def.mkdir()
+    b_def = _run_spec(sub_def, monkeypatch, runner_update=True)
+    (sub_def / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+    (sub_def / br.RUNNER_REL).write_bytes(b'v1')
+    ss_def = _run_spawn(sub_def, [])
+    def spawn_def(root, task, step):
+        rc = ss_def(root, task, step)
+        if step == 'preflight':
+            (sub_def / br.RUNNER_REL).write_bytes(b'v2')
+        return rc
+    out_def = br._run_loop(b_def, br.derive_steps(b_def.spec), spawn_def)
+    assert isinstance(out_def, tuple) and out_def[0] == '_RESUME_RUNNER' and out_def[1] == 'setup'
+    # rem_after == 0 stops with RUN_TOTAL_TIMEOUT
+    sub_z2 = tmp_path / 'zero_after'
+    sub_z2.mkdir()
+    _run_spec(sub_z2, monkeypatch, runner_update=True)
+    (sub_z2 / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+    (sub_z2 / br.RUNNER_REL).write_bytes(b'v1')
+    clk_z = [0.0]
+    ss_z = _run_spawn(sub_z2, [])
+    def spawn_exact(root, task, step):
+        rc = ss_z(root, task, step)
+        if step == 'preflight':
+            (sub_z2 / br.RUNNER_REL).write_bytes(b'v2')
+            clk_z[0] = 10.0
+        return rc
+    assert br.run_all(str(sub_z2), TASK, spawn=spawn_exact, total_timeout=10, clock=lambda: clk_z[0],
+                      resume_spawn=lambda *a: pytest.fail('exact 0 budget')) == br.RUN_TOTAL_TIMEOUT_EXIT
+
+    # Lock is released & closed BEFORE resume_spawn; SIGTERM handler installed & restored; non-main thread skips signal
+    sub_lk = tmp_path / 'lock_order'
+    sub_lk.mkdir()
+    _run_spec(sub_lk, monkeypatch, runner_update=True)
+    (sub_lk / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+    (sub_lk / br.RUNNER_REL).write_bytes(b'v1')
+    ev_order = []
+    class _FakeLock:
+        def close(self):
+            ev_order.append('close')
+    ss_lk = _run_spawn(sub_lk, [])
+    def spawn_lk(root, task, step):
+        rc = ss_lk(root, task, step)
+        if step == 'preflight':
+            (sub_lk / br.RUNNER_REL).write_bytes(b'v2')
+        return rc
+    with monkeypatch.context() as mp:
+        mp.setattr(br, '_open_run_lock', lambda b: _FakeLock())
+        mp.setattr(br, '_lock_region', lambda lk, acquire: (ev_order.append(('lock', acquire)) or True))
+        prev_sig = br.signal.getsignal(br.signal.SIGTERM)
+        sig_calls = []
+        real_sig = br.signal.signal
+        mp.setattr(br.signal, 'signal', lambda s, h: (sig_calls.append((s, h)) or real_sig(s, h)))
+        seen_outer = []
+        def fake_resume(r, t, rem, outer):
+            ev_order.append('resume')
+            seen_outer.append(outer)
+            return 0
+        assert br.run_all(str(sub_lk), TASK, spawn=spawn_lk, resume_spawn=fake_resume, total_timeout=500, clock=lambda: 0.0) == 0
+        assert ev_order == [('lock', True), ('lock', False), 'close', 'resume']
+        assert seen_outer == [500.0 + max(br.step_timeout_limit(s) for s in ('setup', 'apply', 'push', 'timing'))]
+        assert len(sig_calls) == 2 and sig_calls[1][1] == prev_sig
+        assert br.signal.getsignal(br.signal.SIGTERM) == prev_sig
+
+    # next_step == 'none' outer_timeout uses only timing limit
+    sub_end = tmp_path / 'last_step'
+    sub_end.mkdir()
+    _run_spec(sub_end, monkeypatch, runner_update=True)
+    (sub_end / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+    (sub_end / br.RUNNER_REL).write_bytes(b'v1')
+    ss_end = _run_spawn(sub_end, [])
+    def spawn_end(root, task, step):
+        rc = ss_end(root, task, step)
+        if step == 'push':
+            (sub_end / br.RUNNER_REL).write_bytes(b'v2')
+        return rc
+    seen_end = []
+    assert br.run_all(str(sub_end), TASK, spawn=spawn_end, total_timeout=500, clock=lambda: 0.0,
+                      resume_spawn=lambda r, t, rem, outer: (seen_end.append((rem, outer)) or 0)) == 0
+    assert seen_end == [(500.0, 500.0 + br.step_timeout_limit('timing'))]
+
+    # Non-main thread skips signal.signal; main thread non-tuple outcome skips resume
+    import threading as _th
+    sub_th = tmp_path / 'worker_th'
+    sub_th.mkdir()
+    _run_spec(sub_th, monkeypatch, runner_update=True)
+    (sub_th / br.RUNNER_REL).parent.mkdir(parents=True, exist_ok=True)
+    (sub_th / br.RUNNER_REL).write_bytes(b'v1')
+    th_rc = []
+    clk_th = [0.0, 10.0, 10.0]
+    with monkeypatch.context() as mp:
+        mp.setattr(br.signal, 'signal', lambda *a: pytest.fail('worker thread must not touch signals'))
+        t = _th.Thread(target=lambda: th_rc.append(br.run_all(
+            str(sub_th), TASK, spawn=lambda *a: 0, total_timeout=10,
+            clock=lambda: clk_th.pop(0) if len(clk_th) > 1 else clk_th[0],
+        )))
+        t.start()
+        t.join()
+    assert th_rc == [br.RUN_TOTAL_TIMEOUT_EXIT]
+
+    # Signal module without SIGTERM runs cleanly without touching signal.signal
+    from types import SimpleNamespace
+    with monkeypatch.context() as mp:
+        mp.setattr(br, 'signal', SimpleNamespace())
+        clk_ns = [0.0, 10.0, 10.0]
+        assert br.run_all(str(sub_th), TASK, spawn=lambda *a: 0, total_timeout=10,
+                          clock=lambda: clk_ns.pop(0) if len(clk_ns) > 1 else clk_ns[0]) == br.RUN_TOTAL_TIMEOUT_EXIT
+
+    with monkeypatch.context() as mp:
+        mp.setattr(br, '_run_loop', lambda *a, **kw: ('OTHER', 'x', 1))
+        assert br.run_all(str(tmp_path), TASK, resume_spawn=lambda *a: pytest.fail('not resume')) == ('OTHER', 'x', 1)
+
+    # main: --runner-resumed without --run-budget-sec passes full RUN_TOTAL_TIMEOUT_SECONDS; --run-budget-sec on non-run rejected
+    assert br.main(['--task-id', TASK, '--run-budget-sec', '100', 'setup']) == 2
+    assert 'S1 USAGE' in capsys.readouterr().out
+    cap2 = []
+    with monkeypatch.context() as mp:
+        mp.setattr(br, 'run_all', lambda r, t, **kw: cap2.append(kw) or 0)
+        assert br.main(['--task-id', TASK, '--runner-resumed', 'run']) == 0
+        assert cap2 == [{'runner_resumed': True, 'total_timeout': br.RUN_TOTAL_TIMEOUT_SECONDS}]

@@ -47,6 +47,12 @@ TZ_TAIPEI = datetime.timezone(datetime.timedelta(hours=8))
 MAX_CONSECUTIVE_NO_PROGRESS = 3
 
 ALLOWED_CHANNELS = frozenset({"aud_so", "aud_exec", "exec_aud", "group"})
+ALLOWED_CHANNEL_ROLES = {
+    "aud_so": frozenset({"SO", "AUD"}),
+    "aud_exec": frozenset({"EXEC"}),
+    "exec_aud": frozenset({"AUD"}),
+    "group": frozenset({"SO", "AUD", "EXEC"}),
+}
 ALLOWED_PERIODS = frozenset({"day", "night"})
 ALLOWED_PHASES = frozenset({"before_round", "in_round"})
 ALLOWED_ACTION_KINDS = frozenset({"relay"})
@@ -68,7 +74,7 @@ ALLOWED_QUOTA_SOURCES = frozenset({
 })
 UNDETERMINED_TASKS = frozenset({"UNKNOWN", "NONE", "TBD", "N/A", "待定", "未定"})
 
-MSG_ID_RE = re.compile(r"^M-\d{6}-\d{4}-(AUD|SO|USER)-\d+$")
+MSG_ID_RE = re.compile(r"^M-\d{6}-\d{4}-(AUD|SO|EXEC|USER)-\d+$")
 HEX64_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 LOOP_NEXT_RE = re.compile(r"^\*\*LOOP_NEXT\*\*：\s*(\S+)\s*$")
@@ -163,6 +169,10 @@ def _is_str(value: object) -> bool:
     return type(value) is str and bool(value.strip())
 
 
+def _in_set(value: object, allowed: frozenset[str]) -> bool:
+    return type(value) is str and value in allowed
+
+
 def _is_v1(doc: dict) -> bool:
     v = doc.get("schema_version")
     return _is_int(v) and v == 1
@@ -204,7 +214,7 @@ def load_strict_json(path: pathlib.Path, label: str) -> tuple[dict, str]:
         doc = json.loads(text, object_pairs_hook=_no_dup_pairs, parse_constant=_reject_constant)
     except GateInputError:
         raise
-    except ValueError:
+    except (ValueError, RecursionError):
         raise GateInputError(f"{label}_INVALID_JSON")
     if type(doc) is not dict:
         raise GateInputError(f"{label}_NOT_OBJECT")
@@ -241,14 +251,13 @@ def _parse_iso_tz(value: object) -> datetime.datetime | None:
     return dt.astimezone(TZ_TAIPEI)
 
 
-def _is_valid_date(value: object) -> bool:
+def _parse_valid_date(value: object) -> datetime.date | None:
     if type(value) is not str or not DATE_RE.fullmatch(value):
-        return False
+        return None
     try:
-        datetime.date.fromisoformat(value)
-        return True
+        return datetime.date.fromisoformat(value)
     except ValueError:
-        return False
+        return None
 
 
 def _compute_period(now_tw: datetime.datetime, start_hour: int, end_hour: int) -> str:
@@ -293,10 +302,12 @@ def _finalize_result(
     }
 
 
-def _check_config(config: dict, reasons: list[str]) -> bool:
+def _check_config(config: dict, now_tw: datetime.datetime, reasons: list[str]) -> bool:
     before = len(reasons)
     _check_keys(config, CONFIG_KEYS, "CONFIG", reasons)
     t_date = config.get("antigravity_terms_checked_date")
+    parsed_t_date = _parse_valid_date(t_date) if t_date is not None else None
+    t_date_ok = t_date is None or (parsed_t_date is not None and parsed_t_date <= now_tw.date())
     mcnp = config.get("max_consecutive_no_progress")
     _check_rules((
         (_is_v1(config), "CONFIG_SCHEMA_INVALID"),
@@ -304,7 +315,7 @@ def _check_config(config: dict, reasons: list[str]) -> bool:
         (type(config.get("executor_night_enabled")) is bool, "CONFIG_EXECUTOR_NIGHT_INVALID"),
         (_is_str(config.get("daily_usage_unit")), "CONFIG_UNIT_MISSING"),
         (type(config.get("antigravity_terms_rechecked_by_user")) is bool, "CONFIG_TERMS_FLAG_INVALID"),
-        (t_date is None or _is_valid_date(t_date), "CONFIG_TERMS_DATE_INVALID"),
+        (t_date_ok, "CONFIG_TERMS_DATE_INVALID"),
         (_is_str_list(config.get("stop_points"), allow_empty=True, nonempty_items=True), "CONFIG_STOP_POINTS_INVALID"),
         (_is_int(mcnp) and 1 <= mcnp <= MAX_CONSECUTIVE_NO_PROGRESS, "CONFIG_NO_PROGRESS_LIMIT_INVALID"),
     ), reasons)
@@ -353,7 +364,7 @@ def _check_config(config: dict, reasons: list[str]) -> bool:
     return len(reasons) == before
 
 
-def _check_state(state: dict, reasons: list[str]) -> bool:
+def _check_state(state: dict, now_tw: datetime.datetime, reasons: list[str]) -> bool:
     before = len(reasons)
     _check_keys(state, STATE_KEYS, "STATE", reasons)
     csp = state.get("current_stop_point")
@@ -361,8 +372,8 @@ def _check_state(state: dict, reasons: list[str]) -> bool:
     used_shas_ok = _is_str_list(used_shas, allow_empty=True, nonempty_items=False)
     _check_rules((
         (_is_v1(state), "STATE_SCHEMA_INVALID"),
-        (state.get("channel") in ALLOWED_CHANNELS, "CHANNEL_INVALID"),
-        (state.get("phase") in ALLOWED_PHASES, "STATE_PHASE_INVALID"),
+        (_in_set(state.get("channel"), ALLOWED_CHANNELS), "CHANNEL_INVALID"),
+        (_in_set(state.get("phase"), ALLOWED_PHASES), "STATE_PHASE_INVALID"),
         (_is_str(state.get("task_id")), "STATE_TASK_ID_INVALID"),
         (_is_str(state.get("target_role")), "STATE_TARGET_ROLE_INVALID"),
         (type(state.get("involves_antigravity")) is bool, "STATE_ANTIGRAVITY_FLAG_INVALID"),
@@ -384,7 +395,7 @@ def _check_state(state: dict, reasons: list[str]) -> bool:
         elif _check_keys(ls, LAST_STOP_KEYS, "STATE_LAST_STOP", reasons):
             st_dt = _parse_iso_tz(ls["stopped_at"])
             cl_dt = _parse_iso_tz(ls["cleared_at"])
-            if ls["cleared_by"] != "USER" or st_dt is None or cl_dt is None or cl_dt <= st_dt:
+            if ls["cleared_by"] != "USER" or st_dt is None or cl_dt is None or cl_dt <= st_dt or cl_dt > now_tw:
                 reasons.append("STOP_CLEAR_INVALID")
     return len(reasons) == before
 
@@ -429,7 +440,7 @@ def _check_quota(quota: dict, config: dict, state: dict, now_tw: datetime.dateti
             continue
         if not _check_keys(entry, QUOTA_ACCOUNT_KEYS, "QUOTA_ENTRY", reasons):
             continue
-        if entry["source"] not in ALLOWED_QUOTA_SOURCES:
+        if not _in_set(entry["source"], ALLOWED_QUOTA_SOURCES):
             reasons.append("QUOTA_SOURCE_FORBIDDEN")
         dt = _parse_iso_tz(entry["checked_at"])
         if dt is None:
@@ -527,18 +538,21 @@ def evaluate_loop_gate(
         return _finalize_result([exc.code], config_sha256)
 
     # G1: Schema validation gates G2-G10 (run both to report all schema errors)
-    cfg_ok = _check_config(config, reasons)
-    st_ok = _check_state(state, reasons)
+    cfg_ok = _check_config(config, now_tw, reasons)
+    st_ok = _check_state(state, now_tw, reasons)
     if not cfg_ok or not st_ok:
         return _finalize_result(reasons, config_sha256)
 
     # G2: Day/night computed strictly from UTC+08:00 clock and config.night_window (M6)
     channel = state["channel"]
+    target_role = state["target_role"]
+    if not _in_set(target_role, ALLOWED_CHANNEL_ROLES[channel]):
+        reasons.append("CHANNEL_ROLE_MISMATCH")
     nw = config["night_window"]
     period = _compute_period(now_tw, nw["start_hour"], nw["end_hour"])
     if not config["switches"][channel][period]:
         reasons.append("CHANNEL_SWITCH_OFF")
-    if channel == "aud_exec" and period == "night" and not config["executor_night_enabled"]:
+    if target_role == "EXEC" and period == "night" and not config["executor_night_enabled"]:
         reasons.append("EXECUTOR_NIGHT_OFF")
 
     # G3: Limits, daily_usage_unit parity, and stop_points (M7)
@@ -553,18 +567,18 @@ def evaluate_loop_gate(
 
     # G4: Action allowlist ("relay" only; explicit codes for 8 human-only actions) (M5)
     action_kind = state["action_kind"]
-    if action_kind in HUMAN_ONLY_ACTIONS:
+    if _in_set(action_kind, HUMAN_ONLY_ACTIONS):
         reasons.append(f"HUMAN_ONLY_ACTION:{action_kind}")
-    elif action_kind not in ALLOWED_ACTION_KINDS:
+    elif not _in_set(action_kind, ALLOWED_ACTION_KINDS):
         reasons.append("ACTION_NOT_ALLOWED")
 
     # G5: Active stop flag (ADR-0022 #7)
     if state["stop_flag"]:
         reasons.append("STOP_FLAG_ACTIVE")
 
-    # G6: Executor pass & read-only payload SHA-256 verification (M6)
+    # G6: Executor pass & read-only payload SHA-256 verification regardless of channel (NB31/C8)
     payload_sha: str | None = None
-    if channel == "aud_exec":
+    if target_role == "EXEC":
         try:
             payload_sha = _check_pass_and_payload(pass_path, payload_path, state, now_tw, reasons)
         except GateInputError as exc:
@@ -582,12 +596,13 @@ def evaluate_loop_gate(
     # G9: Quota freshness, source allowlist, and multi-account coverage (M7)
     _check_quota(quota, config, state, now_tw, reasons)
 
-    # G10: Consecutive no-progress (capped at 3) and M- message_id dedup (TD-230 2/4, M7)
+    # G10: Consecutive no-progress (capped at 3), A-B-A-B oscillation, and M- message_id dedup (NB32/NB33)
     np_limit = config["max_consecutive_no_progress"]
     ph = state["progress_history"]
     tail = ph[-np_limit:]
     same_tail = len(tail) == np_limit and all(_is_str(x) for x in tail) and len(set(tail)) == 1
-    if state["consecutive_no_progress"] >= np_limit or same_tail:
+    oscillating = len(ph) >= 4 and ph[-4] == ph[-2] and ph[-3] == ph[-1] and _is_str(ph[-4]) and _is_str(ph[-3])
+    if state["consecutive_no_progress"] >= np_limit or same_tail or oscillating:
         reasons.append("NO_PROGRESS_LIMIT")
 
     msg_id = state["message_id"]

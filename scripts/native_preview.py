@@ -154,7 +154,7 @@ PASS_MARKER = 'BATCH_SIM PASS production locale=utf8 git_profile=windows quick_g
 PREVIEW_MODE = 'quick_gate4'
 
 
-def checked_simulation_output(stdout, returncode, spec, via_run=False):
+def checked_simulation_output(stdout, returncode, spec, via_run=False, *, base_auto_resume=False):
     """Require the complete canonical trace with exactly one successful terminal marker."""
     try:
         lines = stdout.decode('utf-8').splitlines()
@@ -166,7 +166,7 @@ def checked_simulation_output(stdout, returncode, spec, via_run=False):
         if lines[-1:] == ['BATCH_SIM FAIL SOURCE_MODIFIED']:
             raise PreviewError('NATIVE_PREVIEW_SOURCE_MODIFIED')
         raise PreviewError('NATIVE_PREVIEW_NONZERO')
-    expected = sim.expected_production_log(spec, via_run)
+    expected = sim.expected_production_log(spec, via_run, base_auto_resume=base_auto_resume)
     expected.append(PASS_MARKER)
     if lines != expected:
         raise PreviewError('NATIVE_PREVIEW_LOG_INVALID')
@@ -213,7 +213,10 @@ def run(batch):
         raise PreviewError('NATIVE_PREVIEW_TIMEOUT')
     if not log.is_file() or log.read_bytes() != result.stdout:
         raise PreviewError('NATIVE_PREVIEW_LOG_INVALID')
-    checked_simulation_output(result.stdout, result.returncode, spec, sim.prompt_uses_run(batch.task_id, batch.prompt_bytes))
+    checked_simulation_output(
+        result.stdout, result.returncode, spec, sim.prompt_uses_run(batch.task_id, batch.prompt_bytes),
+        base_auto_resume=(spec.get('runner_update') is True and br.base_supports_auto_resume(workspace, spec['base_oid'])),
+    )
     batch.write_new_artifact('native-preview.json', json.dumps({
         'base_oid': spec['base_oid'],
         'prompt_sha256': hashlib.sha256(batch.prompt_bytes).hexdigest(),
@@ -246,8 +249,11 @@ def require_receipt(batch):
             if directory.resolve() == directory and log.resolve() == log and log.is_file():
                 output = log.read_bytes()
                 if br.sha256_bytes(output) == receipt['log_sha256']:
-                    checked_simulation_output(output, 0, batch.spec,
-                                              sim.prompt_uses_run(batch.task_id, batch.prompt_bytes))
+                    checked_simulation_output(
+                        output, 0, batch.spec, sim.prompt_uses_run(batch.task_id, batch.prompt_bytes),
+                        base_auto_resume=(batch.spec.get('runner_update') is True
+                                          and br.base_supports_auto_resume(batch.root, batch.spec['base_oid'])),
+                    )
                     return
     except (OSError, ValueError, KeyError, TypeError):
         pass

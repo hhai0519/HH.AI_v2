@@ -1,5 +1,5 @@
 {
-  "base_head": "c9d8844",
+  "base_head": "c961b13",
   "files": {
     ".agents/rules/git-and-reporting.md": {
       "fences": 4,
@@ -587,16 +587,16 @@
         "## CI 歷史事故歸檔專區 (Historical CI Incidents Archive)",
         "### 事故清單與根因處置紀錄"
       ],
-      "lines": 501,
-      "sha256": "d67fb8e5a7726465b5623639d34a5df6dfe567f78dd7f78e72a343366c60b92e"
+      "lines": 502,
+      "sha256": "fe52cb489e1103c5a28eacf3a6c734210b338cefd9d0c9d80e57d25be3320921"
     },
     "docs/EXEC-LOG.md": {
       "fences": 0,
       "headings": [
         "# 執行者檢查紀錄"
       ],
-      "lines": 471,
-      "sha256": "68810499403e4b5ca021cf99c555fb5fdee0f711c80d386b4b4a983b75c729ac"
+      "lines": 472,
+      "sha256": "351a4940e3a4a061b3b1885c48e8e018e507b78143b425433a099b89aa1ad5db"
     },
     "docs/HANDOVER.md": {
       "fences": 0,
@@ -638,8 +638,8 @@
         "## G. 舊 repo 未盤點區塊（2026-09-02 新發現）",
         "## 封存區"
       ],
-      "lines": 474,
-      "sha256": "395adddbf8ca2cf6cfe10c1745597f7e5185a3eedca285f52752d31eea5454d5"
+      "lines": 475,
+      "sha256": "6eb5cee280c20c6e11b439e91cfd61c73c8fdfa38a589c4e0820b96436a5b421"
     },
     "docs/TODO-LEDGER.md": {
       "fences": 0,
@@ -651,8 +651,8 @@
         "## 四、盤點範圍與方法",
         "## 五、清冊"
       ],
-      "lines": 293,
-      "sha256": "0866519b11159fe881e9e1847d094fdf87e36cd2735db8284487caf6eb7cac12"
+      "lines": 295,
+      "sha256": "81d2b1085e29303a92185d89e13abea0030385ae5f74c1b5acc42bea7de34390"
     },
     "docs/adr/0000-adr-template.md": {
       "fences": 0,
@@ -1167,8 +1167,8 @@
         "### 5.4 進行中／等待回報",
         "### RECON-01 歷史待辦需求機械對帳矩陣（RECON-01 Historical Pending Reconciliation Matrix）"
       ],
-      "lines": 6584,
-      "sha256": "9aa28ed00615979e13053f3264387d3edb0523628c6aceee0d1ab05648779db4"
+      "lines": 6586,
+      "sha256": "e630fa937f2f3bde66a0fef8e99ea659c4966f951b5770f8b38ee383108b9dd1"
     },
     "scripts/affected_tests.py": {
       "fences": 0,
@@ -1217,6 +1217,7 @@
         "# marks every process it starts with SIM_ROOT_ENV (the variable gate_runner and native_preview already use to recognise",
         "# a simulation), and derive_steps keeps the focused step whenever that variable is set. A spec may carry the flag only",
         "# when its Base runner declares it here (verify_w2_focused_binding).",
+        "# Single-source timeout constants shared by step methods and step_timeout_limit (C2 / TD-230(3)).",
         "# TD-207: single source of truth for prompt_brief limits (enforced only at builder time per B1).",
         "# The outer bounded envelope must dominate every inner gate, including each",
         "# process-tree kill + reap grace. Pure derivation prevents silent drift.",
@@ -1247,8 +1248,8 @@
         "# The work tree must show no file change for this long before a native_preview batch may start (formerly the",
         "# hand-run PRESTART block C): an IDE or another tool that still writes into the tree makes the run unsafe."
       ],
-      "lines": 2770,
-      "sha256": "dc00dbb711bcd2792ce3b6d7c052f75f4859710633098113f98ad1beba371ec2"
+      "lines": 3100,
+      "sha256": "355e0fa206452904cdf9402be960fe070398f53153ba8e109300692313f8c65c"
     },
     "scripts/batch_sim.py": {
       "fences": 0,
@@ -1260,8 +1261,8 @@
         "# Production negatives; the stop step and code depend on the batch's own step list (see production_negative).",
         "# Git for Windows installer defaults at system scope on the USER machine (B-123a; see the TASKBOARD B-123 row)."
       ],
-      "lines": 1189,
-      "sha256": "8977d1f4ea0bb0875d4a34483383275f955a908d992e442d57c588da64b1eeef"
+      "lines": 1214,
+      "sha256": "13f208171c1bfd589dbaa27a143ca272c07980afd1a9952e343aa5e8dcf87264"
     },
     "scripts/bounded_process.py": {
       "fences": 0,
@@ -1284,8 +1285,8 @@
         "# Liveness probe for tests and evidence",
         "# ---------------------------------------------------------------------------"
       ],
-      "lines": 917,
-      "sha256": "03f41706c62da3c0a530f08d28edde8b60136fc79bebd0fd48b74bf0b08f8d8e"
+      "lines": 928,
+      "sha256": "2f7dfd78a9bf775a0d1268cf597fab828d660e57cd8e2ff7052329337f9cc951"
     },
     "scripts/build_prompt_evidence.py": {
       "fences": 0,
@@ -1553,8 +1554,8 @@
     "scripts/loop_gate.py": {
       "fences": 0,
       "headings": [],
-      "lines": 637,
-      "sha256": "97b4dce63ee171a573b733bb753b917df2ff6fc3aac90b5c600d7e409aa22635"
+      "lines": 652,
+      "sha256": "7d09e2ef2d44d63085d8a8092c9bb95fc6be2b527327bb4e22f968475671bcf9"
     },
     "scripts/native_preview.py": {
       "fences": 0,
@@ -1570,8 +1571,8 @@
         "# The rehearsal is the quick mode: PRECOMMIT gate 4 only collects the tests; the full gate 4 runs once, in the real",
         "# precommit step (X batch, USER 2026-11-17). The terminal marker names the mode, so a full-mode log is not accepted."
       ],
-      "lines": 254,
-      "sha256": "1ec4c6cb61e8af44eca240764ef3a11f1abfb309c3ad2c0997dcdb0e0209a095"
+      "lines": 260,
+      "sha256": "f057d1872130ddd04f2b1b74b48aa86f1027ec12889dec1eef573d48672e7e89"
     },
     "scripts/native_preview_bootstrap.py": {
       "fences": 0,
@@ -1909,10 +1910,13 @@
         "# ---------------------------------------------------------------------------",
         "# G5-b2: a runner update stops the run once; the 210 s idle check of a native_preview batch is part of run",
         "# ---------------------------------------------------------------------------",
-        "# --- TD-207: prompt_brief SPEC_FLAGS, derive_prompt_brief, must_read and step_preflight -----------------------"
+        "# --- TD-207: prompt_brief SPEC_FLAGS, derive_prompt_brief, must_read and step_preflight -----------------------",
+        "# ---------------------------------------------------------------------------",
+        "# 5.4.9b (b2): TD-228 auto-resume + TD-230(3) bounded streaming step/wall/push timeouts (C1-C7, Q1)",
+        "# ---------------------------------------------------------------------------"
       ],
-      "lines": 3460,
-      "sha256": "34a54a2e91576dfeacdfd27b78c6b0829d37e69335dcd68779556a1fdd3ed835"
+      "lines": 4258,
+      "sha256": "c4afffb8484ff4ae3e3637f77ace22a5c082c672e60906dbf644918870849612"
     },
     "scripts/tests/test_batch_sim.py": {
       "fences": 0,
@@ -1933,8 +1937,8 @@
         "# --- G5-b2: a prompt that offers the single run command is rehearsed with that command ---------------",
         "# --- Q2 Option A: --winemu-receipt reuses focused result via native w2_focused=False ------------"
       ],
-      "lines": 1689,
-      "sha256": "b5a3e6edf6e37b4c56a6647fc7d4b1e21c4d779efa0b575ae3064c4250ec2dfe"
+      "lines": 1799,
+      "sha256": "80c3f9e94c490b5e1fbba3bf6b6a1e2744daa836a0500047841e984c390cafbe"
     },
     "scripts/tests/test_bounded_process.py": {
       "fences": 0,
@@ -1947,8 +1951,8 @@
         "# ---- S1C-030: Windows kill_tree post-kill verification & kill_returncode diagnostics (deterministic, 0-skip) ----",
         "# ---- TD-212(a) / B1 / B4 memory limit tests ----"
       ],
-      "lines": 2083,
-      "sha256": "5ca204b27dd6bd44814e9ad551aa3685545ffeae879ac1231803293cf34c7d25"
+      "lines": 2184,
+      "sha256": "69da40cc60f18d062cd9716430eb41f33acc9f3b71f9e11c5c8425c9e6a0d4f5"
     },
     "scripts/tests/test_build_prompt_evidence.py": {
       "fences": 0,
@@ -2140,7 +2144,7 @@
         "# ---------------------------------------------------------------------------"
       ],
       "lines": 4025,
-      "sha256": "d6d2675722c49a074559a38135068371d3138e381420fcb78a1f8fef877354fb"
+      "sha256": "fe7e78d6eb8a723a243b70a76f2083d1f3bd4669f5009996794306e9da9ef404"
     },
     "scripts/tests/test_child_pytest_helper.py": {
       "fences": 0,
@@ -2478,8 +2482,8 @@
     "scripts/tests/test_loop_gate.py": {
       "fences": 0,
       "headings": [],
-      "lines": 824,
-      "sha256": "bc87a539753265a32b6fc89a5b86119ae78b3e4ad1b4738b8699ffcdff08a9a7"
+      "lines": 936,
+      "sha256": "dc41b6deae6764481ce5f45d0017104b05788a71a7e9a560e99aee86d3130654"
     },
     "scripts/tests/test_mcp_registry.py": {
       "fences": 0,
@@ -2492,8 +2496,8 @@
       "headings": [
         "# --- N-2: the uv that runs the rehearsal is exactly the version the Base pyproject pins -------------------------"
       ],
-      "lines": 1062,
-      "sha256": "ee488802f7a30b52df8dafd528bfc9d43c25aea5e8f381884a26d8577190780f"
+      "lines": 1152,
+      "sha256": "9855cc9d209c244157eab11eaae107ae56c1cd49d4eeae866c6713e0111ead79"
     },
     "scripts/tests/test_playwright_automation.py": {
       "fences": 0,
@@ -3039,7 +3043,7 @@
       "sha256": "6874e6f674be208a3e4deabebb597a00ebd9a149f5a70cb68b0fdb29f3f7ce1b"
     }
   },
-  "generated_at": "2026-12-29T08:30:05Z",
+  "generated_at": "2026-12-30T13:06:44Z",
   "schema_version": 1,
   "skills": {
     "by_bucket": {

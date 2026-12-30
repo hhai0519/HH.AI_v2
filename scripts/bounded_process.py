@@ -768,6 +768,7 @@ def run_bounded(
         return BoundedResult(None, False, "Win32JobMemoryLimitError", b"", b"", KILL_NOT_NEEDED)
     job_handle = None
     peak_mem: Optional[int] = None
+    wait_done = True
     out = open(capture_path, "x+b", buffering=0) if capture_path is not None else tempfile.TemporaryFile()
     err = out if merge_stderr else tempfile.TemporaryFile()
     try:
@@ -823,6 +824,7 @@ def run_bounded(
         kill_status = KILL_NOT_NEEDED
         kill_rc: Optional[int] = None
         kill_method: Optional[str] = None
+        wait_done = False
         while True:
             remaining = deadline - time.monotonic()
             try:
@@ -857,6 +859,7 @@ def run_bounded(
                 _kill_reap_proc(proc, grace)
                 code = None
                 break
+        wait_done = True
         if not timed_out and job_handle is not None:
             sweep_method = ops["sweep_if_active"](job_handle, grace)
             if sweep_method:
@@ -874,11 +877,19 @@ def run_bounded(
             peak_memory_bytes=peak_mem, memory_limit_exceeded=mem_exceeded,
         )
     finally:
-        if job_handle is not None:
-            ops["close"](job_handle)
-        out.close()
-        if err is not out:
-            err.close()
+        try:
+            if not wait_done:
+                if job_handle is not None:
+                    ops["terminate_and_verify"](job_handle, grace)
+                else:
+                    killer(proc, grace)
+                _kill_reap_proc(proc, grace)
+        finally:
+            if job_handle is not None:
+                ops["close"](job_handle)
+            out.close()
+            if err is not out:
+                err.close()
 
 
 # ---------------------------------------------------------------------------

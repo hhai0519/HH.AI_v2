@@ -99,16 +99,20 @@ Invariants (fail closed; a failing step prints one "S1 <CODE> | step <name>" lin
 
 import argparse
 import ast
+import codecs
 import contextlib
 import ctypes
 import hashlib
+import inspect
 import json
 import os
 import re
+import signal
 import stat
 import tempfile
 import subprocess
 import sys
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -224,6 +228,26 @@ PROMOTION_STEPS = ('preflight', 'verify', 'promote', 'postmain')
 # a simulation), and derive_steps keeps the focused step whenever that variable is set. A spec may carry the flag only
 # when its Base runner declares it here (verify_w2_focused_binding).
 SPEC_FLAGS = ('w2_focused', 'prompt_brief')
+RUNNER_CAPABILITIES = ('auto_resume',)
+# Single-source timeout constants shared by step methods and step_timeout_limit (C2 / TD-230(3)).
+RUN_DEFAULT_TIMEOUT = 600
+RETURNCODE_DEFAULT_TIMEOUT = 300
+GIT_BYTES_TIMEOUT = 120
+ARTIFACT_GUARD_TIMEOUT = 120
+REMOTE_PROBE_TIMEOUT = 60
+FETCH_TIMEOUT = 300
+PUSH_TIMEOUT = 600
+COMMIT_TIMEOUT = 900
+RUNTIME_READINESS_TIMEOUT = 50
+REPLY_SELF_CHECK_TIMEOUT = 90
+NATIVE_PREVIEW_INNER_TIMEOUT = 7200
+UV_CHECK_TIMEOUT = 300
+BUNDLE_GIT_TIMEOUT = 120
+S1_CAPTURE_GIT_TIMEOUT = 180
+S1_DRAFT_GIT_TIMEOUT = 30
+STEP_S1_DIAG_OVERHEAD = 4 * S1_CAPTURE_GIT_TIMEOUT + S1_DRAFT_GIT_TIMEOUT + REPLY_SELF_CHECK_TIMEOUT
+STEP_OUTER_MARGIN = 300
+RUN_TOTAL_TIMEOUT_SECONDS = 14400
 # TD-207: single source of truth for prompt_brief limits (enforced only at builder time per B1).
 PROMPT_BRIEF_MAX_BYTES = 25000
 PROMPT_BRIEF_MAX_LINES = 300
@@ -316,7 +340,7 @@ def child_env():
     return env
 
 
-def run(args, label, root, timeout=600):
+def run(args, label, root, timeout=RUN_DEFAULT_TIMEOUT):
     try:
         r = subprocess.run(args, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=timeout, env=child_env())
@@ -329,7 +353,7 @@ def run(args, label, root, timeout=600):
     return r.stdout.decode('utf-8', 'replace')
 
 
-def returncode(args, root, timeout=300):
+def returncode(args, root, timeout=RETURNCODE_DEFAULT_TIMEOUT):
     try:
         return subprocess.run(args, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=timeout, env=child_env()).returncode
@@ -339,7 +363,7 @@ def returncode(args, root, timeout=300):
         raise Halt('COMMAND_LAUNCH_FAILED')
 
 
-def git(root, *args, label='GIT_FAILED', timeout=600):
+def git(root, *args, label='GIT_FAILED', timeout=RUN_DEFAULT_TIMEOUT):
     return run(['git', *args], label, root, timeout).strip()
 
 
@@ -351,7 +375,7 @@ def git_paths(root, *args):
 def git_bytes(root, *args):
     try:
         r = subprocess.run(['git', *args], cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, timeout=120)
+                           stderr=subprocess.PIPE, timeout=GIT_BYTES_TIMEOUT)
     except (subprocess.TimeoutExpired, OSError):
         raise Halt('GIT_READ_FAILED')
     if r.returncode != 0:
@@ -717,6 +741,72 @@ def verify_preview_binding(root, spec):
     required = (native_preview_required(allowed_paths(spec))
                 and base_supports_native_preview(root, spec['base_oid']))
     _require(spec.get('native_preview', False) == required, 'NATIVE_PREVIEW_SPEC_MISMATCH')
+
+
+def ci_status_timeout(attempts, interval, initial_delay=0, rate_limit_wait_budget=0):
+    """Single timeout derivation shared by Batch.ci_status and step_inner_timeout_budget (C2)."""
+    return min(initial_delay + attempts * (interval + 60) + 120, 1920) + rate_limit_wait_budget
+
+
+def runner_declares_auto_resume(blob):
+    """True when the runner source declares RUNNER_CAPABILITIES as a literal tuple containing 'auto_resume'."""
+    try:
+        for node in ast.parse(blob).body:
+            if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                    and isinstance(node.targets[0], ast.Name) and node.targets[0].id == 'RUNNER_CAPABILITIES'):
+                caps = ast.literal_eval(node.value)
+                if isinstance(caps, tuple) and all(isinstance(c, str) for c in caps):
+                    return 'auto_resume' in caps
+                raise Halt('RUNNER_CAPABILITIES_BASE_INVALID')
+    except (SyntaxError, ValueError):
+        raise Halt('RUNNER_CAPABILITIES_BASE_INVALID') from None
+    return False
+
+
+def base_supports_auto_resume(root, base_oid):
+    return runner_declares_auto_resume(git_bytes(root, 'cat-file', 'blob', base_oid + ':' + RUNNER_REL))
+
+
+def step_inner_timeout_budget(step, spec=None):
+    """Worst-case inner timeout sum for every known step plus timing (C2); unknown steps fail closed."""
+    if step == 'focused':
+        focused = spec.get('focused') if isinstance(spec, dict) else None
+        limit_sec = focused.get('limit_sec') if isinstance(focused, dict) else None
+        if type(limit_sec) is not int or limit_sec <= 0:
+            raise Halt('UNKNOWN_STEP_TIMEOUT')
+        return limit_sec + 2 * KILL_GRACE_SECONDS + RUN_DEFAULT_TIMEOUT
+    table = {
+        'preflight': (GIT_FSCK_TIMEOUT_SECONDS + REMOTE_PROBE_TIMEOUT + RUNTIME_READINESS_TIMEOUT
+                      + 3 * RUN_DEFAULT_TIMEOUT + 2 * BUNDLE_GIT_TIMEOUT + 2 * UV_CHECK_TIMEOUT),
+        'native_preview': NATIVE_PREVIEW_INNER_TIMEOUT + 2 * UV_CHECK_TIMEOUT,
+        'setup': FETCH_TIMEOUT + RETURNCODE_DEFAULT_TIMEOUT + REMOTE_PROBE_TIMEOUT + RUN_DEFAULT_TIMEOUT,
+        'e24': 2 * ARTIFACT_GUARD_TIMEOUT + RUN_DEFAULT_TIMEOUT,
+        'apply': ARTIFACT_GUARD_TIMEOUT + RUN_DEFAULT_TIMEOUT,
+        'generate': 3 * RUN_DEFAULT_TIMEOUT,
+        'precommit': GATE_LIMITS['PRECOMMIT'] + 2 * KILL_GRACE_SECONDS + RUN_DEFAULT_TIMEOUT,
+        'stage': GATE_LIMITS['STAGED'] + 2 * KILL_GRACE_SECONDS + 2 * RUN_DEFAULT_TIMEOUT,
+        'commit': COMMIT_TIMEOUT + RUN_DEFAULT_TIMEOUT,
+        'postcommit': GATE_LIMITS['POSTCOMMIT'] + 2 * KILL_GRACE_SECONDS + RUN_DEFAULT_TIMEOUT,
+        'push': (6 * RUN_DEFAULT_TIMEOUT + FETCH_TIMEOUT + PUSH_TIMEOUT + REMOTE_PROBE_TIMEOUT
+                 + ci_status_timeout(CI_POLL_ATTEMPTS, CI_POLL_INTERVAL_SECONDS,
+                                     CI_INITIAL_DELAY_SECONDS, CI_RATE_LIMIT_WAIT_BUDGET)),
+        'bundle': 2 * REMOTE_PROBE_TIMEOUT + 4 * BUNDLE_GIT_TIMEOUT + 4 * ARTIFACT_GUARD_TIMEOUT,
+        'verify': (FETCH_TIMEOUT + 2 * REMOTE_PROBE_TIMEOUT + 120 + RUN_DEFAULT_TIMEOUT
+                   + ci_status_timeout(3, 10, 0, CI_RATE_LIMIT_WAIT_BUDGET)),
+        'promote': 3 * RUN_DEFAULT_TIMEOUT + 3 * REMOTE_PROBE_TIMEOUT + PUSH_TIMEOUT,
+        'postmain': REMOTE_PROBE_TIMEOUT + ci_status_timeout(
+            CI_POLL_ATTEMPTS, CI_POLL_INTERVAL_SECONDS, CI_INITIAL_DELAY_SECONDS, CI_RATE_LIMIT_WAIT_BUDGET),
+        'timing': REPLY_SELF_CHECK_TIMEOUT + ARTIFACT_GUARD_TIMEOUT + 2 * GIT_BYTES_TIMEOUT,
+    }
+    if step not in table:
+        raise Halt('UNKNOWN_STEP_TIMEOUT')
+    return table[step]
+
+
+def step_timeout_limit(step, spec=None):
+    """Outer step limit strictly above the step's worst-case inner timeout sum plus diagnostics and margin."""
+    inner = step_inner_timeout_budget(step, spec)
+    return inner + (0 if step == 'timing' else STEP_S1_DIAG_OVERHEAD) + STEP_OUTER_MARGIN
 
 
 def runner_declares_spec_flag(blob, flag):
@@ -1248,7 +1338,7 @@ class Batch:
     def artifact(self, suffix):
         rel = '.git/' + self.task_id + '-' + suffix
         run([PY, 'scripts/governance_preflight.py', '--task-id', self.task_id, '--check-task-artifact', rel],
-            'ARTIFACT_PATH_GUARD_FAILED', self.root, 120)
+            'ARTIFACT_PATH_GUARD_FAILED', self.root, ARTIFACT_GUARD_TIMEOUT)
         return rel
 
     def write_new_artifact(self, suffix, text):
@@ -1302,9 +1392,16 @@ class Batch:
         run([PY, 'scripts/gate_runner.py', 'verify', '--task-id', self.task_id, '--stage', stage],
             stage + '_COMPLETION_UNPROVEN', self.root)
 
-    def remote_sha(self, ref):
-        out = git(self.root, 'ls-remote', 'origin', ref).split()
+    def remote_sha(self, ref, timeout=REMOTE_PROBE_TIMEOUT):
+        out = git(self.root, 'ls-remote', 'origin', ref, timeout=timeout).split()
         return out[0] if out else ''
+
+    def _probe_remote_sha_after_push_timeout(self, ref):
+        """Read-only probe after push timeout; '' means unconfirmed at probe time (never 'not pushed')."""
+        try:
+            return self.remote_sha(ref, timeout=REMOTE_PROBE_TIMEOUT)
+        except Halt:
+            return ''
 
     def _format_ci_rate_limit_lines(self, payload, phase):
         stats_keys = ('rate_limit_waits', 'min_rate_limit_remaining', 'rate_limit_wait_events')
@@ -1353,7 +1450,7 @@ class Batch:
             args.extend(['--initial-delay-seconds', str(initial_delay)])
         if rate_limit_wait_budget > 0:
             args.extend(['--rate-limit-wait-budget', str(rate_limit_wait_budget)])
-        timeout = min(initial_delay + attempts * (interval + 60) + 120, 1920) + rate_limit_wait_budget
+        timeout = ci_status_timeout(attempts, interval, initial_delay, rate_limit_wait_budget)
         try:
             cp = subprocess.run(args, cwd=self.root, stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -1480,7 +1577,7 @@ class Batch:
                 native_preview.require_receipt(self)
             except native_preview.PreviewError:
                 raise Halt('NATIVE_PREVIEW_RECEIPT_INVALID') from None
-        run(['git', 'fetch', 'origin', 'main'], 'FETCH_FAILED', root, 300)
+        run(['git', 'fetch', 'origin', 'main'], 'FETCH_FAILED', root, FETCH_TIMEOUT)
         if git(root, 'rev-parse', '--is-shallow-repository') != 'false':
             raise Halt('SHALLOW_CLONE')
         if git(root, 'rev-parse', 'origin/main') != base:
@@ -1600,7 +1697,7 @@ class Batch:
             if not (line.startswith('M  ') or line.startswith('A  ')):
                 raise Halt('COMMIT_INDEX_DRIFT')
         verify_blob_hashes(root, final_hashes(spec), '', 'COMMIT_INDEX_DRIFT')
-        run(['git', 'commit', '-m', spec['commit_message']], 'COMMIT_FAILED', root, 900)
+        run(['git', 'commit', '-m', spec['commit_message']], 'COMMIT_FAILED', root, COMMIT_TIMEOUT)
         if git(root, 'rev-parse', 'HEAD~1') != spec['base_oid']:
             raise Halt('PARENT_DRIFT')
         if status_lines(root):
@@ -1623,10 +1720,18 @@ class Batch:
         expect_head_clean(root, head, 'PUSH')
         if git(root, 'rev-parse', 'HEAD~1') != spec['base_oid'] or git(root, 'branch', '--show-current') != spec['branch']:
             raise Halt('PUSH_BASE_DRIFT')
-        run(['git', 'fetch', 'origin', 'main'], 'FETCH_FAILED', root, 300)
+        run(['git', 'fetch', 'origin', 'main'], 'FETCH_FAILED', root, FETCH_TIMEOUT)
         if git(root, 'rev-parse', 'origin/main') != spec['base_oid']:
             raise Halt('PUSH_BASE_DRIFT')
-        run(['git', 'push', 'origin', head + ':refs/heads/' + spec['branch']], 'PUSH_FAILED', root, 600)
+        # Conservative halt on push timeout (C5): never auto re-push and never proceed to ci_status.
+        # *_REMOTE_UNCONFIRMED means not observed at probe time; the remote may finish updating later.
+        try:
+            run(['git', 'push', 'origin', head + ':refs/heads/' + spec['branch']], 'PUSH_FAILED', root, PUSH_TIMEOUT)
+        except Halt as exc:
+            if str(exc) != 'PUSH_FAILED_TIMEOUT':
+                raise
+            landed = self._probe_remote_sha_after_push_timeout('refs/heads/' + spec['branch']) == head
+            raise Halt('PUSH_TIMEOUT_REMOTE_LANDED' if landed else 'PUSH_TIMEOUT_REMOTE_UNCONFIRMED') from None
         if self.remote_sha('refs/heads/' + spec['branch']) != head:
             raise Halt('PUSH_SHA_DRIFT')
         code, _ = self.ci_status(head, spec['branch'], CI_POLL_ATTEMPTS, CI_POLL_INTERVAL_SECONDS,
@@ -1738,7 +1843,7 @@ class Batch:
     def step_verify(self):
         root, spec = self.root, self.spec
         base, cand, branch = spec['base_oid'], spec['candidate_oid'], spec['candidate_branch']
-        run(['git', 'fetch', 'origin', 'main', branch], 'FETCH_FAILED', root, 300)
+        run(['git', 'fetch', 'origin', 'main', branch], 'FETCH_FAILED', root, FETCH_TIMEOUT)
         if git(root, 'rev-parse', '--is-shallow-repository') != 'false':
             raise Halt('SHALLOW_CLONE')
         if git(root, 'rev-parse', 'HEAD') != cand or git(root, 'branch', '--show-current') != branch:
@@ -1771,7 +1876,18 @@ class Batch:
             raise Halt('STALE_AUTH_PRESENT')
         run([PY, 'scripts/governance_preflight.py', '--create-main-auth', self.task_id, cand, base], 'MAIN_AUTH_CREATE_FAILED', root)
         # Exactly one transport: native pinned full-SHA refspec; the pre-push hook verifies and consumes the authorization.
-        if returncode(['git', 'push', 'origin', cand + ':refs/heads/main'], root, 600) != 0:
+        # Conservative halt on push timeout (C5): returncode() raises COMMAND_TIMEOUT (not MAIN_PUSH_FAILED_*).
+        # *_REMOTE_UNCONFIRMED means not observed at probe time; the remote may finish updating later.
+        try:
+            push_rc = returncode(['git', 'push', 'origin', cand + ':refs/heads/main'], root, PUSH_TIMEOUT)
+        except Halt as exc:
+            if str(exc) != 'COMMAND_TIMEOUT':
+                raise
+            auth_suffix = 'AUTH_FILE_PRESENT' if os.path.lexists(auth) else 'AUTH_FILE_ABSENT'
+            landed = self._probe_remote_sha_after_push_timeout('refs/heads/main') == cand
+            prefix = 'MAIN_PUSH_TIMEOUT_REMOTE_LANDED_' if landed else 'MAIN_PUSH_TIMEOUT_REMOTE_UNCONFIRMED_'
+            raise Halt(prefix + auth_suffix) from None
+        if push_rc != 0:
             raise Halt('MAIN_PUSH_FAILED_' + ('AUTH_FILE_PRESENT' if os.path.lexists(auth) else 'AUTH_FILE_ABSENT'))
         if os.path.lexists(auth):
             raise Halt('MAIN_AUTH_NOT_CONSUMED')
@@ -1830,7 +1946,7 @@ def precontrol_start_guard(batch):
     # ls-remote is read-only. No fetch, ref update, checkout, branch, or control
     # file is permitted on an ambiguous, malformed, or stale remote main.
     stdout = git(root, 'ls-remote', 'origin', 'refs/heads/main',
-                 label='START_REMOTE_QUERY_FAILED', timeout=60)
+                 label='START_REMOTE_QUERY_FAILED', timeout=REMOTE_PROBE_TIMEOUT)
     fields = stdout.splitlines()
     if len(fields) != 1:
         raise Halt('START_REMOTE_QUERY_INVALID')
@@ -1848,7 +1964,7 @@ def precontrol_start_guard(batch):
 def runtime_readiness_check(root):
     # Use the interpreter which is actually running this runner, not a reselected
     # `python` command. Fixed child and bounded execution; failure is fail-closed.
-    run([PY, 'scripts/runtime_readiness.py'], 'RUNTIME_MISMATCH', root, timeout=50)
+    run([PY, 'scripts/runtime_readiness.py'], 'RUNTIME_MISMATCH', root, timeout=RUNTIME_READINESS_TIMEOUT)
 
 
 # ---------------------------------------------------------------------------
@@ -2170,7 +2286,7 @@ def _self_check_reply(batch, reply_text):
     try:
         cp = subprocess.run([PY, 'scripts/reply_check.py', '--prompt', batch.prompt_rel, '--reply', rel],
                             cwd=batch.root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, timeout=90, env=child_env())
+                            stderr=subprocess.PIPE, timeout=REPLY_SELF_CHECK_TIMEOUT, env=child_env())
     except (OSError, subprocess.TimeoutExpired):
         raise Halt('REPLY_SELF_CHECK_UNAVAILABLE') from None
     if cp.returncode not in (0, 2) or len(cp.stdout) > 16384:
@@ -2354,6 +2470,8 @@ RUN_ACTIVE_EXIT = 3
 RUN_UNRESOLVED_EXIT = 4
 RUN_RUNNER_UPDATED_EXIT = 5
 RUN_IDLE_EXIT = 6
+RUN_STEP_TIMEOUT_EXIT = 7
+RUN_TOTAL_TIMEOUT_EXIT = 8
 # The work tree must show no file change for this long before a native_preview batch may start (formerly the
 # hand-run PRESTART block C): an IDE or another tool that still writes into the tree makes the run unsafe.
 IDLE_SECONDS = 210
@@ -2485,15 +2603,113 @@ def resume_check(root, task_id):
     return 0
 
 
-def _spawn_step(root, task_id, step):
-    """Run one step exactly as a person would, in its own process, with its output on this run's output."""
-    sys.stdout.flush()
-    sys.stderr.flush()
+class StepTimeoutError(Exception):
+    """Raised when a spawned step or resumed run exceeds its outer bounded limit (C4)."""
+
+    def __init__(self, step, limit, kill_status):
+        super().__init__(step + ':' + str(kill_status))
+        self.step = step
+        self.limit = limit
+        self.kill_status = kill_status
+
+
+def _write_stream_bytes(stream, chunk, decoder=None):
+    buf = getattr(stream, 'buffer', None)
+    if buf is not None:
+        buf.write(chunk)
+        buf.flush()
+    else:
+        text = decoder.decode(chunk) if decoder is not None else chunk.decode('utf-8', errors='replace')
+        if text:
+            stream.write(text)
+            stream.flush()
+
+
+def _drain_capture_file(path, offset, stream, decoder):
+    """Read new bytes written to capture_path from offset and emit them to stream."""
     try:
-        return subprocess.run([PY, str(Path(root) / RUNNER_REL), '--task-id', task_id, step], cwd=root,
-                              stdin=subprocess.DEVNULL, env=child_env()).returncode
+        with open(path, 'rb') as fh:
+            fh.seek(offset)
+            chunk = fh.read()
     except OSError:
+        return offset
+    if chunk:
+        _write_stream_bytes(stream, chunk, decoder)
+    return offset + len(chunk)
+
+
+def _relay_stream_file(path, stop_event, stream, decoder, poll_interval, relayed_out):
+    """Tail capture_path live to stream while child runs (C1)."""
+    while not stop_event.wait(poll_interval):
+        relayed_out[0] = _drain_capture_file(path, relayed_out[0], stream, decoder)
+    relayed_out[0] = _drain_capture_file(path, relayed_out[0], stream, decoder)
+
+
+def _run_streaming_bounded(cmd, cwd, timeout, *, stream=None, poll_interval=0.05):
+    """Run cmd through bounded_process.run_bounded with live capture_path tailing (C1)."""
+    out_stream = sys.stdout if stream is None else stream
+    decoder = None if getattr(out_stream, 'buffer', None) is not None else codecs.getincrementaldecoder('utf-8')('replace')
+    with tempfile.TemporaryDirectory(prefix='hhai-step-stream-') as td:
+        capture_path = os.path.join(td, 'step.out')
+        stop_event = threading.Event()
+        relayed = [0]
+        relay = threading.Thread(
+            target=_relay_stream_file,
+            args=(capture_path, stop_event, out_stream, decoder, poll_interval, relayed),
+        )
+        relay.start()
+        try:
+            res = run_bounded(
+                cmd, cwd=cwd, timeout=timeout, env=child_env(),
+                merge_stderr=True, capture_path=capture_path,
+            )
+        finally:
+            stop_event.set()
+            relay.join()
+        if res.launch_error is None and len(res.stdout) > relayed[0]:
+            _write_stream_bytes(out_stream, res.stdout[relayed[0]:], decoder)
+        if decoder is not None:
+            rem_txt = decoder.decode(b'', final=True)
+            if rem_txt:
+                out_stream.write(rem_txt)
+                out_stream.flush()
+        return res
+
+
+def _spawn_step(root, task_id, step, timeout=None, *, stream=None, poll_interval=0.05):
+    """Run one step in a bounded process tree with live streamed output (C1/C2/C4)."""
+    limit = step_timeout_limit(step, Batch(root, task_id).spec if step == 'focused' else None) if timeout is None else timeout
+    res = _run_streaming_bounded(
+        [PY, str(Path(root) / RUNNER_REL), '--task-id', task_id, step],
+        root, limit, stream=stream, poll_interval=poll_interval,
+    )
+    if res.launch_error is not None:
         return 127
+    if res.timed_out:
+        raise StepTimeoutError(step, limit, res.kill_status)
+    return int(res.returncode)
+
+
+def _spawn_resumed_run(root, task_id, remaining_sec, outer_timeout, *, stream=None, poll_interval=0.05):
+    """Spawn the single resumed run with explicit CLI args (no env var, C7)."""
+    res = _run_streaming_bounded(
+        [PY, str(Path(root) / RUNNER_REL), '--task-id', task_id, 'run',
+         '--runner-resumed', '--run-budget-sec', f'{remaining_sec:.3f}'],
+        root, outer_timeout, stream=stream, poll_interval=poll_interval,
+    )
+    if res.launch_error is not None:
+        raise Halt('RUNNER_RESUME_LAUNCH_FAILED')
+    if res.timed_out:
+        raise StepTimeoutError('run', outer_timeout, res.kill_status)
+    return int(res.returncode)
+
+
+def _call_spawn(spawn, root, task_id, step, timeout):
+    """Pass timeout when spawn accepts it; stay compatible with legacy 3-arg test doubles."""
+    params = inspect.signature(spawn).parameters
+    if 'timeout' in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return spawn(root, task_id, step, timeout=timeout)
+    return spawn(root, task_id, step)
 
 
 def _idle_snapshot(batch):
@@ -2537,12 +2753,36 @@ def _runner_digest(root):
     return sha256_bytes((Path(root) / RUNNER_REL).read_bytes())
 
 
-def _run_loop(batch, steps, spawn, idle=_git_idle_check):
+def _is_valid_budget_sec(value):
+    return (not isinstance(value, bool) and isinstance(value, (int, float))
+            and 0 < value <= RUN_TOTAL_TIMEOUT_SECONDS)
+
+
+def _validate_resume_preconditions(batch, root):
+    """C7: --runner-resumed requires runner_update production, completed apply, and changed runner digest."""
+    spec = batch.spec
+    if spec.get('kind') != 'production' or spec.get('runner_update') is not True:
+        raise Halt('RUNNER_RESUME_INVALID')
+    control = load_control(batch)
+    if not isinstance(control, dict) or 'apply' not in (control.get('done') or []):
+        raise Halt('RUNNER_RESUME_INVALID')
+    bound = control.get('runner_sha256')
+    if not isinstance(bound, str) or not bound:
+        raise Halt('RUNNER_RESUME_INVALID')
+    try:
+        if _runner_digest(root) == bound:
+            raise Halt('RUNNER_RESUME_INVALID')
+    except OSError:
+        raise Halt('RUNNER_RESUME_INVALID') from None
+
+
+def _run_loop(batch, steps, spawn, idle=_git_idle_check, runner_resumed=False,
+              total_timeout=RUN_TOTAL_TIMEOUT_SECONDS, clock=time.monotonic):
     root, task_id = batch.root, batch.task_id
     started = False
     spawned = set()
-    # A batch that updates this very file runs its later steps with the new runner; this process still holds
-    # the old code, so it stops after the step that replaced the file and the same command is run once more.
+    deadline = clock() + total_timeout
+    # A batch that updates this file hands off once to the new runner after releasing run.lock (TD-228 / C6 / C7).
     watch = batch.spec.get('kind') == 'production' and batch.spec.get('runner_update') is True
     try:
         runner_before = _runner_digest(root) if watch else None
@@ -2566,7 +2806,11 @@ def _run_loop(batch, steps, spawn, idle=_git_idle_check):
                   flush=True)
             return RUN_UNRESOLVED_EXIT if state == 'COMPLETE' else 1
         if state == 'COMPLETE':
-            rc = spawn(root, task_id, 'timing')
+            try:
+                rc = _call_spawn(spawn, root, task_id, 'timing', step_timeout_limit('timing', batch.spec))
+            except StepTimeoutError as exc:
+                print('RUN_STOPPED STEP=timing CODE=STEP_TIMEOUT kill=' + exc.kill_status, flush=True)
+                return RUN_STEP_TIMEOUT_EXIT
             # timing exits 0 also for its EXECUTOR_REPLY_UNAVAILABLE fallback, so this line never claims PASS.
             print('RUN_END STATE=COMPLETE TIMING_RC=' + str(rc), flush=True)
             return rc
@@ -2580,12 +2824,27 @@ def _run_loop(batch, steps, spawn, idle=_git_idle_check):
             if verdict != 'GIT_IDLE_OK':
                 print('RUN_STOPPED CODE=' + verdict, flush=True)
                 return RUN_IDLE_EXIT
+        # C3: outer wall budget only decides whether to start the next step; never truncates an active step.
+        remaining = deadline - clock()
+        if remaining <= 0:
+            print('RUN_STOPPED CODE=RUN_TOTAL_TIMEOUT NEXT=' + step, flush=True)
+            return RUN_TOTAL_TIMEOUT_EXIT
         if step in spawned:
             # Whatever control says, one run never starts the same step twice.
             print('RUN_STOPPED STEP=' + step + ' CODE=STEP_REPEATED', flush=True)
             return RUN_UNRESOLVED_EXIT
         spawned.add(step)
-        rc = spawn(root, task_id, step)
+        limit = step_timeout_limit(step, batch.spec)
+        try:
+            rc = _call_spawn(spawn, root, task_id, step, limit)
+        except StepTimeoutError as exc:
+            # C4: leave control untouched so resume-check sees INTERRUPTED; emit timing once and stop.
+            print('RUN_STOPPED STEP=' + step + ' CODE=STEP_TIMEOUT kill=' + exc.kill_status, flush=True)
+            try:
+                _call_spawn(spawn, root, task_id, 'timing', step_timeout_limit('timing', batch.spec))
+            except StepTimeoutError:
+                pass
+            return RUN_STEP_TIMEOUT_EXIT
         if rc != 0:
             # The step already printed its own S1 and, through the existing halt path, the reply or its fallback.
             print('RUN_STOPPED STEP=' + step + ' RC=' + str(rc), flush=True)
@@ -2596,32 +2855,50 @@ def _run_loop(batch, steps, spawn, idle=_git_idle_check):
             moved = None
         if not isinstance(moved, dict) or step not in (moved.get('done') or []):
             print('RUN_STOPPED STEP=' + step + ' CODE=CONTROL_NOT_ADVANCED', flush=True)
-            spawn(root, task_id, 'timing')
+            try:
+                _call_spawn(spawn, root, task_id, 'timing', step_timeout_limit('timing', batch.spec))
+            except StepTimeoutError:
+                pass
             return 1
         print('RUN_STEP_DONE step=' + step, flush=True)
         if watch:
             try:
                 changed = _runner_digest(root) != runner_before
             except OSError:
-                changed = True
+                print('RUN_STOPPED CODE=RUNNER_UNREADABLE', flush=True)
+                return RUN_UNRESOLVED_EXIT
             if changed:
                 after = steps.index(step) + 1
-                print('RUN_STOPPED CODE=RUNNER_UPDATED NEXT=' + (steps[after] if after < len(steps) else 'none'),
-                      flush=True)
-                return RUN_RUNNER_UPDATED_EXIT
+                next_step = steps[after] if after < len(steps) else 'none'
+                if runner_resumed:
+                    print('RUN_STOPPED CODE=RUNNER_CHANGED_AGAIN NEXT=' + next_step, flush=True)
+                    return RUN_UNRESOLVED_EXIT
+                rem_after = deadline - clock()
+                if rem_after <= 0:
+                    print('RUN_STOPPED CODE=RUN_TOTAL_TIMEOUT NEXT=' + next_step, flush=True)
+                    return RUN_TOTAL_TIMEOUT_EXIT
+                print('RUN_RUNNER_RESUMING NEXT=' + next_step, flush=True)
+                return ('_RESUME_RUNNER', next_step, rem_after)
 
 
-def run_all(root, task_id, spawn=_spawn_step, idle=_git_idle_check):
-    """Run every remaining step in order, once, under an exclusive lock; continue from control after an interruption."""
+def run_all(root, task_id, spawn=_spawn_step, idle=_git_idle_check, *, runner_resumed=False,
+            total_timeout=RUN_TOTAL_TIMEOUT_SECONDS, resume_spawn=_spawn_resumed_run, clock=time.monotonic):
+    """Run every remaining step in order under an exclusive lock; hand off once after runner update (TD-228/TD-230)."""
     lock = None
     try:
+        if not _is_valid_budget_sec(total_timeout):
+            raise Halt('RUN_BUDGET_INVALID')
         batch = Batch(root, task_id)
         steps = derive_steps(batch.spec)
         if not steps:
             raise Halt('UNKNOWN_STEP')
+        for s in list(steps) + ['timing']:
+            step_timeout_limit(s, batch.spec)
         check_sync_client_stopped()
         if load_control(batch) is None:
             check_worktree_sync_hygiene(batch.root)
+        if runner_resumed:
+            _validate_resume_preconditions(batch, root)
         lock = _open_run_lock(batch)
     except Halt as h:
         print('RUN_REFUSED CODE=' + str(h))
@@ -2629,24 +2906,58 @@ def run_all(root, task_id, spawn=_spawn_step, idle=_git_idle_check):
     except (OSError, UnicodeDecodeError):
         print('RUN_REFUSED CODE=PROMPT_UNREADABLE')
         return RUN_REFUSED_EXIT
+
+    prev_sigterm = None
+    install_sigterm = (threading.current_thread() is threading.main_thread() and hasattr(signal, 'SIGTERM'))
+
+    def _on_sigterm(_signum, _frame):
+        raise KeyboardInterrupt
+
+    outcome = None
     try:
-        if not _lock_region(lock, True):
-            print('RUN_REFUSED CODE=RUN_ALREADY_ACTIVE')
-            return RUN_ACTIVE_EXIT
         try:
-            return _run_loop(batch, steps, spawn, idle)
-        except KeyboardInterrupt:
-            print('RUN_INTERRUPTED', flush=True)
-            return 130
+            if not _lock_region(lock, True):
+                print('RUN_REFUSED CODE=RUN_ALREADY_ACTIVE')
+                return RUN_ACTIVE_EXIT
+            if install_sigterm:
+                prev_sigterm = signal.getsignal(signal.SIGTERM)
+                signal.signal(signal.SIGTERM, _on_sigterm)
+            try:
+                outcome = _run_loop(batch, steps, spawn, idle, runner_resumed, total_timeout, clock)
+            except KeyboardInterrupt:
+                print('RUN_INTERRUPTED', flush=True)
+                return 130
+            finally:
+                _lock_region(lock, False)
         finally:
-            _lock_region(lock, False)
+            lock.close()
+
+        if isinstance(outcome, tuple) and outcome[0] == '_RESUME_RUNNER':
+            _, next_step, remaining = outcome
+            rem_steps = (steps[steps.index(next_step):] + ['timing']) if next_step != 'none' else ['timing']
+            outer_timeout = remaining + max(step_timeout_limit(s, batch.spec) for s in rem_steps)
+            try:
+                return resume_spawn(root, task_id, remaining, outer_timeout)
+            except Halt as h:
+                print('RUN_STOPPED CODE=' + str(h), flush=True)
+                return RUN_UNRESOLVED_EXIT
+            except StepTimeoutError as exc:
+                print('RUN_STOPPED STEP=run CODE=RUNNER_RESUME_TIMEOUT kill=' + exc.kill_status, flush=True)
+                return RUN_STEP_TIMEOUT_EXIT
+            except KeyboardInterrupt:
+                print('RUN_INTERRUPTED', flush=True)
+                return 130
+        return outcome
     finally:
-        lock.close()
+        if prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description='Canonical fixed-step batch runner (B-107).')
     parser.add_argument('--task-id', required=True)
+    parser.add_argument('--runner-resumed', action='store_true')
+    parser.add_argument('--run-budget-sec', default=None)
     parser.add_argument('step')
     try:
         args = parser.parse_args(argv)
@@ -2658,13 +2969,32 @@ def main(argv=None):
     if TASK_RE.fullmatch(task_id) is None:
         print('S1 TASK_ID_INVALID')
         return 2
+    if args.runner_resumed and step != 'run':
+        print('S1 USAGE')
+        return 2
+    if args.run_budget_sec is not None and not args.runner_resumed:
+        print('S1 USAGE')
+        return 2
+    budget_sec = None
+    if args.run_budget_sec is not None:
+        try:
+            budget_sec = float(args.run_budget_sec)
+        except ValueError:
+            print('S1 USAGE')
+            return 2
+        if not _is_valid_budget_sec(budget_sec):
+            print('S1 USAGE')
+            return 2
     try:
         if Path.cwd().resolve() != Path(root):
             raise Halt('WORKING_DIRECTORY_MISMATCH')
         if step == 'timing':
             return timing(root, task_id)
         if step == 'run':
-            return run_all(root, task_id)
+            if not args.runner_resumed:
+                return run_all(root, task_id)
+            return run_all(root, task_id, runner_resumed=True,
+                           total_timeout=RUN_TOTAL_TIMEOUT_SECONDS if budget_sec is None else budget_sec)
         if step == 'resume-check':
             return resume_check(root, task_id)
         batch = Batch(root, task_id)

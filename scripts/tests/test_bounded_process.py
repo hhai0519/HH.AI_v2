@@ -2081,3 +2081,104 @@ def test_td213_nb2_sweep_four_states_direct_and_run_bounded(tmp_path, monkeypatc
             is_windows=True, job_ops=ops,
         )
         assert res.returncode == 0 and res.kill_method == exp_method, format_child_output(res)
+
+
+def test_c4_run_bounded_kills_tree_on_parent_base_exception(tmp_path, monkeypatch):
+    """C4: KeyboardInterrupt/BaseException during proc.wait terminates child+grandchild tree and re-raises."""
+    # Branch 1: Win32 Job Object path calls terminate_and_verify, reaps proc, closes job, re-raises
+    events = []
+
+    class _InterruptProc:
+        pid = 5150
+        _handle = 8888
+
+        def wait(self, timeout=None):
+            raise KeyboardInterrupt("parent interrupted")
+
+        def kill(self):
+            events.append("kill")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(bp.subprocess, "Popen", lambda *a, **kw: _InterruptProc())
+        job_ops = {
+            "create": lambda **kw: (events.append("create") or 901),
+            "assign": lambda jh, ph: (events.append("assign") or True),
+            "resume": lambda pid: (events.append("resume") or True),
+            "terminate_and_verify": lambda jh, gr: (events.append(("term_job", jh, gr)) or (True, 0, True)),
+            "terminate_quick": lambda jh: events.append("term_quick"),
+            "sweep_if_active": lambda jh, gr: events.append("sweep"),
+            "close": lambda jh: events.append(("close", jh)),
+        }
+        with pytest.raises(KeyboardInterrupt, match="parent interrupted"):
+            bp.run_bounded(
+                [PY, "-c", "pass"], str(tmp_path), 10.0, grace=11, is_windows=True, job_ops=job_ops
+            )
+    assert events == ["create", "assign", "resume", ("term_job", 901, 11), "kill", ("close", 901)]
+
+    # Branch 2: custom killer path calls killer(proc, grace), reaps proc, closes out+err tempfiles, re-raises
+    custom_events = []
+    created_files = []
+    real_tmp = bp.tempfile.TemporaryFile
+
+    def _track_tmp(*a, **kw):
+        f = real_tmp(*a, **kw)
+        created_files.append(f)
+        return f
+
+    class _InterruptProc2:
+        pid = 5151
+
+        def wait(self, timeout=None):
+            raise KeyboardInterrupt("custom ki")
+
+        def kill(self):
+            custom_events.append("kill")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(bp.tempfile, "TemporaryFile", _track_tmp)
+        mp.setattr(bp.subprocess, "Popen", lambda *a, **kw: _InterruptProc2())
+        with pytest.raises(KeyboardInterrupt, match="custom ki"):
+            bp.run_bounded(
+                [PY, "-c", "pass"], str(tmp_path), 10.0, grace=12, is_windows=False,
+                killer=lambda p, g: (custom_events.append(("killer", p.pid, g)) or True),
+            )
+    assert custom_events == [("killer", 5151, 12), "kill"]
+    assert len(created_files) == 2 and all(f.closed for f in created_files)
+
+    # Branch 3: non-job default killer calls kill_tree_detail(proc, grace), reaps proc, re-raises
+    kt_events = []
+    with monkeypatch.context() as mp:
+        mp.setattr(bp.subprocess, "Popen", lambda *a, **kw: _InterruptProc2())
+        mp.setattr(bp, "kill_tree_detail", lambda p, g=30: (kt_events.append(("kt", p.pid, g)) or (True, 0)))
+        with pytest.raises(KeyboardInterrupt, match="custom ki"):
+            bp.run_bounded([PY, "-c", "pass"], str(tmp_path), 10.0, grace=13, is_windows=False)
+    assert kt_events == [("kt", 5151, 13)]
+
+    # Branch 4: real child + grandchild tree is dead after KeyboardInterrupt during wait
+    pid_file = tmp_path / "grandchild.pid"
+    real_wait = bp.subprocess.Popen.wait
+    interrupted = {"done": False}
+    seen_child = {}
+
+    def _interrupt_after_grandchild(self, timeout=None):
+        if pid_file.is_file() and pid_file.read_text(encoding="utf-8").strip().isdigit() and not interrupted["done"]:
+            seen_child["pid"] = self.pid
+            seen_child["gpid"] = int(pid_file.read_text(encoding="utf-8").strip())
+            interrupted["done"] = True
+            raise KeyboardInterrupt("stop tree")
+        return real_wait(self, timeout=timeout)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(bp.subprocess.Popen, "wait", _interrupt_after_grandchild)
+        with pytest.raises(KeyboardInterrupt, match="stop tree"):
+            bp.run_bounded(
+                [PY, "-c", TREE_CHILD, str(pid_file)], str(tmp_path), 30.0, flush_interval=0.1,
+            )
+    assert interrupted["done"] is True
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        if not alive(seen_child["pid"]) and not alive(seen_child["gpid"]):
+            break
+        time.sleep(0.1)
+    assert not alive(seen_child["pid"])
+    assert not alive(seen_child["gpid"])
