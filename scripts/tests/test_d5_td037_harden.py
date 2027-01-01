@@ -195,6 +195,7 @@ def _build_valid_d5_pack(
     out_zip = tmp_path / "pack.zip"
     ar_tree_oid = ap.affected_tests.compute_author_tree_oid(repo, base_oid, [rel_path], worktree_root=cand_work)
     ar_sel = ap.affected_tests.select_affected_tests(cand_work, [rel_path])
+    ts0, ts1 = "2026-12-31T00:00:00Z", "2026-12-31T00:00:01Z"
     ar_doc = ap.affected_tests.build_affected_receipt(
         base_oid=base_oid,
         author_tree_oid=ar_tree_oid,
@@ -209,14 +210,30 @@ def _build_valid_d5_pack(
             "failures": 0,
             "errors": 0,
             "skipped": 0,
+            "started_at_utc": ts0,
+            "ended_at_utc": ts1,
+            "last_failed_load_status": "NOT_CONFIGURED",
+            "extra_last_failed": [],
+            "stages": [
+                {"name": "ast_guards", "order": 1, "files_or_nodeids": list(ap.affected_tests.ALL_AST_GUARD_NODEIDS), "started_at_utc": ts0, "ended_at_utc": ts0, "elapsed_sec": 0.0, "status": "PASS", "rc": 0},
+                {"name": "changed_and_last_failed", "order": 2, "files_or_nodeids": [], "started_at_utc": ts0, "ended_at_utc": ts0, "elapsed_sec": 0.0, "status": "PASS", "rc": 0},
+                {"name": "remaining_affected", "order": 3, "files_or_nodeids": list(ar_sel["selected_files"]), "started_at_utc": ts0, "ended_at_utc": ts1, "elapsed_sec": 0.0, "status": "PASS", "rc": 0},
+            ],
         },
     )
     ar_p = ap.affected_tests.write_affected_receipt(tmp_path / "affected-receipt.json", ar_doc)
+    mg_p = tmp_path / "mutate_gate_receipt.json"
+    if ap.extract_mutatable_py_from_patch(patch_p, [rel_path]):
+        ok_env = {"status": "VERIFIED", "rc": 0, "full_run": True, "survived": 0, "caught_timeout": 0, "content_canonical_sha256": "a" * 64}
+        mg_doc = {"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "status": "PASS", "base_oid": base_oid, "author_tree_oid": ar_tree_oid, "host_dso_result": ok_env, "docker_dso_result": ok_env, "host_ended_at_utc": ts0, "docker_ended_at_utc": ts0}
+    else:
+        mg_doc = {"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "status": "NOT_REQUIRED", "base_oid": base_oid, "author_tree_oid": ar_tree_oid}
+    mg_p.write_text(json.dumps(mg_doc), encoding="utf-8", newline="\n")
     args = [
         "dso-pack", "--repo", str(repo), "--base", base_oid, "--task-id", task_id,
         "--stage-dir", str(stage), "--out-zip", str(out_zip),
         "--patch", str(patch_p), "--definition", str(defn_p),
-        "--affected-receipt", str(ar_p),
+        "--affected-receipt", str(ar_p), "--mutate-gate-receipt", str(mg_p),
         "--zip-entry-time", "taiwan",
     ]
     if rel_path.startswith("scripts/"):
@@ -770,7 +787,7 @@ def test_fast_unit_td172_drive_norm_matrix_12_and_c3_whitelist(tmp_path: Path, m
     newer_f = diag_cdir / f"{'3' * 64}.json"
     newer_raw = (json.dumps({"payload": {"base_tree_oid": t_oid, "runtime_env_summary": {"python_version": "3.12.0"}}}) + "\n").encode("utf-8")
     newer_f.write_bytes(newer_raw)
-    now_s = time.time()
+    now_s = 1767091200.0
     os.utime(older_f, (now_s - 20, now_s - 20))
     os.utime(newer_f, (now_s - 10, now_s - 10))
     os.utime(wrong_oid_f, (now_s + 50, now_s + 50))

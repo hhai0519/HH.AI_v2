@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 import collections
 import concurrent.futures
+from datetime import datetime, timezone
 import hashlib
 import json
 import math
@@ -36,10 +37,50 @@ DEFAULT_TIMEOUT_CAP_SEC = 3300.0
 DEFAULT_FULL_TIMEOUT_CAP_SEC = 3300.0
 DEFAULT_AFFECTED_TIMEOUT_SEC = DEFAULT_TIMEOUT_CAP_SEC
 _SCHEMA_VERSION = 1
-RECEIPT_SCHEMA_VERSION = 1
+RECEIPT_SCHEMA_VERSION = 2
+LAST_FAILED_SCHEMA_VERSION = 1
+STAGE_NAMES = ("ast_guards", "changed_and_last_failed", "remaining_affected")
 RECEIPT_FILENAME = "affected-receipt.json"
 WINEMU_RECEIPT_FILENAME = "winemu-candidate-receipt.json"
 GENERATED_PATHS = ("docs/fingerprints/exec-latest.json", "docs/governance/execution-record.json")
+FULL_REPO_AST_GUARD_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
+    (
+        "gate_runner_ast",
+        "scripts/tests/test_gate_runner.py",
+        (
+            "scripts/tests/test_gate_runner.py::test_g3_f_r3_tree_signal_deadline_guard",
+            "scripts/tests/test_gate_runner.py::test_g3_f_r3_tree_signal_deadline_guard_mutations",
+            "scripts/tests/test_gate_runner.py::test_g7_b3a2_encoded_exit_code_guard_catches_the_real_s1_writing_and_its_variants",
+            "scripts/tests/test_gate_runner.py::test_g7_b3a2_encoded_wrapper_guard_covers_keyword_only_cmd_and_string_claims",
+        ),
+    ),
+    (
+        "child_pytest_ast",
+        "scripts/tests/test_child_pytest_helper.py",
+        (
+            "scripts/tests/test_child_pytest_helper.py::test_fast_unit_ast_guards_reject_real_r2_patterns",
+            "scripts/tests/test_child_pytest_helper.py::test_fast_unit_ast_guard_no_new_direct_subprocess_m_pytest",
+            "scripts/tests/test_child_pytest_helper.py::test_fast_unit_ast_guard_no_new_bare_returncode_asserts",
+            "scripts/tests/test_child_pytest_helper.py::test_fast_unit_ast_guard_no_real_clock_in_tests",
+        ),
+    ),
+    (
+        "gov_literal_ast",
+        "scripts/tests/test_td190_td191_affected_fast.py",
+        (
+            "scripts/tests/test_td190_td191_affected_fast.py::test_a3_a4_ast_literal_count_guard_and_real_repo_clean",
+        ),
+    ),
+    (
+        "ps1_pure_ascii",
+        "scripts/tests/test_channel_gateway_core.py",
+        (
+            "scripts/tests/test_channel_gateway_core.py::test_gateway_powershell_scripts_are_pure_ascii",
+        ),
+    ),
+)
+ALL_AST_GUARD_NODEIDS: tuple[str, ...] = tuple(n for _, _, ns in FULL_REPO_AST_GUARD_SPECS for n in ns)
+_ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _GENERATED_SET = frozenset(GENERATED_PATHS)
 _HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -520,6 +561,49 @@ def _write_json_receipt(path: str | Path, receipt: dict[str, Any]) -> Path:
     return out_p
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _parse_utc_iso(val: Any) -> datetime | None:
+    if not isinstance(val, str) or not _ISO_UTC_RE.fullmatch(val):
+        return None
+    try:
+        return datetime.strptime(val, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def load_last_failed_tests(path: str | Path | None, *, repo_root: Path | None = None) -> tuple[list[str], str]:
+    """Load persisted last-failed test files fail-closed."""
+    if path is None:
+        return [], "NOT_CONFIGURED"
+    lp = Path(path)
+    if not lp.exists():
+        return [], "NOT_PRESENT"
+    try:
+        doc = json.loads(lp.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise AffectedSelectError("LAST_FAILED_FILE_INVALID", str(exc)) from exc
+    raw = doc.get("failed_files") if isinstance(doc, dict) and doc.get("schema_version") == LAST_FAILED_SCHEMA_VERSION else None
+    if not isinstance(raw, list) or not all(isinstance(x, str) and re.fullmatch(r"scripts/tests/test_[^/]+\.py", x) for x in raw):
+        raise AffectedSelectError("LAST_FAILED_FILE_INVALID", "schema")
+    return sorted({x for x in raw if repo_root is None or (repo_root / x).is_file()}), "LOADED"
+
+
+def save_last_failed_tests(path: str | Path | None, failed_files: list[str], *, task_id: str | None = None, updated_at_utc: str | None = None) -> None:
+    """Atomically persist failed test files for next run's Stage 2 prioritization."""
+    if path is None:
+        return
+    lp = Path(path)
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps({"schema_version": LAST_FAILED_SCHEMA_VERSION, "task_id": task_id, "updated_at_utc": updated_at_utc or _utc_now_iso(), "failed_files": sorted(set(failed_files))}, ensure_ascii=False, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix="lf-", suffix=".tmp", dir=str(lp.parent))
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(raw)
+    os.replace(tmp_name, lp)
+
+
 def build_affected_receipt(*, base_oid: str, author_tree_oid: str, author_paths: list[str], result: dict[str, Any], author_patch_sha256: str | None = None) -> dict[str, Any]:
     norm = normalize_author_paths(author_paths)
     return {
@@ -528,6 +612,11 @@ def build_affected_receipt(*, base_oid: str, author_tree_oid: str, author_paths:
         "base_oid": base_oid, "author_tree_oid": author_tree_oid,
         "author_patch_sha256": author_patch_sha256,
         "author_paths": norm, "changed_paths_sha256": changed_paths_sha256(norm),
+        "started_at_utc": result.get("started_at_utc", _utc_now_iso()),
+        "ended_at_utc": result.get("ended_at_utc", _utc_now_iso()),
+        "last_failed_load_status": result.get("last_failed_load_status", "NOT_CONFIGURED"),
+        "extra_last_failed": list(result.get("extra_last_failed", [])),
+        "stages": list(result.get("stages", [])),
         "selected_files": list(result.get("selected_files", [])), "executed_files": list(result.get("executed_files", [])),
         "groups": list(result.get("groups", [])), "tests_total": int(result.get("tests_total", 0)),
         "failures": int(result.get("failures", 0)), "errors": int(result.get("errors", 0)),
@@ -544,6 +633,42 @@ write_winemu_receipt = _write_json_receipt
 
 def _is_zero_int(value: Any) -> bool:
     return type(value) is int and value == 0
+
+
+def _check_ts_pair(start: Any, end: Any, label: str) -> None:
+    t0, t1 = _parse_utc_iso(start), _parse_utc_iso(end)
+    if t0 is None or t1 is None or t1 < t0:
+        raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", label)
+
+
+def _verify_stages_v2(doc: dict[str, Any], *, sel_files: list[str], scope: str) -> None:
+    _check_ts_pair(doc.get("started_at_utc"), doc.get("ended_at_utc"), "timestamps")
+    extra_lf, stages = doc.get("extra_last_failed"), doc.get("stages")
+    if doc.get("last_failed_load_status") not in ("NOT_CONFIGURED", "NOT_PRESENT", "LOADED"):
+        raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "last_failed_load_status")
+    if not isinstance(extra_lf, list) or len(extra_lf) != len(set(extra_lf)) or not all(isinstance(x, str) for x in extra_lf):
+        raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "extra_last_failed")
+    if not isinstance(stages, list) or len(stages) != 3:
+        raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "stages")
+    sel_set, extra_set = set(sel_files), set(extra_lf)
+    if sel_set & extra_set:
+        raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "extra_last_failed_overlap")
+    for idx, (st, want_name) in enumerate(zip(stages, STAGE_NAMES), 1):
+        if not isinstance(st, dict) or (st.get("name"), st.get("order"), st.get("status"), type(st.get("rc")) is int, st.get("rc")) != (want_name, idx, "PASS", True, 0):
+            raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", f"stage_{idx}")
+        items = st.get("files_or_nodeids")
+        if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+            raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", f"stage_{idx}_items")
+        _check_ts_pair(st.get("started_at_utc"), st.get("ended_at_utc"), f"stage_{idx}_ts")
+    s1, s2, s3 = (set(st["files_or_nodeids"]) for st in stages)
+    if not set(ALL_AST_GUARD_NODEIDS).issubset(s1):
+        raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "stage_1_ast_guards")
+    if scope == "NO_EFFECT":
+        if s2 | s3 | extra_set:
+            raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "no_effect_stage_nonempty")
+        return
+    if not extra_set.issubset(s2) or ((s2 - extra_set) ^ s3) != sel_set:
+        raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "stage2_stage3_partition")
 
 
 def verify_affected_receipt(
@@ -570,6 +695,7 @@ def verify_affected_receipt(
             raise AffectedSelectError("AFFECTED_RECEIPT_SCOPE_MISMATCH", f"{scope}!={sel['scope']}")
         if sorted(sel_files) != sorted(sel["selected_files"]):
             raise AffectedSelectError("AFFECTED_RECEIPT_SELECTED_MISMATCH", str(len(sel_files)))
+    _verify_stages_v2(doc, sel_files=sel_files, scope=scope)
     groups = doc.get("groups")
     if not isinstance(groups, list) or not all(isinstance(g, dict) for g in groups):
         raise AffectedSelectError("AFFECTED_RECEIPT_INVALID", "groups")
@@ -637,6 +763,8 @@ def verify_winemu_receipt(receipt_path: str | Path, *, expected_base_oid: str, e
 _EMPTY_RUN_OUT: dict[str, Any] = {
     "status": "FAIL", "scope": "UNKNOWN", "reason_code": "", "escalation_reason": None,
     "rc": 0, "timed_out": False, "selected_files": [], "executed_files": [], "groups": [],
+    "stages": [], "extra_last_failed": [], "last_failed_load_status": "NOT_CONFIGURED",
+    "started_at_utc": "", "ended_at_utc": "",
     "tests_total": 0, "failures": 0, "errors": 0, "skipped": 0,
     "estimated_sec": None, "timeout_sec": 0.0, "elapsed_sec": 0.0, "workers": 0,
     "uncalibrated_default_sec": None, "uncalibrated_count": 0, "cleanup_error": None,
@@ -646,6 +774,97 @@ _EMPTY_GMETA: dict[str, Any] = {"name": "", "files": [], "rc": None, "sec": 0.0,
 
 def _make_run_out(**over: Any) -> dict[str, Any]:
     return {**_EMPTY_RUN_OUT, "selected_files": [], "executed_files": [], "groups": [], **over}
+
+
+def _make_stage_rec(name: str, order: int, items: list[str], started_at: str, ended_at: str, elapsed_sec: float, status: str, rc: int | None) -> dict[str, Any]:
+    return {
+        "name": name, "order": order, "files_or_nodeids": list(items),
+        "started_at_utc": started_at, "ended_at_utc": ended_at,
+        "elapsed_sec": round(float(elapsed_sec), 3), "status": status, "rc": rc,
+    }
+
+
+def _run_stage1_ast_guards(root: Path, *, py_exe: str, temp_dir: Path, timeout_sec: float) -> tuple[dict[str, Any], bytes]:
+    s_iso, s_t0 = _utc_now_iso(), time.monotonic()
+    nodeids = [n for _, rf, ns in FULL_REPO_AST_GUARD_SPECS if (root / rf).is_file() for n in ns]
+    if not nodeids:
+        return _make_stage_rec("ast_guards", 1, [], s_iso, _utc_now_iso(), 0.0, "PASS", 0), b""
+    gd = temp_dir / "s1"
+    gd.mkdir(parents=True, exist_ok=True)
+    flags = ["-p", "no:cacheprovider", "-q", "--basetemp", str(gd / "bt")]
+    env = {**{k: v for k, v in os.environ.items() if k.upper() not in SCRUB_ENV_KEYS}, "PYTHONDONTWRITEBYTECODE": "1", "TEMP": str(gd), "TMP": str(gd), "PYTHONPYCACHEPREFIX": str(gd / "pyc")}
+    r = bounded_process.run_bounded([py_exe, "-m", "pytest", *flags, *gate4_groups.output_form_args(flags), *nodeids], str(root), max(1.0, timeout_sec), env=env, merge_stderr=True)
+    rc = TIMEOUT_RC if r.timed_out else (LAUNCH_ERR_RC if r.launch_error is not None else int(r.returncode))
+    return _make_stage_rec("ast_guards", 1, nodeids, s_iso, _utc_now_iso(), time.monotonic() - s_t0, "PASS" if rc == 0 else "FAIL", rc), f"\n=== STAGE 1 rc={rc} ===\n".encode("utf-8") + (r.stdout or b"")
+
+
+def _run_job_batch(
+    root: Path,
+    jobs: list[tuple[str, list[str]]],
+    *,
+    py_exe: str,
+    td: Path,
+    tag: str,
+    eff_timeout: float,
+    t_start: float,
+    workers: int,
+    par_from: int = 0,
+) -> dict[str, Any]:
+    g_res: dict[str, tuple[Any, Path, float]] = {}
+    def _one(name: str, files: list[str]) -> tuple[str, Any, Path, float]:
+        gd = td / f"{tag}_{name}"
+        gd.mkdir(parents=True, exist_ok=True)
+        jp = gd / f"{name}.xml"
+        cmd, env = build_affected_pytest_cmd_and_env(py_exe, files, temp_dir=gd, junit_path=jp)
+        gt0 = time.monotonic()
+        return name, bounded_process.run_bounded(cmd, str(root), max(1.0, eff_timeout - (gt0 - t_start)), env=env, merge_stderr=True), jp, round(time.monotonic() - gt0, 3)
+
+    for name, files in jobs[:par_from]:
+        k, r, jp, sec = _one(name, files)
+        g_res[k] = (r, jp, sec)
+    par = jobs[par_from:]
+    if par and all(not r.timed_out and r.launch_error is None and r.returncode == 0 for r, _, _ in g_res.values()):
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(par), workers))) as pool:
+            for fut in concurrent.futures.as_completed([pool.submit(_one, n, f) for n, f in par]):
+                k, r, jp, sec = fut.result()
+                g_res[k] = (r, jp, sec)
+    status, reason, rc, timed_out = "PASS", "OK", 0, False
+    totals = dict.fromkeys(("tests", "failures", "errors", "skipped"), 0)
+    keys, exec_f, meta, failed, logs = set(), set(), [], set(), []
+    for name, files in jobs:
+        gm = {**_EMPTY_GMETA, "name": name, "files": files}
+        if name not in g_res:
+            meta.append({**gm, "skip_reason": "AFFECTED_GROUP_SKIPPED_AFTER_FAILURE"})
+            continue
+        r, jp, sec = g_res[name]
+        gm["sec"], gm["rc"] = sec, r.returncode
+        logs.append(f"\n=== GROUP {tag}:{name} rc={r.returncode} sec={sec} ===\n".encode("utf-8") + (r.stdout or b""))
+        err: tuple[str, int] | None = None
+        if r.timed_out or r.launch_error is not None:
+            timed_out = timed_out or r.timed_out
+            gm["rc"] = TIMEOUT_RC if r.timed_out else LAUNCH_ERR_RC
+            err = ("AFFECTED_TESTS_TIMEOUT" if r.timed_out else "AFFECTED_TESTS_LAUNCH_ERROR", gm["rc"])
+        else:
+            try:
+                parsed = parse_and_check_junit_strict(jp, files)
+            except AffectedSelectError as exc:
+                err = (exc.code, r.returncode or 1)
+            else:
+                if keys & parsed["case_keys"]:
+                    err = ("JUNIT_DUPLICATE_ACROSS_GROUPS", 1)
+                elif r.returncode != 0 or parsed["failures"] or parsed["errors"]:
+                    err = ("AFFECTED_TESTS_FAILED", r.returncode or 1)
+                keys.update(parsed["case_keys"])
+                exec_f.update(parsed["file_counts"])
+                for k in totals:
+                    totals[k] += parsed[k]
+                gm.update({k: parsed[k] for k in ("tests", "failures", "errors")})
+        if err:
+            failed.update(files)
+            if status == "PASS":
+                status, reason, rc = "FAIL", err[0], err[1]
+        meta.append(gm)
+    return {"status": status, "reason": reason, "rc": rc, "timed_out": timed_out, "totals": totals, "keys": keys, "exec_f": exec_f, "meta": meta, "failed": failed, "logs": logs}
 
 
 def run_affected_tests(
@@ -665,96 +884,96 @@ def run_affected_tests(
     author_tree_oid: str | None = None,
     receipt_path: str | Path | None = None,
     author_patch_sha256: str | None = None,
+    last_failed_path: str | Path | None = None,
+    task_id: str | None = None,
 ) -> dict[str, Any]:
     if timeout is not None and (isinstance(timeout, bool) or not math.isfinite(float(timeout)) or float(timeout) <= 0.0):
         raise ValueError(f"timeout must be finite > 0, got {timeout}")
-    t_start, root, norm_paths = time.monotonic(), Path(repo_root), normalize_author_paths(changed_paths)
+    started_iso, t_start, root, norm_paths = _utc_now_iso(), time.monotonic(), Path(repo_root), normalize_author_paths(changed_paths)
     try:
         sel = select_affected_tests(root, norm_paths)
+        last_failed, lf_status = load_last_failed_tests(last_failed_path, repo_root=root)
+        scope, sel_files = sel["scope"], list(sel["selected_files"])
+        est = {"estimated_sec": 0.0, "uncalibrated_default_sec": 0.0, "uncalibrated_count": 0} if scope == "NO_EFFECT" else estimate_affected_duration_sec(root, sel_files)
+        timings_map = {} if scope == "NO_EFFECT" else gate4_groups.load_timings(str(root / "scripts" / "gate4_timings.json"))[0]
     except AffectedSelectError as exc:
-        return _make_run_out(reason_code=exc.code, rc=SELECT_ERR_RC, elapsed_sec=round(time.monotonic() - t_start, 3))
-    scope = sel["scope"]
-    if scope == "NO_EFFECT":
-        eff_timeout = float(timeout) if timeout is not None else compute_dynamic_timeout_sec(0.0, scope=scope, factor=timeout_factor, constant_sec=timeout_constant_sec, cap_sec=timeout_cap_sec)
-        out = _make_run_out(status="PASS", scope="NO_EFFECT", reason_code="NO_EFFECT", estimated_sec=0.0, timeout_sec=eff_timeout, elapsed_sec=round(time.monotonic() - t_start, 3), uncalibrated_default_sec=0.0)
-        if receipt_path is not None and base_oid and author_tree_oid:
-            write_affected_receipt(receipt_path, build_affected_receipt(base_oid=base_oid, author_tree_oid=author_tree_oid, author_paths=norm_paths, result=out, author_patch_sha256=author_patch_sha256))
-        return out
-    try:
-        est = estimate_affected_duration_sec(root, sel["selected_files"])
-        timings_map = gate4_groups.load_timings(str(root / "scripts" / "gate4_timings.json"))[0]
-    except AffectedSelectError as exc:
-        return _make_run_out(reason_code=exc.code, rc=SELECT_ERR_RC, elapsed_sec=round(time.monotonic() - t_start, 3))
+        return _make_run_out(reason_code=exc.code, rc=SELECT_ERR_RC, started_at_utc=started_iso, ended_at_utc=_utc_now_iso(), elapsed_sec=round(time.monotonic() - t_start, 3))
+
     eff_timeout = float(timeout) if timeout is not None else compute_dynamic_timeout_sec(est["estimated_sec"], scope=scope, factor=timeout_factor, constant_sec=timeout_constant_sec, cap_sec=timeout_cap_sec)
+    eff_workers = 0 if scope == "NO_EFFECT" else max(1, gate4_groups.group_count(os.cpu_count() if cpu_count is None else cpu_count))
+    sel_set, py_bin = set(sel_files), py_exe or sys.executable
+    extra_lf: list[str] = []
+    s2_sel: list[str] = []
+    s2_all: list[str] = []
+    s3_files: list[str] = []
+    if scope != "NO_EFFECT":
+        extra_lf = sorted(p for p in last_failed if p not in sel_set)
+        s2_sel = sorted((set(norm_paths) | set(last_failed)) & sel_set)
+        s2_all = sorted(set(s2_sel) | set(extra_lf))
+        s3_files = sorted(sel_set - set(s2_sel))
 
-    n_groups = gate4_groups.group_count(os.cpu_count() if cpu_count is None else cpu_count)
-    eff_workers = max(1, n_groups)
-    phase1, groups, _loads = gate4_groups.plan_groups(sel["selected_files"], timings_map, eff_workers, sequential=gate4_groups.SEQUENTIAL_FILES)
-    seq_jobs = [("seq", phase1)] if phase1 else []
-    par_jobs = [(f"g{i}", g) for i, g in enumerate(groups, 1) if g]
-    cleanup_error: str | None = None
-    primary_exc: BaseException | None = None
-    td = Path(tempfile.mkdtemp(prefix="hhai-af-", dir=temp_parent))
-    g_res: dict[str, tuple[Any, Path, float]] = {}
-    logs: list[bytes] = []
+    td, cleanup_error, primary_exc = Path(tempfile.mkdtemp(prefix="hhai-af-", dir=temp_parent)), None, None
+    status, reason, rc, timed_out = "PASS", ("NO_EFFECT" if scope == "NO_EFFECT" else "OK"), 0, False
+    totals = dict.fromkeys(("tests", "failures", "errors", "skipped"), 0)
+    exec_f, all_gm, keys, failed, logs, stages = set(), [], set(), set(), [], []
     try:
-        def _run_one(name: str, files: list[str]) -> tuple[str, Any, Path, float]:
-            gd = td / name
-            gd.mkdir(parents=True, exist_ok=True)
-            jp = gd / f"{name}.xml"
-            cmd, env = build_affected_pytest_cmd_and_env(py_exe or sys.executable, files, temp_dir=gd, junit_path=jp)
-            gt0 = time.monotonic()
-            res = bounded_process.run_bounded(cmd, str(root), max(1.0, eff_timeout - (gt0 - t_start)), env=env, merge_stderr=True)
-            return name, res, jp, round(time.monotonic() - gt0, 3)
-
-        for name, files in seq_jobs:
-            k, res, jp, sec = _run_one(name, files)
-            g_res[k] = (res, jp, sec)
-        if par_jobs and all(not r.timed_out and r.launch_error is None and r.returncode == 0 for r, _, _ in g_res.values()):
-            with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(len(par_jobs), eff_workers))) as pool:
-                for fut in concurrent.futures.as_completed([pool.submit(_run_one, n, f) for n, f in par_jobs]):
-                    k, res, jp, sec = fut.result()
-                    g_res[k] = (res, jp, sec)
-
-        status, reason, rc, timed_out = "PASS", "OK", 0, False
-        totals = dict.fromkeys(("tests", "failures", "errors", "skipped"), 0)
-        seen_keys, exec_files, g_meta = set(), set(), []
-        for name, files in seq_jobs + par_jobs:
-            gm = {**_EMPTY_GMETA, "name": name, "files": files}
-            g_err: tuple[str, int] | None = None
-            if name not in g_res:
-                g_meta.append({**gm, "skip_reason": "AFFECTED_GROUP_SKIPPED_AFTER_FAILURE"})
-                continue
-            else:
-                res, jp, sec = g_res[name]
-                gm["sec"], gm["rc"] = sec, res.returncode
-                logs.append(f"\n=== GROUP {name} rc={res.returncode} sec={sec} ===\n".encode("utf-8") + (res.stdout or b""))
-                if res.timed_out or res.launch_error is not None:
-                    timed_out = timed_out or res.timed_out
-                    gm["rc"] = TIMEOUT_RC if res.timed_out else LAUNCH_ERR_RC
-                    g_err = ("AFFECTED_TESTS_TIMEOUT", TIMEOUT_RC) if res.timed_out else ("AFFECTED_TESTS_LAUNCH_ERROR", LAUNCH_ERR_RC)
-                else:
-                    try:
-                        parsed = parse_and_check_junit_strict(jp, files)
-                    except AffectedSelectError as exc:
-                        g_err = (exc.code, res.returncode or 1)
-                    else:
-                        if seen_keys & parsed["case_keys"]:
-                            g_err = ("JUNIT_DUPLICATE_ACROSS_GROUPS", 1)
-                        elif res.returncode != 0 or parsed["failures"] or parsed["errors"]:
-                            g_err = ("AFFECTED_TESTS_FAILED", res.returncode or 1)
-                        seen_keys.update(parsed["case_keys"])
-                        exec_files.update(parsed["file_counts"])
-                        for k in totals:
-                            totals[k] += parsed[k]
-                        gm.update({k: parsed[k] for k in ("tests", "failures", "errors")})
-            if g_err and status == "PASS":
-                status, reason, rc = "FAIL", g_err[0], g_err[1]
-            g_meta.append(gm)
-        if status == "PASS" and (sorted(exec_files) != sorted(sel["selected_files"]) or totals["tests"] <= 0):
-            status, reason, rc = "FAIL", "JUNIT_COVERAGE_INCOMPLETE", 1
-        elif status == "PASS" and totals["skipped"] >= totals["tests"]:
-            status, reason, rc = "FAIL", "AFFECTED_TESTS_ALL_SKIPPED", 1
+        s1, s1_log = _run_stage1_ast_guards(root, py_exe=py_bin, temp_dir=td, timeout_sec=eff_timeout)
+        stages.append(s1)
+        logs.append(s1_log)
+        if s1["status"] != "PASS":
+            status, reason, rc = "FAIL", "AST_GUARDS_FAILED", s1["rc"]
+        elif scope != "NO_EFFECT":
+            p1, grp, _ = gate4_groups.plan_groups(s3_files, timings_map, eff_workers, sequential=gate4_groups.SEQUENTIAL_FILES)
+            def _s2_jobs(tag: str, fls: list[str]) -> list[tuple[str, list[str]]]:
+                seq_f = [f for f in fls if f in gate4_groups.SEQUENTIAL_FILES]
+                par_f = [f for f in fls if f not in gate4_groups.SEQUENTIAL_FILES]
+                return [(f"{tag}seq{i}", [f]) for i, f in enumerate(seq_f, 1)] + ([(f"{tag}par", par_f)] if par_f else [])
+            s2_sel_jobs = _s2_jobs("sel_", s2_sel)
+            s2_ext_jobs = _s2_jobs("ext_", extra_lf)
+            s2_sel_pfrom = sum(1 for f in s2_sel if f in gate4_groups.SEQUENTIAL_FILES)
+            s2_ext_pfrom = sum(1 for f in extra_lf if f in gate4_groups.SEQUENTIAL_FILES)
+            si2, st2 = _utc_now_iso(), time.monotonic()
+            s2_st, s2_rc = "PASS", 0
+            for sub_jobs, sub_pfrom, in_sel in ((s2_sel_jobs, s2_sel_pfrom, True), (s2_ext_jobs, s2_ext_pfrom, False)):
+                if not sub_jobs or status != "PASS":
+                    continue
+                br = _run_job_batch(root, sub_jobs, py_exe=py_bin, td=td, tag="s2", eff_timeout=eff_timeout, t_start=t_start, workers=1, par_from=sub_pfrom)
+                logs.extend(br["logs"])
+                timed_out = br["timed_out"]
+                if keys & br["keys"]:
+                    br.update(status="FAIL", reason="JUNIT_DUPLICATE_ACROSS_GROUPS", rc=1)
+                keys.update(br["keys"])
+                failed.update(br["failed"])
+                if in_sel:
+                    exec_f.update(br["exec_f"])
+                    all_gm.extend({**gm, "name": f"s2_{gm['name']}"} for gm in br["meta"])
+                    for k in ("tests", "failures", "errors", "skipped"):
+                        totals[k] += br["totals"][k]
+                if br["status"] != "PASS":
+                    status, reason, rc, s2_st, s2_rc = "FAIL", br["reason"], br["rc"], br["status"], br["rc"]
+            stages.append(_make_stage_rec("changed_and_last_failed", 2, s2_all, si2, _utc_now_iso(), time.monotonic() - st2, s2_st, s2_rc))
+            if status == "PASS":
+                si3, st3 = _utc_now_iso(), time.monotonic()
+                s3_jobs = ([("seq", p1)] if p1 else []) + [(f"g{i}", g) for i, g in enumerate(grp, 1) if g]
+                if s3_jobs:
+                    br = _run_job_batch(root, s3_jobs, py_exe=py_bin, td=td, tag="s3", eff_timeout=eff_timeout, t_start=t_start, workers=eff_workers, par_from=int(bool(p1)))
+                    logs.extend(br["logs"])
+                    timed_out = br["timed_out"]
+                    if keys & br["keys"]:
+                        br.update(status="FAIL", reason="JUNIT_DUPLICATE_ACROSS_GROUPS", rc=1)
+                    exec_f.update(br["exec_f"])
+                    all_gm.extend(br["meta"])
+                    for k in ("tests", "failures", "errors", "skipped"):
+                        totals[k] += br["totals"][k]
+                    failed.update(br["failed"])
+                    if br["status"] != "PASS":
+                        status, reason, rc = "FAIL", br["reason"], br["rc"]
+                    stages.append(_make_stage_rec("remaining_affected", 3, s3_files, si3, _utc_now_iso(), time.monotonic() - st3, br["status"], br["rc"]))
+        t_pad = _utc_now_iso()
+        pad_st, pad_rc = ("PASS", 0) if status == "PASS" else ("NOT_RUN", None)
+        stages.extend(_make_stage_rec(n, i, it, t_pad, t_pad, 0.0, pad_st, pad_rc) for i, n, it in ((2, "changed_and_last_failed", s2_all), (3, "remaining_affected", s3_files)) if len(stages) < i)
+        if scope != "NO_EFFECT" and status == "PASS" and (sorted(exec_f) != sorted(sel_files) or totals["skipped"] >= totals["tests"]):
+            status, reason, rc = "FAIL", ("AFFECTED_TESTS_ALL_SKIPPED" if totals["skipped"] >= totals["tests"] and totals["tests"] > 0 else "JUNIT_COVERAGE_INCOMPLETE"), 1
     except BaseException as exc:
         primary_exc = exc
         raise
@@ -769,13 +988,17 @@ def run_affected_tests(
         lp = Path(log_path)
         lp.parent.mkdir(parents=True, exist_ok=True)
         lp.write_bytes(b"".join(logs))
+    ended_iso = _utc_now_iso()
+    if status == "PASS" or failed:
+        save_last_failed_tests(last_failed_path, sorted(failed), task_id=task_id, updated_at_utc=ended_iso)
     out = _make_run_out(
         status=status, scope=scope, reason_code=reason, escalation_reason=sel.get("escalation_reason"),
-        rc=rc, timed_out=timed_out, selected_files=sel["selected_files"], executed_files=sorted(exec_files),
-        groups=g_meta, tests_total=totals["tests"], **{k: totals[k] for k in ("failures", "errors", "skipped")},
+        rc=rc, timed_out=timed_out, selected_files=sel_files, executed_files=sorted(exec_f),
+        groups=all_gm, stages=stages, extra_last_failed=extra_lf, last_failed_load_status=lf_status,
+        started_at_utc=started_iso, ended_at_utc=ended_iso,
+        tests_total=totals["tests"], **{k: totals[k] for k in ("failures", "errors", "skipped")},
         estimated_sec=est["estimated_sec"], timeout_sec=eff_timeout, elapsed_sec=round(time.monotonic() - t_start, 3),
-        workers=eff_workers,
-        uncalibrated_default_sec=est["uncalibrated_default_sec"], uncalibrated_count=est["uncalibrated_count"],
+        workers=eff_workers, uncalibrated_default_sec=est["uncalibrated_default_sec"], uncalibrated_count=est["uncalibrated_count"],
         cleanup_error=cleanup_error,
     )
     if status == "PASS" and receipt_path is not None and base_oid and author_tree_oid:

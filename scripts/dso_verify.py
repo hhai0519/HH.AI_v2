@@ -1168,7 +1168,12 @@ def verify_pack(
                 ))
                 return _finish()
             m_reason = str(m_doc.get("summary", {}).get("reason") or "MUTATE_ERROR")
-            if m_res.returncode == 0:
+            caught_timeout_cnt = (m_doc.get("summary") or {}).get("caught_timeout", 0)
+            if type(caught_timeout_cnt) is not int or caught_timeout_cnt < 0:
+                checks.append(_make_check("diff_ast_mutate", "FAIL", "MUTANTS_CAUGHT_TIMEOUT", clock() - t0, {"caught_timeout": caught_timeout_cnt}))
+            elif caught_timeout_cnt > 0:
+                checks.append(_make_check("diff_ast_mutate", "FAIL", "MUTANTS_CAUGHT_TIMEOUT", clock() - t0, {"caught_timeout": caught_timeout_cnt, "survived": len(survived_list)}))
+            elif m_res.returncode == 0:
                 checks.append(_make_check("diff_ast_mutate", "PASS", m_reason, clock() - t0, {"total": m_doc["summary"]["total"]}))
             elif m_res.returncode == 1:
                 checks.append(_make_check("diff_ast_mutate", "FAIL", m_reason, clock() - t0, {"survived": len(survived_list)}))

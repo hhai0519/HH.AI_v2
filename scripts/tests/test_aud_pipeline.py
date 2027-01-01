@@ -1009,11 +1009,15 @@ def test_fast_unit_dso_pack_ast_guards_block_missing_nodeid_and_skip_docs(tmp_pa
     dummy_ar.write_bytes(b"{}\n")
     monkeypatch.setattr(ap.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "c" * 40)
     monkeypatch.setattr(ap.affected_tests, "verify_affected_receipt", lambda *a, **kw: {"status": "PASS", "scope": "AFFECTED", "base_oid": base, "author_tree_oid": "c" * 40, "tests_total": 1})
+    dummy_mg = tmp_path / "mg_ast.json"
+    dummy_mg.write_bytes(b"{}\n")
+    monkeypatch.setattr(ap, "verify_mutate_gate_receipt", lambda *a, **kw: {"status": "PASS", "base_oid": base, "author_tree_oid": "c" * 40})
     with _short_ascii_temp_dir(tmp_path) as short_td:
         rc_bad = ap.main([
             "dso-pack", "--repo", str(repo), "--base", base, "--task-id", "B117-T-R1-261220",
             "--stage-dir", str(stage), "--out-zip", str(out_zip_bad),
             "--changed-files", "scripts/mod.py", "--affected-receipt", str(dummy_ar),
+            "--mutate-gate-receipt", str(dummy_mg),
             "--spec-review-ref", "M-261220-1650-SO-1", "--spec-file-sha256", "a" * 64,
             "--temp-dir", short_td, "--json-out", str(j_bad),
         ])
@@ -1084,7 +1088,7 @@ def test_fast_unit_dso_pack_ast_guards_block_missing_nodeid_and_skip_docs(tmp_pa
             "dso-pack", "--repo", str(repo2), "--base", base_ok, "--task-id", "B117-T-R1-261220",
             "--stage-dir", str(stage2), "--out-zip", str(out_zip_ep),
             "--patch", str(empty_patch), "--changed-files", "scripts/mod.py",
-            "--affected-receipt", str(dummy_ar),
+            "--affected-receipt", str(dummy_ar), "--mutate-gate-receipt", str(dummy_mg),
             "--spec-review-ref", "M-261220-1650-SO-1", "--spec-file-sha256", "a" * 64,
             "--temp-dir", short_td, "--json-out", str(j_ep),
         ])
@@ -1105,7 +1109,7 @@ def test_fast_unit_dso_pack_ast_guards_block_missing_nodeid_and_skip_docs(tmp_pa
             "dso-pack", "--repo", str(repo2), "--base", base_ok, "--task-id", "B117-T-R1-261220",
             "--stage-dir", str(stage2), "--out-zip", str(out_zip_del),
             "--patch", str(del_patch), "--changed-files", "scripts/tests/test_channel_gateway_core.py",
-            "--affected-receipt", str(dummy_ar),
+            "--affected-receipt", str(dummy_ar), "--mutate-gate-receipt", str(dummy_mg),
             "--spec-review-ref", "M-261220-1650-SO-1", "--spec-file-sha256", "a" * 64,
             "--temp-dir", short_td, "--json-out", str(j_del),
         ])
@@ -1131,6 +1135,7 @@ def test_fast_unit_preflight_lint_catches_child_pytest_violation(tmp_path: Path,
                 b"def test_fast_unit_ast_guard_no_new_direct_subprocess_m_pytest(): pass\n"
                 b"def test_fast_unit_ast_guard_no_new_bare_returncode_asserts():\n"
                 b"    assert 'BARE_RC' not in (Path(__file__).parent / 'test_t.py').read_text(encoding='utf-8')\n"
+                b"def test_fast_unit_ast_guard_no_real_clock_in_tests(): pass\n"
             ),
             "scripts/tests/test_t.py": b"def test_ok(): pass\n",
         },
@@ -1844,14 +1849,17 @@ def test_fast_unit_dso_pack_stage_collect_reports_measured_elapsed_sec(tmp_path:
         rep_json = sp / "dp_n2.json"
         ar_n2 = sp / "ar_n2.json"
         ar_n2.write_bytes(b"{}\n")
+        mg_n2 = sp / "mg_n2.json"
+        mg_n2.write_bytes(b"{}\n")
         monkeypatch.setattr(ap.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "c" * 40)
         monkeypatch.setattr(ap.affected_tests, "verify_affected_receipt", lambda *a, **kw: {"status": "PASS", "scope": "AFFECTED", "base_oid": base_n2, "author_tree_oid": "c" * 40, "tests_total": 1})
+        monkeypatch.setattr(ap, "verify_mutate_gate_receipt", lambda *a, **kw: {"status": "PASS", "base_oid": base_n2, "author_tree_oid": "c" * 40})
         rc = ap.main([
             "dso-pack", "--repo", str(repo), "--task-id", fx["task_id"],
             "--stage-dir", str(fx["stage_dir"]), "--out-zip", str(sp / "out.zip"),
             "--collect-from-pb-out", str(fx["pb_out"]), "--plan", str(fx["plan"]),
             "--definition", str(fx["definition"]), "--patch", str(p_n2),
-            "--affected-receipt", str(ar_n2),
+            "--affected-receipt", str(ar_n2), "--mutate-gate-receipt", str(mg_n2),
             "--json-out", str(rep_json),
         ])
         assert rc == 0
@@ -2506,15 +2514,30 @@ def test_fast_unit_collect_dso_stage_flat_and_structured_compat(tmp_path: Path, 
         doc_tree = ap.affected_tests.compute_author_tree_oid(repo, base_doc, ["docs/note.md"], worktree_root=wt_doc)
         ar_doc = ap.affected_tests.build_affected_receipt(
             base_oid=base_doc, author_tree_oid=doc_tree, author_paths=["docs/note.md"],
-            result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_check_consistency.py"], "executed_files": ["scripts/tests/test_check_consistency.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_check_consistency.py"], "tests": 1, "failures": 0, "errors": 0}], "tests_total": 1, "failures": 0, "errors": 0, "skipped": 0},
+            result={
+                "status": "PASS", "scope": "AFFECTED",
+                "selected_files": ["scripts/tests/test_check_consistency.py"],
+                "executed_files": ["scripts/tests/test_check_consistency.py"],
+                "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_check_consistency.py"], "tests": 1, "failures": 0, "errors": 0}],
+                "tests_total": 1, "failures": 0, "errors": 0, "skipped": 0,
+                "started_at_utc": "2026-12-31T00:00:00Z", "ended_at_utc": "2026-12-31T00:00:01Z",
+                "last_failed_load_status": "NOT_CONFIGURED", "extra_last_failed": [],
+                "stages": [
+                    {"name": "ast_guards", "order": 1, "status": "PASS", "rc": 0, "files_or_nodeids": list(ap.affected_tests.ALL_AST_GUARD_NODEIDS), "started_at_utc": "2026-12-31T00:00:00Z", "ended_at_utc": "2026-12-31T00:00:00Z"},
+                    {"name": "changed_and_last_failed", "order": 2, "status": "PASS", "rc": 0, "files_or_nodeids": [], "started_at_utc": "2026-12-31T00:00:00Z", "ended_at_utc": "2026-12-31T00:00:00Z"},
+                    {"name": "remaining_affected", "order": 3, "status": "PASS", "rc": 0, "files_or_nodeids": ["scripts/tests/test_check_consistency.py"], "started_at_utc": "2026-12-31T00:00:00Z", "ended_at_utc": "2026-12-31T00:00:01Z"},
+                ],
+            },
         )
         ar_doc_p = ap.affected_tests.write_affected_receipt(root_p / "ar_doc.json", ar_doc)
+        mg_doc_p = root_p / "mg_doc.json"
+        mg_doc_p.write_text(json.dumps({"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "base_oid": base_doc, "author_tree_oid": doc_tree, "status": "NOT_REQUIRED"}), encoding="utf-8", newline="\n")
 
         assert ap.main([
             "dso-pack", "--repo", str(repo), "--base", base_doc, "--task-id", fx_cli["task_id"],
             "--collect-from-pb-out", str(fx_cli["pb_out"]), "--plan", str(fx_cli["plan"]),
             "--definition", str(fx_cli["definition"]), "--e24-discover", str(ev_cli_e24),
-            "--patch", str(fx_cli["patch"]), "--affected-receipt", str(ar_doc_p), "--evidence-file", str(ev1),
+            "--patch", str(fx_cli["patch"]), "--affected-receipt", str(ar_doc_p), "--mutate-gate-receipt", str(mg_doc_p), "--evidence-file", str(ev1),
             "--stage-dir", str(cli_stage), "--out-zip", str(out_zip), "--json-out", str(out_json),
         ]) == 0
         assert (cli_stage / "e24_discover.json").read_text(encoding="utf-8") == '{"cli_e24": true}\n'
@@ -3817,13 +3840,17 @@ def test_fast_unit_test_map_baseline_guard_exceeded_lists_slowest(tmp_path: Path
     monkeypatch.setattr(ap, "_DEFAULT_MONOTONIC", iter([float(i * 200) for i in range(1, 20)]).__next__)
     dummy_ar_tm = tmp_path / "ar_tm.json"
     dummy_ar_tm.write_bytes(b"{}\n")
+    dummy_mg_tm = tmp_path / "mg_tm.json"
+    dummy_mg_tm.write_bytes(b"{}\n")
     monkeypatch.setattr(ap.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "c" * 40)
     monkeypatch.setattr(ap.affected_tests, "verify_affected_receipt", lambda *a, **kw: {"status": "PASS", "scope": "AFFECTED", "base_oid": "1" * 40, "author_tree_oid": "c" * 40, "tests_total": 1})
+    monkeypatch.setattr(ap, "verify_mutate_gate_receipt", lambda *a, **kw: {"status": "PASS", "base_oid": "1" * 40, "author_tree_oid": "c" * 40})
     json_rep = tmp_path / "dp_rep.json"
     seen_tmap_git.clear()
     rc_fail_zip = ap.main([
         "dso-pack", "--repo", str(repo_ro), "--task-id", "T2", "--stage-dir", str(stage_d),
         "--out-zip", str(zip_fail), "--patch", str(ne_patch), "--affected-receipt", str(dummy_ar_tm),
+        "--mutate-gate-receipt", str(dummy_mg_tm),
         "--changed-files", "scripts/mod_a.py", "--test-map", str(tm_path),
         "--baseline-max-sec", "100.0", "--baseline-probe-timeout", "150.0",
         "--temp-dir", tdir_47, "--json-out", str(json_rep),
@@ -3841,6 +3868,7 @@ def test_fast_unit_test_map_baseline_guard_exceeded_lists_slowest(tmp_path: Path
     rc_ok_zip = ap.main([
         "dso-pack", "--repo", str(repo_ro), "--task-id", "T2", "--stage-dir", str(stage_d),
         "--out-zip", str(zip_ok), "--changed-files", "scripts/mod_a.py", "--affected-receipt", str(dummy_ar_tm),
+        "--mutate-gate-receipt", str(dummy_mg_tm),
         "--test-map", str(tm_path), "--temp-dir", tdir_47,
     ])
     assert rc_ok_zip == 0 and zip_ok.is_file()
@@ -4200,12 +4228,20 @@ def test_fast_unit_reproducible_pack_and_unsafe_paths(tmp_path: Path, monkeypatc
         assert all(i.date_time == (1980, 1, 1, 0, 0, 0) for i in infos)
         assert all(i.create_system == 3 and (i.external_attr >> 16) == 0o644 for i in infos)
 
-    z_tw = tmp_path / "tw.zip"
-    r_tw = ap.build_reproducible_pack(src, z_tw, zip_entry_time="taiwan")
-    assert r_tw["entry_count"] == 2
-    tw_expected_hr = ap.datetime.now(ap.timezone(ap.timedelta(hours=8))).hour
-    with zipfile.ZipFile(z_tw, "r") as zf:
-        assert zf.infolist()[0].date_time[0] >= 2026 and zf.infolist()[0].date_time[3] == tw_expected_hr
+    tw_tz = ap.timezone(ap.timedelta(hours=8))
+    class _FixedDT(ap.datetime):
+        _val = ap.datetime(2026, 12, 30, 10, 30, tzinfo=tw_tz)
+        @classmethod
+        def now(cls, tz=None):
+            return cls._val if tz is None else cls._val.astimezone(tz)
+    for hr in (10, 23):
+        _FixedDT._val = ap.datetime(2026, 12, 30, hr, 30, tzinfo=tw_tz)
+        monkeypatch.setattr(ap, "datetime", _FixedDT)
+        z_tw = tmp_path / f"tw_{hr}.zip"
+        r_tw = ap.build_reproducible_pack(src, z_tw, zip_entry_time="taiwan")
+        assert r_tw["entry_count"] == 2
+        with zipfile.ZipFile(z_tw, "r") as zf:
+            assert zf.infolist()[0].date_time[0] == 2026 and zf.infolist()[0].date_time[3] == hr
 
     # Verify followlinks=False + dirs/files sort + cross-subdir entries.sort + _validate_pack_relpath + collisions
     walk_calls: list[tuple[str, bool]] = []
@@ -4439,6 +4475,8 @@ def test_fast_unit_r56_dso_pack_nb25_passes_live_patched_repo_root(tmp_path: Pat
     (repo_p / "docs" / "HANDOVER.md").write_text("base\n", encoding="utf-8", newline="\n")
     ar_p = tmp_path / "ar.json"
     ar_p.write_text("{}", encoding="utf-8", newline="\n")
+    mg_p = tmp_path / "mg.json"
+    mg_p.write_text("{}", encoding="utf-8", newline="\n")
 
     seen: list[tuple[bool, Path | None]] = []
     def _spy(path, **kw):
@@ -4446,8 +4484,9 @@ def test_fast_unit_r56_dso_pack_nb25_passes_live_patched_repo_root(tmp_path: Pat
         seen.append((rr is not None and Path(rr).is_dir() and Path(rr).resolve() != repo_p.resolve(), Path(rr) if rr else None))
         return {"status": "PASS", "scope": "NO_EFFECT", "base_oid": base_oid, "author_tree_oid": "c" * 40, "tests_total": 0}
     monkeypatch.setattr(ap.affected_tests, "verify_affected_receipt", _spy)
+    monkeypatch.setattr(ap, "verify_mutate_gate_receipt", lambda *a, **kw: {"status": "NOT_REQUIRED", "base_oid": base_oid, "author_tree_oid": "c" * 40})
     oz = tmp_path / "out.zip"
-    rc = ap.main(["dso-pack", "--repo", str(repo_p), "--base", base_oid, "--task-id", "T-NB25", "--stage-dir", str(stage), "--patch", str(patch_p), "--affected-receipt", str(ar_p), "--out-zip", str(oz)])
+    rc = ap.main(["dso-pack", "--repo", str(repo_p), "--base", base_oid, "--task-id", "T-NB25", "--stage-dir", str(stage), "--patch", str(patch_p), "--affected-receipt", str(ar_p), "--mutate-gate-receipt", str(mg_p), "--out-zip", str(oz)])
     assert rc == 0 and len(seen) == 1 and seen[0][0] is True
 
     # Without --patch, repo_root is repo_p itself (keep working tree edit so author_tree_oid != base)
@@ -4889,6 +4928,9 @@ def test_fast_unit_td212c_dso_pack_and_gate1_budget_wiring(tmp_path: Path, monke
     tmap_p = tmp_path / "tm.json"
     tmap_p.write_text(json.dumps({"schema_version": 1, "map": {"scripts/m.py": ["t.py"]}}), encoding="utf-8", newline="\n")
 
+    mg_td212_pre = tmp_path / "mg_td212.json"
+    mg_td212_pre.write_bytes(b"{}\n")
+
     def _mk_dp_ns(**over: Any) -> argparse.Namespace:
         st = tmp_path / ("dp_st_" + str(over.get("tag", "0")))
         (st / "evidence").mkdir(parents=True, exist_ok=True)
@@ -4897,7 +4939,7 @@ def test_fast_unit_td212c_dso_pack_and_gate1_budget_wiring(tmp_path: Path, monke
             ar_dp.write_bytes(b"{}\n")
         base = dict(
             repo=str(repo), base="HEAD", task_id="T-DP", stage_dir=str(st), out_zip=str(tmp_path / "out.zip"),
-            patch=str(patch_p), affected_receipt=str(ar_dp), collect_from_pb_out=None, plan=None, definition=None, prompt=None,
+            patch=str(patch_p), affected_receipt=str(ar_dp), mutate_gate_receipt=str(mg_td212_pre), collect_from_pb_out=None, plan=None, definition=None, prompt=None,
             e24_discover=None, spec_review_ref="M-1", spec_file_sha256="A" * 64, closed_loop_exempt=None,
             changed_files=[], base_matrix_json=None, allow_not_run_platform=0,
             test_files=None, fast_tests=None, cand_matrix_json=None, evidence_files=[],
@@ -4936,6 +4978,10 @@ def test_fast_unit_td212c_dso_pack_and_gate1_budget_wiring(tmp_path: Path, monke
     monkeypatch.setattr(ap, "_run_git_bounded", lambda *a, **kw: (b"a" * 40))
     monkeypatch.setattr(ap.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "c" * 40)
     monkeypatch.setattr(ap.affected_tests, "verify_affected_receipt", lambda *a, **kw: {"status": "PASS", "scope": "AFFECTED", "base_oid": "a" * 40, "author_tree_oid": "c" * 40, "tests_total": 1})
+    mg_td212 = tmp_path / "mg_td212.json"
+    mg_td212.write_bytes(b"{}\n")
+    monkeypatch.setattr(ap, "verify_mutate_gate_receipt", lambda *a, **kw: {"status": "PASS", "base_oid": "a" * 40, "author_tree_oid": "c" * 40})
+    monkeypatch.setattr(ap, "_compute_tool_shas", lambda _r: {})
 
     # Rejects 0, 4501, -1 MB, workers="0"
     for bad_kw in (
@@ -5095,8 +5141,11 @@ def test_integration_dso_pack_gates_cli(tmp_path: Path, monkeypatch: pytest.Monk
     cand_mat.write_text(json.dumps({"overall_status": "NOT_RUN_PLATFORM", "exit_code": 0}), encoding="utf-8", newline="\n")
     dummy_ar = tmp_path / "ar_cli.json"
     dummy_ar.write_bytes(b"{}\n")
+    dummy_mg = tmp_path / "mg_cli.json"
+    dummy_mg.write_bytes(b"{}\n")
     monkeypatch.setattr(ap.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "c" * 40)
     monkeypatch.setattr(ap.affected_tests, "verify_affected_receipt", lambda *a, **kw: {"status": "PASS", "scope": "AFFECTED", "base_oid": base, "author_tree_oid": "c" * 40, "tests_total": 1})
+    monkeypatch.setattr(ap, "verify_mutate_gate_receipt", lambda *a, **kw: {"status": "PASS", "base_oid": base, "author_tree_oid": "c" * 40})
 
     # Touches scripts/ without --spec-review-ref -> exit 1
     j_fail = tmp_path / "dp_fail.json"
@@ -5108,7 +5157,7 @@ def test_integration_dso_pack_gates_cli(tmp_path: Path, monkeypatch: pytest.Monk
     rc_ok = ap.main([
         "dso-pack", "--repo", str(repo), "--base", base, "--task-id", "B117-T-R1-261129",
         "--stage-dir", str(stage), "--out-zip", str(out_zip), "--changed-files", "scripts/mod.py",
-        "--affected-receipt", str(dummy_ar),
+        "--affected-receipt", str(dummy_ar), "--mutate-gate-receipt", str(dummy_mg),
         "--spec-review-ref", "M-261129-2306-SO-1", "--spec-file-sha256", "a" * 64,
         "--test-files", str(repo / "scripts/tests/test_mod.py"),
         "--cand-matrix-json", str(cand_mat), "--allow-not-run-platform", "--json-out", str(j_ok),
@@ -5201,13 +5250,25 @@ def test_nb13_dso_pack_real_affected_receipt_no_mocks(tmp_path: Path) -> None:
     tree_oid = ap.affected_tests.compute_author_tree_oid(repo, base, ["docs/HANDOVER.md"], worktree_root=wt)
     rec = ap.affected_tests.build_affected_receipt(
         base_oid=base, author_tree_oid=tree_oid, author_paths=["docs/HANDOVER.md"],
-        result={"status": "PASS", "scope": "NO_EFFECT"},
+        result={
+            "status": "PASS", "scope": "NO_EFFECT",
+            "started_at_utc": "2026-12-31T00:00:00Z", "ended_at_utc": "2026-12-31T00:00:01Z",
+            "last_failed_load_status": "NOT_CONFIGURED", "extra_last_failed": [],
+            "stages": [
+                {"name": "ast_guards", "order": 1, "status": "PASS", "rc": 0, "files_or_nodeids": list(ap.affected_tests.ALL_AST_GUARD_NODEIDS), "started_at_utc": "2026-12-31T00:00:00Z", "ended_at_utc": "2026-12-31T00:00:00Z"},
+                {"name": "changed_and_last_failed", "order": 2, "status": "PASS", "rc": 0, "files_or_nodeids": [], "started_at_utc": "2026-12-31T00:00:00Z", "ended_at_utc": "2026-12-31T00:00:00Z"},
+                {"name": "remaining_affected", "order": 3, "status": "PASS", "rc": 0, "files_or_nodeids": [], "started_at_utc": "2026-12-31T00:00:00Z", "ended_at_utc": "2026-12-31T00:00:01Z"},
+            ],
+        },
     )
     rp = ap.affected_tests.write_affected_receipt(tmp_path / "affected-receipt.json", rec)
+    mg_p = tmp_path / "mutate_gate_receipt.json"
+    mg_p.write_text(json.dumps({"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "base_oid": base, "author_tree_oid": tree_oid, "status": "NOT_REQUIRED"}), encoding="utf-8", newline="\n")
     j_ok = tmp_path / "ok.json"
     rc_ok = ap.main([
         "dso-pack", "--repo", str(repo), "--base", base, "--task-id", "T-NB13",
         "--stage-dir", str(stage), "--patch", str(patch_p), "--affected-receipt", str(rp),
+        "--mutate-gate-receipt", str(mg_p),
         "--out-zip", str(out_zip), "--json-out", str(j_ok),
     ])
     assert rc_ok == ap.EXIT_PASS and out_zip.is_file()
@@ -5215,3 +5276,361 @@ def test_nb13_dso_pack_real_affected_receipt_no_mocks(tmp_path: Path) -> None:
         assert "evidence/affected-receipt.json" in zf.namelist()
         man = json.loads(zf.read("EVIDENCE_MANIFEST.json").decode("utf-8"))
         assert man["affected_receipt"]["author_tree_oid"] == tree_oid
+
+
+def test_m1_mutate_gate_receipt_and_c4_d1_reuse(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M1(b)/C3/C4 Option 1/D1: strict verify_mutate_gate_receipt negatives + all 8 C4 & D1 reuse checks."""
+    base, tree = "1" * 40, "2" * 40
+    cc = "a" * 64
+    ok_env = {"status": "VERIFIED", "rc": 0, "full_run": True, "survived": 0, "caught_timeout": 0, "content_canonical_sha256": cc}
+    good = {
+        "schema_version": ap.MUTATE_GATE_SCHEMA_VERSION,
+        "status": "PASS",
+        "base_oid": base,
+        "author_tree_oid": tree,
+        "host_dso_result": dict(ok_env),
+        "docker_dso_result": dict(ok_env),
+        "host_ended_at_utc": "2026-12-31T00:00:05Z",
+        "docker_ended_at_utc": "2026-12-31T00:00:10Z",
+        "docker_image_digest": "img@sha256:" + "b" * 64,
+        "tool_shas": {"t": "c" * 64},
+        "test_map_sha256": None,
+        "pre_pack_files_sha256": {},
+    }
+    gp = tmp_path / "mg_ok.json"
+    gp.write_text(json.dumps(good), encoding="utf-8", newline="\n")
+    assert ap.verify_mutate_gate_receipt(gp, repo_p=tmp_path, base_oid=base, author_tree_oid=tree, patch_path=None, changed_paths=["scripts/a.py"], affected_started_at_utc="2026-12-31T00:00:10Z")["status"] == "PASS"
+
+    # Negative matrix
+    neg_cases = [
+        ("false_not_req", {**good, "status": "NOT_REQUIRED"}, "MUTATE_GATE_FALSE_NOT_REQUIRED"),
+        ("not_pass", {**good, "status": "FAIL"}, "MUTATE_GATE_NOT_PASS"),
+        ("binding", {**good, "author_tree_oid": "9" * 40}, "MUTATE_GATE_BINDING_MISMATCH"),
+        ("host_to", {**good, "host_dso_result": {**ok_env, "caught_timeout": 1}}, "MUTATE_GATE_RESULT_INVALID"),
+        ("docker_surv", {**good, "docker_dso_result": {**ok_env, "survived": 1}}, "MUTATE_GATE_RESULT_INVALID"),
+        ("bool_to", {**good, "host_dso_result": {**ok_env, "caught_timeout": False}}, "MUTATE_GATE_RESULT_INVALID"),
+        ("partial", {**good, "host_dso_result": {**ok_env, "full_run": False}}, "MUTATE_GATE_RESULT_INVALID"),
+        ("canon", {**good, "docker_dso_result": {**ok_env, "content_canonical_sha256": "d" * 64}}, "MUTATE_GATE_CANONICAL_MISMATCH"),
+        ("bad_ts", {**good, "host_ended_at_utc": "not-a-ts"}, "MUTATE_GATE_TIMESTAMP_INVALID"),
+    ]
+    for lbl, payload, want in neg_cases:
+        np = tmp_path / f"mg_{lbl}.json"
+        np.write_text(json.dumps(payload), encoding="utf-8", newline="\n")
+        with pytest.raises(ap.PipelineError) as ei:
+            ap.verify_mutate_gate_receipt(np, repo_p=tmp_path, base_oid=base, author_tree_oid=tree, patch_path=None, changed_paths=["scripts/a.py"])
+        assert ei.value.reason_code == want, (lbl, ei.value.reason_code)
+    with pytest.raises(ap.PipelineError) as ei_after:
+        ap.verify_mutate_gate_receipt(gp, repo_p=tmp_path, base_oid=base, author_tree_oid=tree, patch_path=None, changed_paths=["scripts/a.py"], affected_started_at_utc="2026-12-31T00:00:09Z")
+    assert ei_after.value.reason_code == "MUTATE_GATE_AFTER_AFFECTED_TESTS"
+
+    # C4 Option 1 + D1 reuse verification
+    st = tmp_path / "st_reuse"
+    st.mkdir()
+    tid = "B117-T-R1-261231"
+    pre_hashes = {}
+    for rel, raw in (("plan.json", b"{}\n"), ("definition.json", b"{}\n"), (f"{tid}-prompt.txt", b"p\n")):
+        (st / rel).write_bytes(raw)
+        pre_hashes[rel] = ap._sha256_bytes(raw)
+    tm_p = tmp_path / "tm.json"
+    tm_p.write_bytes(b"{}\n")
+    monkeypatch.setattr(ap, "_compute_tool_shas", lambda _r: {"t": "c" * 64})
+    good_reuse = {**good, "test_map_sha256": ap._sha256_bytes(b"{}\n"), "pre_pack_files_sha256": pre_hashes}
+    ok, misses = ap.can_reuse_pre_dso_verify(good_reuse, repo_p=tmp_path, base_oid=base, author_tree_oid=tree, stage_dir=st, docker_image_digest=good["docker_image_digest"], test_map_path=tm_p, task_id=tid)
+    assert ok is True and misses == []
+    # Tamper prompt file -> D1 catches it
+    (st / f"{tid}-prompt.txt").write_bytes(b"p2\n")
+    ok_d1, misses_d1 = ap.can_reuse_pre_dso_verify(good_reuse, repo_p=tmp_path, base_oid=base, author_tree_oid=tree, stage_dir=st, docker_image_digest=good["docker_image_digest"], test_map_path=tm_p, task_id=tid)
+    assert ok_d1 is False and f"d1:{tid}-prompt.txt" in misses_d1
+    (st / f"{tid}-prompt.txt").write_bytes(b"p\n")
+    # Missing required D1 entry
+    ok_req, misses_req = ap.can_reuse_pre_dso_verify({**good_reuse, "pre_pack_files_sha256": {"plan.json": pre_hashes["plan.json"]}}, repo_p=tmp_path, base_oid=base, author_tree_oid=tree, stage_dir=st, docker_image_digest=good["docker_image_digest"], test_map_path=tm_p, task_id=tid)
+    assert ok_req is False and "d1_required_missing" in misses_req
+    # Any C4 field mismatch rejects reuse
+    ok_img, misses_img = ap.can_reuse_pre_dso_verify(good_reuse, repo_p=tmp_path, base_oid=base, author_tree_oid=tree, stage_dir=st, docker_image_digest="img@sha256:" + "0" * 64, test_map_path=tm_p, task_id=tid)
+    assert ok_img is False and "docker_image_digest" in misses_img
+    ok_tm, misses_tm = ap.can_reuse_pre_dso_verify({**good_reuse, "test_map_sha256": "0" * 64}, repo_p=tmp_path, base_oid=base, author_tree_oid=tree, stage_dir=st, docker_image_digest=good["docker_image_digest"], test_map_path=tm_p, task_id=tid)
+    assert ok_tm is False and "test_map_sha256" in misses_tm
+
+
+def test_m1_pre_dso_verify_pack_and_dso_pack_reuse_matrix(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M1(b)/C3/C4 Option 1/D1: exhaustive fast mocked coverage of helpers, _pre_dso_verify_exec, and _dso_pack_exec reuse."""
+    assert ap.MUTATE_GATE_SCHEMA_VERSION == 1
+    assert ap.MUTATE_GATE_TOOLS == ("scripts/dso_verify.py", "scripts/diff_ast_mutate.py", "scripts/aud_pipeline.py")
+    pargs = ap.build_parser().parse_args(["pre-dso-verify", "--repo", ".", "--patch", "p", "--task-id", "T", "--out-receipt", "o"])
+    assert pargs.subcommand == "pre-dso-verify" and pargs.task_id == "T" and pargs.max_mutants == 400 and pargs.zip_entry_time == "fixed"
+    for miss_flag in ("--task-id", "--patch", "--out-receipt"):
+        base_cli = ["pre-dso-verify", "--repo", ".", "--task-id", "T", "--patch", "p", "--out-receipt", "o"]
+        idx_m = base_cli.index(miss_flag)
+        del base_cli[idx_m:idx_m + 2]
+        with pytest.raises(SystemExit):
+            ap.build_parser().parse_args(base_cli)
+
+    # _compute_tool_shas + extract_mutatable_py_from_patch
+    r_tools = tmp_path / "r_tools"
+    for rel in ap.MUTATE_GATE_TOOLS:
+        fp = r_tools / rel
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_bytes(b"a\r\nb\n")
+    shas = ap._compute_tool_shas(r_tools)
+    assert set(shas) == set(ap.MUTATE_GATE_TOOLS) and all(len(v) == 64 for v in shas.values())
+    mp = tmp_path / "m.patch"
+    mp.write_text("diff --git a/scripts/m.py b/scripts/m.py\n--- a/scripts/m.py\n+++ b/scripts/m.py\n--- a/scripts/tests/test_m.py\n+++ b/scripts/tests/test_m.py\n+++ b/docs/a.md\n", encoding="utf-8", newline="\n")
+    assert ap.extract_mutatable_py_from_patch(mp, []) == ["scripts/m.py"]
+    assert ap.extract_mutatable_py_from_patch(tmp_path / "no.patch", ["scripts/x.py", "scripts/tests/test_x.py", "docs/b.md"]) == ["scripts/x.py"]
+
+    # _d1_pack_file_hashes + _write_stage_manifest_and_zip + build_pre_dso_verify_pack
+    st = tmp_path / "d1_st"
+    (st / "evidence").mkdir(parents=True)
+    for rel in ("plan.json", "definition.json", "EVIDENCE_MANIFEST.json", "SHA256SUMS.txt", f"evidence/{ap.MUTATE_GATE_RECEIPT_FILENAME}", f"evidence/{ap.affected_tests.RECEIPT_FILENAME}"):
+        (st / rel).write_bytes(b"{}\n")
+    walk_fl: list[bool] = []
+    orig_walk = ap.os.walk
+    monkeypatch.setattr(ap.os, "walk", lambda top, followlinks=True, **kw: (walk_fl.append(followlinks), orig_walk(top, followlinks=followlinks, **kw))[1])
+    hmap = ap._d1_pack_file_hashes(st)
+    assert set(hmap) == {"plan.json", "definition.json"} and walk_fl and all(f is False for f in walk_fl)
+    monkeypatch.setattr(ap.os, "walk", orig_walk)
+    z1 = tmp_path / "pre1.zip"
+    tm = tmp_path / "tm.json"
+    tm.write_bytes(b'{"schema_version": 1, "map": {}}\n')
+    st_fresh = tmp_path / "d1_fresh"
+    st_fresh.mkdir()
+    (st_fresh / "plan.json").write_bytes(b"{}\n")
+    (st_fresh / "definition.json").write_bytes(b"{}\n")
+    res_no_pb = ap.build_pre_dso_verify_pack(st_fresh, pb_out_dir=None, plan_path=st_fresh / "plan.json", definition_path=st_fresh / "definition.json", patch_path=mp, task_id="T1", base_oid="1" * 40, out_zip=z1, test_map_path=tm, forbidden_roots=[r_tools])
+    assert z1.is_file() and (st_fresh / "evidence" / "mutate_test_map.json").is_file() and "evidence/mutate_test_map.json" in res_no_pb["pre_pack_files_sha256"]
+    assert (st_fresh / "EVIDENCE_MANIFEST.json").is_file() and json.loads((st_fresh / "EVIDENCE_MANIFEST.json").read_text(encoding="utf-8"))["kind"] == "PRE_DSO_VERIFY_PACK"
+    assert (st_fresh / "SHA256SUMS.txt").is_file() and "EVIDENCE_MANIFEST.json" in (st_fresh / "SHA256SUMS.txt").read_text(encoding="utf-8")
+    with pytest.raises(ap.PipelineError) as e_forb:
+        ap.build_pre_dso_verify_pack(r_tools / "inside_st", pb_out_dir=None, plan_path=st_fresh / "plan.json", definition_path=st_fresh / "definition.json", patch_path=mp, task_id="T1", base_oid="1" * 40, out_zip=tmp_path / "forb.zip", forbidden_roots=[r_tools])
+    assert e_forb.value.exit_code == ap.EXIT_INVALID_ARGS
+    col_calls = []
+    monkeypatch.setattr(ap, "collect_dso_stage", lambda **kw: col_calls.append(kw))
+    res_pb = ap.build_pre_dso_verify_pack(st, pb_out_dir=tmp_path / "pb", plan_path=st / "plan.json", definition_path=st / "definition.json", patch_path=mp, task_id="T1", base_oid="1" * 40, out_zip=tmp_path / "pre2.zip", test_map_path=tm, forbidden_roots=[r_tools])
+    assert len(col_calls) == 1 and res_pb["pre_pack_sha256"]
+
+    # verify_mutate_gate_receipt edge negatives & can_reuse task_id=None / missing file
+    with pytest.raises(ap.PipelineError) as e_miss:
+        ap.verify_mutate_gate_receipt(tmp_path / "absent_mg.json", repo_p=r_tools, base_oid="1" * 40, author_tree_oid="2" * 40, patch_path=None)
+    assert e_miss.value.reason_code == "MUTATE_GATE_RECEIPT_MISSING"
+    arr_mg = tmp_path / "arr_mg.json"
+    arr_mg.write_text("[]", encoding="utf-8", newline="\n")
+    with pytest.raises(ap.PipelineError) as e_arr:
+        ap.verify_mutate_gate_receipt(arr_mg, repo_p=r_tools, base_oid="1" * 40, author_tree_oid="2" * 40, patch_path=None)
+    assert e_arr.value.reason_code == "MUTATE_GATE_BINDING_MISMATCH"
+    ok_nr = tmp_path / "ok_nr.json"
+    ok_nr.write_text(json.dumps({"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "status": "NOT_REQUIRED", "base_oid": "1" * 40, "author_tree_oid": "2" * 40}), encoding="utf-8", newline="\n")
+    assert ap.verify_mutate_gate_receipt(ok_nr, repo_p=r_tools, base_oid="1" * 40, author_tree_oid="2" * 40, patch_path=None)["status"] == "NOT_REQUIRED"
+    ok_env = {"status": "VERIFIED", "rc": 0, "full_run": True, "survived": 0, "caught_timeout": 0, "content_canonical_sha256": "a" * 64}
+    for lbl, ov, want in (
+        ("hcc_int", {"host_dso_result": {**ok_env, "content_canonical_sha256": 123}}, "MUTATE_GATE_CANONICAL_MISMATCH"),
+        ("hcc_short", {"host_dso_result": {**ok_env, "content_canonical_sha256": "xyz"}, "docker_dso_result": {**ok_env, "content_canonical_sha256": "xyz"}}, "MUTATE_GATE_CANONICAL_MISMATCH"),
+        ("dend_bad", {"docker_ended_at_utc": "bad"}, "MUTATE_GATE_TIMESTAMP_INVALID"),
+    ):
+        fp = tmp_path / f"mg_edge_{lbl}.json"
+        doc = {"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "status": "PASS", "base_oid": "1" * 40, "author_tree_oid": "2" * 40, "host_dso_result": ok_env, "docker_dso_result": ok_env, "host_ended_at_utc": "2026-12-31T00:00:00Z", "docker_ended_at_utc": "2026-12-31T00:00:01Z", **ov}
+        fp.write_text(json.dumps(doc), encoding="utf-8", newline="\n")
+        with pytest.raises(ap.PipelineError) as ei:
+            ap.verify_mutate_gate_receipt(fp, repo_p=r_tools, base_oid="1" * 40, author_tree_oid="2" * 40, patch_path=None)
+        assert ei.value.reason_code == want, lbl
+    ok_pass_f = tmp_path / "mg_edge_ok.json"
+    ok_pass_doc = {"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "status": "PASS", "base_oid": "1" * 40, "author_tree_oid": "2" * 40, "host_dso_result": ok_env, "docker_dso_result": ok_env, "host_ended_at_utc": "2026-12-31T00:00:00Z", "docker_ended_at_utc": "2026-12-31T00:00:01Z", "tool_shas": shas, "test_map_sha256": None, "docker_image_digest": "img@sha256:" + "1" * 64, "pre_pack_files_sha256": {"plan.json": hmap["plan.json"], "definition.json": hmap["definition.json"]}}
+    ok_pass_f.write_text(json.dumps(ok_pass_doc), encoding="utf-8", newline="\n")
+    with pytest.raises(ap.PipelineError) as e_af:
+        ap.verify_mutate_gate_receipt(ok_pass_f, repo_p=r_tools, base_oid="1" * 40, author_tree_oid="2" * 40, patch_path=None, affected_started_at_utc="bad")
+    assert e_af.value.reason_code == "MUTATE_GATE_AFTER_AFFECTED_TESTS"
+    ok_nt, ms_nt = ap.can_reuse_pre_dso_verify(ok_pass_doc, repo_p=r_tools, base_oid="1" * 40, author_tree_oid="2" * 40, stage_dir=st, docker_image_digest="img@sha256:" + "1" * 64, test_map_path=None, task_id=None)
+    assert ok_nt is True and ms_nt == []
+    ok_tid_miss, ms_tid_miss = ap.can_reuse_pre_dso_verify(ok_pass_doc, repo_p=r_tools, base_oid="1" * 40, author_tree_oid="2" * 40, stage_dir=st, docker_image_digest="img@sha256:" + "1" * 64, test_map_path=None, task_id="T1")
+    assert ok_tid_miss is False and ms_tid_miss == ["d1_required_missing"]
+    (st / "plan.json").unlink()
+    ok_mf, ms_mf = ap.can_reuse_pre_dso_verify(ok_pass_doc, repo_p=r_tools, base_oid="1" * 40, author_tree_oid="2" * 40, stage_dir=st, docker_image_digest="img@sha256:" + "1" * 64, test_map_path=None, task_id=None)
+    assert ok_mf is False and "d1:plan.json" in ms_mf
+
+    # _pre_dso_verify_exec full mocked matrix
+    import itertools
+    monkeypatch.setattr(ap.time, "monotonic", itertools.count(10.0, 0.12341).__next__)
+    git_pdv: list[list[str]] = []
+    clone_pdv: list[Path] = []
+    val_ext_pdv: list[tuple[Path, list[Path], str]] = []
+    monkeypatch.setattr(ap, "_run_git_bounded", lambda r, a, *x, **k: (git_pdv.append(list(a)), b"1" * 40 + b"\n")[1])
+    monkeypatch.setattr(ap, "_clone_isolated", lambda rp, wc, *a, **k: clone_pdv.append(Path(wc)))
+    monkeypatch.setattr(ap.affected_tests, "compute_author_tree_oid", lambda *a, **k: "2" * 40)
+    monkeypatch.setattr(ap, "validate_external_dir", lambda p, forb, lbl: (val_ext_pdv.append((Path(p), list(forb), lbl)), Path(p))[1])
+    pack_pdv: list[tuple[Path, dict]] = []
+    monkeypatch.setattr(ap, "build_pre_dso_verify_pack", lambda sd, **k: (pack_pdv.append((Path(sd), dict(k))), {"pre_pack_sha256": "b" * 64, "pre_pack_files_sha256": {"plan.json": "c" * 64}})[1])
+    monkeypatch.setattr(ap, "validate_docker_image_ref", lambda ref: {"ref": ref})
+    doc_patch = tmp_path / "doc.patch"
+    doc_patch.write_text("diff --git a/docs/a.md b/docs/a.md\n+++ b/docs/a.md\n", encoding="utf-8", newline="\n")
+    empty_p = tmp_path / "e.patch"
+    empty_p.write_text("   \n", encoding="utf-8", newline="\n")
+    out_r = tmp_path / "pdv_out" / "mg.json"
+    out_r.parent.mkdir()
+    def _pdv_ns(**ov):
+        base_d = dict(repo=str(r_tools), base="HEAD", patch=str(mp), task_id="T-PDV", out_receipt=str(out_r), temp_dir=str(tmp_path), last_failed_path=None, plan=str(tmp_path / "p.json"), definition=str(tmp_path / "d.json"), docker_image="img@sha256:" + "1" * 64, test_map=None, pre_pack_zip=None, stage_dir=None, collect_from_pb_out=None, zip_entry_time="fixed", dso_verify_timeout=60.0, qualnames=[], max_mutants=400, mutate_test_cmd=None, accept=None, mutate_total_timeout=600.0, mutate_workers="2", mutant_memory_limit_mb=1024, host_dso_json_out=None, docker_dso_json_out=None)
+        base_d.update(ov)
+        return argparse.Namespace(**base_d)
+    # NOT_REQUIRED
+    rep_nr = ap._pre_dso_verify_exec(_pdv_ns(patch=str(doc_patch)))
+    assert rep_nr["overall_status"] == "PASS" and 0.0 <= rep_nr["elapsed_sec"] < 10.0 and 0.0 <= rep_nr["checks"][0]["elapsed_sec"] < 10.0
+    assert round(rep_nr["checks"][0]["elapsed_sec"], 3) == rep_nr["checks"][0]["elapsed_sec"] and len(str(rep_nr["checks"][0]["elapsed_sec"]).split(".")[1]) <= 3
+    assert val_ext_pdv[-1] == (out_r.parent.resolve(), [r_tools.resolve()], "--out-receipt parent")
+    assert len(clone_pdv) == 1 and ["checkout", "-q", "1" * 40] in git_pdv and ["apply", str(doc_patch.resolve())] in git_pdv
+    assert json.loads(out_r.read_text(encoding="utf-8"))["status"] == "NOT_REQUIRED"
+    # Missing plan/definition/docker_image
+    for k_miss in ("plan", "definition", "docker_image"):
+        with pytest.raises(ap.PipelineError) as e_m:
+            ap._pre_dso_verify_exec(_pdv_ns(**{k_miss: None}))
+        assert e_m.value.reason_code == "PRE_DSO_ARGS_MISSING"
+    # last_failed_path fail & pass (empty patch skips git apply; merge_stderr=True)
+    monkeypatch.setattr(ap.affected_tests, "load_last_failed_tests", lambda *_a, **_k: (["scripts/tests/test_a.py"], "LOADED"))
+    lf_ms: list[bool] = []
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", lambda *a, merge_stderr=False, **k: (lf_ms.append(merge_stderr), ap.bounded_process.BoundedResult(1, False, None, b"", b"", "OK"))[1])
+    git_pdv.clear()
+    with pytest.raises(ap.PipelineError) as e_lf:
+        ap._pre_dso_verify_exec(_pdv_ns(patch=str(empty_p), last_failed_path=str(tm)))
+    assert e_lf.value.reason_code == "LAST_FAILED_PRERUN_FAILED" and lf_ms == [True] and not any(c[0] == "apply" for c in git_pdv)
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", lambda *a, merge_stderr=False, **k: (lf_ms.append(merge_stderr), ap.bounded_process.BoundedResult(0, False, None, b"", b"", "OK"))[1])
+    assert ap._pre_dso_verify_exec(_pdv_ns(patch=str(empty_p), last_failed_path=str(tm)))["overall_status"] == "PASS" and lf_ms == [True, True]
+    # Full mutatable PASS + optional args (set AND None defaults) + parity fail + strict fail
+    host_kw_seen: list[dict] = []
+    docker_kw_seen: list[dict] = []
+    monkeypatch.setattr(ap, "_run_host_dso_verify", lambda **k: (host_kw_seen.append(dict(k)), {**ok_env, "json_path": str(k["out_json_path"])})[1])
+    monkeypatch.setattr(ap, "_run_docker_dso_verify", lambda **k: (docker_kw_seen.append(dict(k)), {**ok_env, "json_path": str(k["out_json_path"])})[1])
+    monkeypatch.setattr(ap, "_check_dual_dso_parity", lambda h, d: True)
+    hj, dj = tmp_path / "h_out.json", tmp_path / "d_out.json"
+    rep_full = ap._pre_dso_verify_exec(_pdv_ns(test_map=str(tm), pre_pack_zip=str(z1), stage_dir=str(st), accept=str(tm), qualnames=["f"], host_dso_json_out=str(hj), docker_dso_json_out=str(dj)))
+    assert rep_full["overall_status"] == "PASS" and 0.0 <= rep_full["elapsed_sec"] < 10.0 and 0.0 <= rep_full["checks"][0]["elapsed_sec"] < 10.0 and len(str(rep_full["checks"][0]["elapsed_sec"]).split(".")[1]) <= 3
+    assert pack_pdv[-1][0] == st.resolve() and pack_pdv[-1][1]["out_zip"] == z1.resolve()
+    assert host_kw_seen[-1]["qualnames"] == ["f"] and host_kw_seen[-1]["accept_path"] == tm.resolve() and host_kw_seen[-1]["work_parent"] == tmp_path.resolve() and host_kw_seen[-1]["out_json_path"] == hj.resolve()
+    assert docker_kw_seen[-1]["out_json_path"] == dj.resolve()
+    assert json.loads(out_r.read_text(encoding="utf-8"))["test_map_sha256"] is not None
+    # None/empty defaults for pre_pack_zip, stage_dir, qualnames, accept, temp_dir, host/docker_dso_json_out
+    rep_def = ap._pre_dso_verify_exec(_pdv_ns(qualnames=None, accept=None, temp_dir=None, pre_pack_zip=None, stage_dir=None, host_dso_json_out=None, docker_dso_json_out=None))
+    assert rep_def["overall_status"] == "PASS" and pack_pdv[-1][0].name == "pre_stage" and pack_pdv[-1][1]["out_zip"].name == "pre_dso_verify_pack.zip"
+    assert host_kw_seen[-1]["qualnames"] == () and host_kw_seen[-1]["accept_path"] is None and host_kw_seen[-1]["work_parent"] is None and host_kw_seen[-1]["out_json_path"].name == "h.json"
+    assert docker_kw_seen[-1]["out_json_path"].name == "d.json"
+    monkeypatch.setattr(ap, "_check_dual_dso_parity", lambda h, d: False)
+    with pytest.raises(ap.PipelineError) as e_par:
+        ap._pre_dso_verify_exec(_pdv_ns())
+    assert e_par.value.reason_code == "PRE_DSO_VERIFY_FAILED"
+    monkeypatch.setattr(ap, "_check_dual_dso_parity", lambda h, d: True)
+    monkeypatch.setattr(ap, "_run_host_dso_verify", lambda **k: {**ok_env, "caught_timeout": 1})
+    with pytest.raises(ap.PipelineError) as e_hs:
+        ap._pre_dso_verify_exec(_pdv_ns())
+    assert e_hs.value.reason_code == "MUTATE_GATE_RESULT_INVALID"
+    monkeypatch.setattr(ap, "_run_host_dso_verify", lambda **k: dict(ok_env))
+    monkeypatch.setattr(ap, "_run_docker_dso_verify", lambda **k: {**ok_env, "caught_timeout": 1})
+    with pytest.raises(ap.PipelineError) as e_ds:
+        ap._pre_dso_verify_exec(_pdv_ns())
+    assert e_ds.value.reason_code == "MUTATE_GATE_RESULT_INVALID"
+
+    # _dso_pack_exec mutate-gate auto-discovery, conflict, missing, single-trigger guards, and dual reuse copy/fallback
+    def _fake_ml_ok(cmd, *a, **k):
+        if "--json-out" in cmd:
+            Path(cmd[cmd.index("--json-out") + 1]).write_text(json.dumps({"summary": {"total": 0}, "mutants": []}), encoding="utf-8", newline="\n")
+        return ap.bounded_process.BoundedResult(0, False, None, b"", b"", "OK")
+    monkeypatch.setattr(ap.bounded_process, "run_bounded", _fake_ml_ok)
+    dp_st = tmp_path / "dp_reuse_st"
+    (dp_st / "evidence").mkdir(parents=True)
+    src_h, src_d = tmp_path / "src_h.json", tmp_path / "src_d.json"
+    src_h.write_text('{"h": 1}\n', encoding="utf-8", newline="\n")
+    src_d.write_text('{"d": 1}\n', encoding="utf-8", newline="\n")
+    mg_reuse_doc = {"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "status": "PASS", "base_oid": "1" * 40, "author_tree_oid": "2" * 40, "host_ended_at_utc": "2026-12-31T00:00:00Z", "docker_ended_at_utc": "2026-12-31T00:00:01Z", "host_dso_result": {**ok_env, "elapsed_sec": 0.1, "json_path": str(src_h)}, "docker_dso_result": {**ok_env, "elapsed_sec": 0.2, "json_path": str(src_d)}}
+    (dp_st / "evidence" / ap.MUTATE_GATE_RECEIPT_FILENAME).write_text(json.dumps(mg_reuse_doc), encoding="utf-8", newline="\n")
+    monkeypatch.setattr(ap, "validate_temp_dir_max_path", lambda p, m: {"ok": True})
+    monkeypatch.setattr(ap, "ensure_safe_temp_dir", lambda td, forb, max_rel_len=146, label="--temp-dir": (tmp_path, {}))
+    monkeypatch.setattr(ap, "build_reproducible_pack", lambda *a, **k: {"sha256": "0" * 64, "bytes": 1})
+    monkeypatch.setattr(ap, "check_spec_review_gate", lambda *a, **k: {"status": "PASS"})
+    monkeypatch.setattr(ap, "check_test_map_baseline_budget", lambda **k: {"status": "PASS", "reason_code": "OK", "exit_code": 0, "elapsed_sec": 0.1, "details": {}})
+    monkeypatch.setattr(ap, "run_full_repo_ast_guards", lambda *a, **k: {"status": "PASS", "reason_code": "OK", "exit_code": 0, "elapsed_sec": 0.1, "timeout_per_group_sec": 60.0, "groups": [], "output_tail": []})
+    reuse_calls: list[int] = []
+    monkeypatch.setattr(ap, "can_reuse_pre_dso_verify", lambda *a, **k: (reuse_calls.append(1), (True, []))[1])
+    monkeypatch.setattr(ap, "_check_dual_dso_parity", lambda h, d: True)
+    monkeypatch.setattr(ap, "_run_host_dso_verify", lambda **k: (_ for _ in ()).throw(AssertionError("should reuse")))
+    monkeypatch.setattr(ap, "_run_docker_dso_verify", lambda **k: (_ for _ in ()).throw(AssertionError("should reuse")))
+    monkeypatch.setattr(ap.affected_tests, "verify_affected_receipt", lambda *a, **k: {"status": "PASS", "scope": "AFFECTED", "base_oid": "1" * 40, "author_tree_oid": "2" * 40, "tests_total": 1, "started_at_utc": "2026-12-31T00:00:05Z"})
+    ext_spy: list[Path | None] = []
+    orig_ext_mut = ap.extract_mutatable_py_from_patch
+    monkeypatch.setattr(ap, "extract_mutatable_py_from_patch", lambda pp, cp=(): (ext_spy.append(pp), orig_ext_mut(pp, cp))[1])
+    ar_dp = tmp_path / "ar_dp.json"
+    ar_dp.write_text("{}", encoding="utf-8", newline="\n")
+    dst_h, dst_d = tmp_path / "copy_h" / "nest" / "h.json", tmp_path / "copy_d" / "d.json"
+    dst_d.parent.mkdir(parents=True, exist_ok=True)
+    dp_ns = argparse.Namespace(repo=str(r_tools), base="HEAD", task_id="T-DP", stage_dir=str(dp_st), out_zip=str(tmp_path / "dp_out.zip"), patch=str(mp), affected_receipt=str(ar_dp), mutate_gate_receipt=None, collect_from_pb_out=None, plan=None, definition=None, prompt=None, e24_discover=None, spec_review_ref="M-1", spec_file_sha256="A" * 64, closed_loop_exempt=None, changed_files=[], base_matrix_json=None, allow_not_run_platform=0, test_files=None, fast_tests=None, cand_matrix_json=None, evidence_files=[], qualnames=[], max_mutants=400, test_map=None, baseline_max_sec=120.0, baseline_probe_timeout=300.0, mutate_test_cmd=None, accept=None, zip_entry_time="fixed", temp_dir=str(tmp_path), run_dual_dso_verify=1, parallel_dual=0, docker_image="img@sha256:" + "1" * 64, dso_verify_timeout=60.0, host_dso_json_out=str(dst_h), docker_dso_json_out=str(dst_d), mutate_total_timeout=600.0, mutate_workers="2", mutant_memory_limit_mb=1024)
+    vmg_spy: list[dict] = []
+    orig_vmg = ap.verify_mutate_gate_receipt
+    monkeypatch.setattr(ap, "verify_mutate_gate_receipt", lambda *a, **k: (vmg_spy.append(dict(k)), orig_vmg(*a, **k))[1])
+    rep_dp_r = ap._dso_pack_exec(dp_ns)
+    assert rep_dp_r["exit_code"] == 0 and dst_h.read_text(encoding="utf-8") == '{"h": 1}\n' and dst_d.read_text(encoding="utf-8") == '{"d": 1}\n'
+    assert ext_spy[-1] == mp.resolve() and vmg_spy[-1]["patch_path"] == mp.resolve() and vmg_spy[-1]["affected_started_at_utc"] == "2026-12-31T00:00:05Z"
+    mg_chk_p = next(c for c in rep_dp_r["checks"] if c["name"] == "mutate_gate_receipt_guard")
+    assert mg_chk_p["status"] == "PASS" and 0.0 <= mg_chk_p["elapsed_sec"] < 10.0 and len(str(mg_chk_p["elapsed_sec"]).split(".")[1]) <= 3
+    # Reuse copy edge cases: dst_j=None, missing json_path, nonexistent src_p, same src==dst
+    assert ap._dso_pack_exec(argparse.Namespace(**{**vars(dp_ns), "host_dso_json_out": None, "docker_dso_json_out": None}))["exit_code"] == 0
+    assert ap._dso_pack_exec(argparse.Namespace(**{**vars(dp_ns), "host_dso_json_out": str(src_h), "docker_dso_json_out": str(src_d)}))["exit_code"] == 0
+    mg_no_jp = json.loads(json.dumps(mg_reuse_doc))
+    del mg_no_jp["host_dso_result"]["json_path"]
+    mg_no_jp["docker_dso_result"]["json_path"] = str(tmp_path / "missing_src_d.json")
+    mg_no_jp_f = tmp_path / "mg_no_jp.json"
+    mg_no_jp_f.write_text(json.dumps(mg_no_jp), encoding="utf-8", newline="\n")
+    st_no_ev = tmp_path / "st_no_ev"
+    st_no_ev.mkdir()
+    dst_no_h, dst_no_d = tmp_path / "no_h.json", tmp_path / "no_d.json"
+    assert ap._dso_pack_exec(argparse.Namespace(**{**vars(dp_ns), "stage_dir": str(st_no_ev), "mutate_gate_receipt": str(mg_no_jp_f), "host_dso_json_out": str(dst_no_h), "docker_dso_json_out": str(dst_no_d)}))["exit_code"] == 0
+    assert (st_no_ev / "evidence" / ap.MUTATE_GATE_RECEIPT_FILENAME).read_bytes() == mg_no_jp_f.read_bytes()
+    assert not dst_no_h.exists() and not dst_no_d.exists()
+    # Conflict when --mutate-gate-receipt bytes differ from stage_dir copy
+    diff_mg = tmp_path / "diff_mg.json"
+    diff_mg.write_bytes((dp_st / "evidence" / ap.MUTATE_GATE_RECEIPT_FILENAME).read_bytes() + b"\n")
+    dp_ns_c = argparse.Namespace(**{**vars(dp_ns), "mutate_gate_receipt": str(diff_mg)})
+    with pytest.raises(ap.PipelineError) as e_cf:
+        ap._dso_pack_exec(dp_ns_c)
+    assert e_cf.value.reason_code == "MUTATE_GATE_RECEIPT_CONFLICT"
+    # Fallback parallel_dual=1 uses ThreadPoolExecutor; parallel_dual=0 does not
+    tpe_hits: list[int] = []
+    orig_tpe = ap.concurrent.futures.ThreadPoolExecutor
+    monkeypatch.setattr(ap.concurrent.futures, "ThreadPoolExecutor", lambda *a, **k: (tpe_hits.append(1), orig_tpe(*a, **k))[1])
+    monkeypatch.setattr(ap, "can_reuse_pre_dso_verify", lambda *a, **k: (False, ["status"]))
+    ran_pd = []
+    monkeypatch.setattr(ap, "_run_host_dso_verify", lambda **k: (ran_pd.append("h") or {**ok_env, "elapsed_sec": 0.1}))
+    monkeypatch.setattr(ap, "_run_docker_dso_verify", lambda **k: (ran_pd.append("d") or {**ok_env, "elapsed_sec": 0.1}))
+    assert ap._dso_pack_exec(argparse.Namespace(**{**vars(dp_ns), "parallel_dual": 1}))["exit_code"] == 0 and set(ran_pd) == {"h", "d"} and tpe_hits == [1]
+    tpe_hits.clear()
+    ran_pd.clear()
+    assert ap._dso_pack_exec(argparse.Namespace(**{**vars(dp_ns), "parallel_dual": 0}))["exit_code"] == 0 and set(ran_pd) == {"h", "d"} and tpe_hits == []
+    # mg_doc=NOT_REQUIRED skips can_reuse_pre_dso_verify; mg_doc=None skips can_reuse_pre_dso_verify
+    reuse_calls.clear()
+    mg_nr_only = tmp_path / "mg_nr_only.json"
+    mg_nr_only.write_text(json.dumps({"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "status": "NOT_REQUIRED", "base_oid": "1" * 40, "author_tree_oid": "2" * 40}), encoding="utf-8", newline="\n")
+    st_nr = tmp_path / "st_nr_only"
+    st_nr.mkdir()
+    monkeypatch.setattr(ap, "can_reuse_pre_dso_verify", lambda *a, **k: (reuse_calls.append(1), (True, []))[1])
+    rep_nr_d = ap._dso_pack_exec(argparse.Namespace(**{**vars(dp_ns), "stage_dir": str(st_nr), "patch": str(doc_patch), "mutate_gate_receipt": str(mg_nr_only), "parallel_dual": 0}))
+    assert rep_nr_d["exit_code"] == 0 and reuse_calls == []
+    st_none = tmp_path / "st_none_mg"
+    st_none.mkdir()
+    rep_none_d = ap._dso_pack_exec(argparse.Namespace(**{**vars(dp_ns), "stage_dir": str(st_none), "patch": None, "changed_files": ["docs/a.md"], "mutate_gate_receipt": None, "parallel_dual": 0}))
+    assert rep_none_d["exit_code"] == 0 and reuse_calls == []
+    assert next(c for c in rep_none_d["checks"] if c["name"] == "dual_dso_verify")["details"]["reused_from_pre_dso_verify"] is False
+    # Missing receipt fails cleanly for each single trigger: (1) ns.patch only, (2) mutatable_py only, (3) raw_mg_arg only (nonexistent)
+    (dp_st / "evidence" / ap.MUTATE_GATE_RECEIPT_FILENAME).unlink()
+    rep_miss = ap._dso_pack_exec(dp_ns)
+    assert rep_miss["overall_status"] == "MUTATE_GATE_RECEIPT_MISSING" and 0.0 <= rep_miss["elapsed_sec"] < 10.0
+    mg_fail_chk = next(c for c in rep_miss["checks"] if c["name"] == "mutate_gate_receipt_guard")
+    assert mg_fail_chk["status"] == "FAIL" and mg_fail_chk["reason_code"] == "MUTATE_GATE_RECEIPT_MISSING" and mg_fail_chk["elapsed_sec"] == 0.0
+    for lbl_t, ov_t in (
+        ("patch_only", {"patch": str(doc_patch), "changed_files": [], "mutate_gate_receipt": None}),
+        ("mut_py_only", {"patch": None, "changed_files": ["scripts/m.py"], "mutate_gate_receipt": None}),
+        ("raw_mg_only", {"patch": None, "changed_files": ["docs/a.md"], "mutate_gate_receipt": str(tmp_path / "nope_mg.json")}),
+    ):
+        st_t = tmp_path / f"st_trig_{lbl_t}"
+        st_t.mkdir()
+        r_t = ap._dso_pack_exec(argparse.Namespace(**{**vars(dp_ns), "stage_dir": str(st_t), **ov_t}))
+        assert r_t["overall_status"] == "MUTATE_GATE_RECEIPT_MISSING", lbl_t
+        mg_c_t = next(c for c in r_t["checks"] if c["name"] == "mutate_gate_receipt_guard")
+        assert mg_c_t["elapsed_sec"] == 0.0 and "mutatable_py_count" in mg_c_t["details"], lbl_t
+    # Fresh stage_dir with no evidence/ and no affected_receipt still creates evidence/ for mutate_gate_receipt.json
+    st_no_ev2 = tmp_path / "st_no_ev2"
+    st_no_ev2.mkdir()
+    r_no_ev2 = ap._dso_pack_exec(argparse.Namespace(**{**vars(dp_ns), "stage_dir": str(st_no_ev2), "patch": None, "changed_files": [], "affected_receipt": None, "mutate_gate_receipt": str(mg_nr_only), "run_dual_dso_verify": 0}))
+    assert r_no_ev2["exit_code"] == 0 and (st_no_ev2 / "evidence" / ap.MUTATE_GATE_RECEIPT_FILENAME).read_bytes() == mg_nr_only.read_bytes()

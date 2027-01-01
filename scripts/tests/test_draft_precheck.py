@@ -3053,16 +3053,102 @@ def test_r56_nb25_draft_precheck_passes_cand_repo_root(tmp_path, monkeypatch):
     (work / 'plan.json').write_text('{"allowed_paths": ["scripts/affected_tests.py"]}', encoding='utf-8', newline='\n')
     ar = tmp_path / 'ar.json'
     ar.write_text('{}', encoding='utf-8', newline='\n')
+    mg = tmp_path / 'mg.json'
+    mg.write_text('{}', encoding='utf-8', newline='\n')
     seen_rr = []
     monkeypatch.setattr(q2.affected_tests, 'compute_author_tree_oid', lambda *a, **kw: 't' * 40)
     def _spy(path, **kw):
         seen_rr.append(kw.get('repo_root'))
         return {'status': 'PASS', 'scope': 'AFFECTED', 'selected_files': ['scripts/tests/test_a.py']}
     monkeypatch.setattr(q2.affected_tests, 'verify_affected_receipt', _spy)
+    import aud_pipeline as ap
+    monkeypatch.setattr(ap, 'verify_mutate_gate_receipt', lambda *a, **kw: {'status': 'PASS'})
     monkeypatch.setattr(q2, 'assert_baseclone', lambda *a, **kw: 'b' * 40)
     monkeypatch.setattr(q2, '_build_verify_all_env', lambda *a, **kw: {})
     monkeypatch.setattr(q2, '_run_or_load_base_verify', lambda *a, **kw: (0, {'FAIL_IDS': [], 'FAILED_GATES': [], 'LOG_SHA256': 'a'}, {'status': 'HIT'}))
     monkeypatch.setattr(q2, '_run_verify_clone', lambda *a, **kw: (0, {'FAIL_IDS': [], 'FAILED_GATES': [], 'LOG_SHA256': 'b'}, None))
     monkeypatch.setattr(q2, 'classify_base_candidate', lambda *a, **kw: 'VERIFY_ALL_PASS')
-    det, _ = q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=ar)
+    det, _ = q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=ar, mutate_gate_receipt=mg)
     assert seen_rr == [cand] and det['AFFECTED_FAST']['reason_code'] == 'REUSED_RECEIPT'
+
+
+def test_c3_draft_precheck_requires_mutate_gate_receipt_when_not_synthetic(tmp_path, monkeypatch):
+    work = tmp_path / 'w_c3_dp'
+    (work / 'candclone' / 'scripts' / 'tests').mkdir(parents=True)
+    (work / 'plan.json').write_text('{"allowed_paths": ["scripts/affected_tests.py"]}', encoding='utf-8', newline='\n')
+    monkeypatch.setattr(q2.affected_tests, 'compute_author_tree_oid', lambda *a, **kw: 't' * 40)
+    monkeypatch.setattr(q2, 'assert_baseclone', lambda *a, **kw: 'b' * 40)
+    with pytest.raises(q2.DraftError, match='MUTATE_GATE_RECEIPT_MISSING'):
+        q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path)
+    # Invalid receipt raises its exact reason code
+    bad_mg = tmp_path / 'bad_mg.json'
+    bad_mg.write_text('{"schema_version": 99}', encoding='utf-8', newline='\n')
+    with pytest.raises(q2.DraftError, match='MUTATE_GATE_BINDING_MISMATCH'):
+        q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, mutate_gate_receipt=bad_mg)
+    # synthetic=True bypasses mutate gate requirement
+    monkeypatch.setattr(q2, '_build_verify_all_env', lambda *a, **kw: {})
+    monkeypatch.setattr(q2, '_run_or_load_base_verify', lambda *a, **kw: (0, {'FAIL_IDS': [], 'FAILED_GATES': [], 'LOG_SHA256': 'a'}, {'status': 'HIT'}))
+    monkeypatch.setattr(q2, '_run_verify_clone', lambda *a, **kw: (0, {'FAIL_IDS': [], 'FAILED_GATES': [], 'LOG_SHA256': 'b'}, None))
+    monkeypatch.setattr(q2, 'classify_base_candidate', lambda *a, **kw: 'VERIFY_ALL_PASS')
+    det_syn, _ = q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, synthetic=True)
+    assert det_syn['AFFECTED_FAST']['reason_code'] == 'COVERED_BY_FULL_VERIFY_ALL'
+
+    # Auto-discovery from work/mutate_gate_receipt.json & affected_receipt.parent/mutate_gate_receipt.json, plus author.patch detection
+    import aud_pipeline as ap
+    seen_mg_kw = []
+    monkeypatch.setattr(ap, 'verify_mutate_gate_receipt', lambda p, **kw: (seen_mg_kw.append((Path(p), kw.get('patch_path'))), {'status': 'PASS'})[1])
+    mg_work = work / ap.MUTATE_GATE_RECEIPT_FILENAME
+    mg_work.write_text('{}', encoding='utf-8', newline='\n')
+    q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path)
+    assert seen_mg_kw[-1] == (mg_work, None)
+    mg_work.unlink()
+
+    ar_dir = tmp_path / 'ar_dir'
+    ar_dir.mkdir()
+    ar_f = ar_dir / 'ar.json'
+    ar_f.write_text('{}', encoding='utf-8', newline='\n')
+    mg_ar_dir = ar_dir / ap.MUTATE_GATE_RECEIPT_FILENAME
+    mg_ar_dir.write_text('{}', encoding='utf-8', newline='\n')
+    monkeypatch.setattr(q2.affected_tests, 'verify_affected_receipt', lambda *a, **kw: {'status': 'PASS', 'scope': 'AFFECTED', 'selected_files': []})
+    q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=ar_f)
+    assert seen_mg_kw[-1] == (mg_ar_dir, None)
+
+    # author.patch overrides docs-only plan.json & passes patch_path
+    (work / 'plan.json').write_text('{"allowed_paths": ["docs/a.md"]}', encoding='utf-8', newline='\n')
+    patch_f = work / 'author.patch'
+    patch_f.write_text('diff --git a/scripts/m.py b/scripts/m.py\n+++ b/scripts/m.py\n', encoding='utf-8', newline='\n')
+    seen_mg_kw.clear()
+    q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=ar_f)
+    assert seen_mg_kw[-1] == (mg_ar_dir, patch_f)
+    patch_f.unlink()
+
+    # docs-only affected_receipt without mutate_gate_receipt still succeeds (need_mg=False), even when work/mutate_gate_receipt.json exists
+    mg_ar_dir.unlink()
+    mg_work.write_text('{}', encoding='utf-8', newline='\n')
+    seen_mg_kw.clear()
+    tree_calls = []
+    monkeypatch.setattr(q2.affected_tests, 'compute_author_tree_oid', lambda *a, **kw: (tree_calls.append(1) or 't' * 40))
+    q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=ar_f)
+    assert tree_calls == [1] and seen_mg_kw == []
+
+    # Explicit mutate_gate_receipt takes precedence over decoy work/mutate_gate_receipt.json; affected_receipt=None + need_mg=True still computes author_tree_oid
+    (work / 'plan.json').write_text('{"allowed_paths": ["scripts/affected_tests.py"]}', encoding='utf-8', newline='\n')
+    explicit_mg = tmp_path / 'explicit_mg.json'
+    explicit_mg.write_text('{}', encoding='utf-8', newline='\n')
+    seen_mg_tree = []
+    monkeypatch.setattr(ap, 'verify_mutate_gate_receipt', lambda p, **kw: (seen_mg_tree.append((Path(p), kw.get('author_tree_oid'))), {'status': 'PASS'})[1])
+    tree_calls.clear()
+    q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, mutate_gate_receipt=explicit_mg)
+    assert tree_calls == [1] and seen_mg_tree == [(explicit_mg, 't' * 40)]
+    monkeypatch.setattr(ap, 'verify_mutate_gate_receipt', lambda p, **kw: (seen_mg_kw.append((Path(p), kw.get('patch_path'))), {'status': 'PASS'})[1])
+
+    # Explicit nonexistent mutate_gate_receipt fails even when synthetic=True; synthetic=True with mutatable plan ignores work/mutate_gate_receipt.json
+    (work / 'plan.json').write_text('{"allowed_paths": ["scripts/affected_tests.py"]}', encoding='utf-8', newline='\n')
+    mg_work.write_text('{}', encoding='utf-8', newline='\n')
+    seen_mg_kw.clear()
+    q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, synthetic=True)
+    assert seen_mg_kw == []
+    with pytest.raises(q2.DraftError, match='MUTATE_GATE_RECEIPT_MISSING'):
+        q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, synthetic=True, mutate_gate_receipt=tmp_path / 'nope.json')
+    q2._run_base_diff_verify_all(work, 'b' * 40, {}, gate4_mode='grouped', groups_n=4, eff_timeout=120, cache_dir=tmp_path, synthetic=True, mutate_gate_receipt=mg_work)
+    assert len(seen_mg_kw) == 1

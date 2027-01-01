@@ -240,10 +240,17 @@ def test_td144a_fast_unit_verify_pack_mocked_branches(tmp_path: Path, monkeypatc
             rc_m = 2 if mode["case"] == "rc2" else (1 if mode["case"] == "rc1" else 0)
             st_m = "SURVIVED" if rc_m == 1 else "CAUGHT"
             reason_m = "" if mode["case"] == "rc2" else ("OK" if rc_m == 0 else "MUTANTS_SURVIVED")
+            summary_obj = {
+                "total": 1, "caught": 1 if rc_m == 0 else 0,
+                "survived": 1 if rc_m == 1 else 0, "accepted": 0, "invalid": 0,
+                "exit_code": rc_m, "verdict": "PASS", "reason": reason_m, "full_run": sfr,
+            }
+            if mode.get("caught_timeout") != "__OMIT__":
+                summary_obj["caught_timeout"] = mode.get("caught_timeout", 0)
             jout.write_bytes(json.dumps({
                 "full_run": tfr, "workers": 4,
                 "cache": {"enabled": True, "hit": False, "cache_key": "k", "source_report_sha256": "s"},
-                "summary": {"total": 1, "caught": 1 if rc_m == 0 else 0, "caught_timeout": 0, "survived": 1 if rc_m == 1 else 0, "accepted": 0, "invalid": 0, "exit_code": rc_m, "verdict": "PASS", "reason": reason_m, "full_run": sfr},
+                "summary": summary_obj,
                 "mutants": [{"id": "M-1", "status": st_m}],
             }).encode("utf-8"))
             return bounded_process.BoundedResult(rc_m, False, None, b"", b"", bounded_process.KILL_NOT_NEEDED)
@@ -309,6 +316,25 @@ def test_td144a_fast_unit_verify_pack_mocked_branches(tmp_path: Path, monkeypatc
     mode["case"] = "no_json"
     rc_nj, rep_nj = dv.verify_pack(repo=repo, pack_path=pack_dir, work_parent=tmp_path, skip_fast=True)
     assert rc_nj == dv.EXIT_INCOMPLETE and rep_nj["checks"][-1]["reason_code"] == "MUTATE_ERROR"
+
+    # C2: caught_timeout > 0, negative, bool, or non-int MUST FAIL even when rc == 0; omitted defaults to 0 -> PASS
+    mode["case"] = "ok"
+    for bad_ct in (1, -1, True, "0"):
+        mode["caught_timeout"] = bad_ct
+        rc_ct, rep_ct = dv.verify_pack(
+            repo=repo, pack_path=pack_dir, work_parent=tmp_path, skip_fast=True,
+            monotonic_fn=FakeClock([100.0], tail_step=1.0),
+        )
+        assert rc_ct == dv.EXIT_BLOCKING and rep_ct["checks"][-1]["status"] == "FAIL"
+        assert rep_ct["checks"][-1]["reason_code"] == "MUTANTS_CAUGHT_TIMEOUT"
+        assert 1.0 <= rep_ct["checks"][-1]["elapsed_sec"] < 50.0
+    mode["caught_timeout"] = "__OMIT__"
+    rc_ct_ok, rep_ct_ok = dv.verify_pack(
+        repo=repo, pack_path=pack_dir, work_parent=tmp_path, skip_fast=True,
+        monotonic_fn=FakeClock([100.0], tail_step=1.0),
+    )
+    assert rc_ct_ok == dv.EXIT_INCOMPLETE and rep_ct_ok["checks"][-1]["status"] == "PASS"
+    mode.pop("caught_timeout", None)
 
     dam_before = len(seen_dam)
     pack_nm = tmp_path / "pdir_nm"
@@ -1182,6 +1208,45 @@ def test_td144a_precondition1_full_run_enforcement_and_m3_workers_cache(tmp_path
     dam_chks = [c for c in rep_part["checks"] if c["name"] == "diff_ast_mutate"]
     assert len(dam_chks) == 1
     assert dam_chks[0]["status"] == "FAIL" and dam_chks[0]["reason_code"] == "PARTIAL_MUTATION_RUN_FORBIDDEN"
+
+    # 4. C2: caught_timeout > 0 (or non-int/bool/negative) MUST FAIL even when subprocess rc == 0; omitted key passes
+    import itertools
+    monkeypatch.setattr(dv.time, "monotonic", itertools.count(1000.0, 0.5).__next__)
+    for bad_to in (1, -1, True, "0"):
+        stub_dam.write_bytes((
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "jout = Path(sys.argv[sys.argv.index('--json-out') + 1])\n"
+            f"jout.write_bytes(json.dumps({{\n"
+            "    'full_run': True, 'workers': 1,\n"
+            "    'cache': {'enabled': False, 'hit': False, 'cache_key': None, 'source_report_sha256': None},\n"
+            f"    'summary': {{'total': 1, 'caught': 0, 'caught_timeout': {bad_to!r}, 'survived': 0, 'accepted': 0, 'invalid': 0, 'exit_code': 0, 'verdict': 'PASS', 'reason': 'OK', 'full_run': True}},\n"
+            "    'mutants': [{'id': 'M-1', 'status': 'CAUGHT_TIMEOUT'}],\n"
+            "    'stale_accepted': [], 'unnecessary_accepted': [], 'out_of_scope_accepted': [],\n"
+            "}).encode('utf-8'))\n"
+            "raise SystemExit(0)\n"
+        ).encode("utf-8"))
+        rc_to, rep_to = dv.verify_pack(repo=repo, pack_path=pack_zip, work_parent=tmp_path)
+        assert rc_to == dv.EXIT_BLOCKING and rep_to["overall_status"] == "BLOCKING"
+        dam_to = next(c for c in rep_to["checks"] if c["name"] == "diff_ast_mutate")
+        assert dam_to["status"] == "FAIL" and dam_to["reason_code"] == "MUTANTS_CAUGHT_TIMEOUT"
+        assert 0.0 <= dam_to["elapsed_sec"] < 100.0
+    # Omitted caught_timeout defaults to 0 -> PASS
+    stub_dam.write_bytes((
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "jout = Path(sys.argv[sys.argv.index('--json-out') + 1])\n"
+        "jout.write_bytes(json.dumps({\n"
+        "    'full_run': True, 'workers': 1,\n"
+        "    'cache': {'enabled': False, 'hit': False, 'cache_key': None, 'source_report_sha256': None},\n"
+        "    'summary': {'total': 1, 'caught': 1, 'survived': 0, 'accepted': 0, 'invalid': 0, 'exit_code': 0, 'verdict': 'PASS', 'reason': 'OK', 'full_run': True},\n"
+        "    'mutants': [{'id': 'M-1', 'status': 'CAUGHT'}],\n"
+        "    'stale_accepted': [], 'unnecessary_accepted': [], 'out_of_scope_accepted': [],\n"
+        "}).encode('utf-8'))\n"
+        "raise SystemExit(0)\n"
+    ).encode("utf-8"))
+    rc_omit, rep_omit = dv.verify_pack(repo=repo, pack_path=pack_zip, work_parent=tmp_path)
+    assert rc_omit == 0 and rep_omit["overall_status"] == "VERIFIED"
 
 
 def test_verify_pack_end_to_end_verified_skipfast_blocking_and_cli(tmp_path: Path) -> None:

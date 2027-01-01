@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import tempfile
 import time
 import uuid
@@ -147,19 +148,72 @@ def host_heavy_lock(lock_path: Path | str | None = None):
         os.close(fd)
 
 
+HOST_PROC_PROBE_TIMEOUT_SEC = 45.0
+HOST_PROC_PROBE_MAX_ATTEMPTS = 2
+HOST_PROC_PROBE_ERR_MSG_LIMIT = 300
+_POSIX_PS_ROW_RE = re.compile(r"^\s*\d+\s+")
+
+
+def _safe_probe_err_excerpt(out: str, *, posix_ps: bool = False) -> str:
+    """Drop process rows carrying command lines/tokens and bound probe error text."""
+    kept: list[str] = []
+    for ln in out.split("\n"):
+        if "\t" in ln:
+            continue
+        if posix_ps and _POSIX_PS_ROW_RE.match(ln):
+            continue
+        s = ln.strip()
+        if s:
+            kept.append(s)
+    return "; ".join(kept)[:HOST_PROC_PROBE_ERR_MSG_LIMIT]
+
+
+def _run_host_proc_probe(
+    cmd: list[str],
+    cwd: str,
+    runner_fn: Callable[[list[str], str, float], tuple[int | None, bool, str | None, str]],
+    timeout: float,
+    label: str,
+    *,
+    posix_ps: bool = False,
+) -> str:
+    """Run host process probe with timeout-only retry (max 2 attempts) and secret-safe errors."""
+    for attempt in range(1, HOST_PROC_PROBE_MAX_ATTEMPTS + 1):
+        rc, to, err, out = runner_fn(cmd, cwd, timeout)
+        if rc == 0 and not to and err is None:
+            if attempt > 1:
+                sys.stderr.write(f"HOST_PROCESS_PROBE_RETRY attempt={attempt}\n")
+            return out
+        if to is True and err is None and attempt < HOST_PROC_PROBE_MAX_ATTEMPTS:
+            continue
+        out_bytes = len(out.encode("utf-8", errors="replace"))
+        excerpt = _safe_probe_err_excerpt(out, posix_ps=posix_ps)
+        raise DockerVerifyError(
+            "DOCKER_PROBE_FAILED",
+            f"{label} failed: attempt={attempt} rc={rc} timed_out={to} err={err!r} out_bytes={out_bytes} msg={excerpt}",
+        )
+    raise DockerVerifyError("DOCKER_PROBE_FAILED", f"{label} failed: exhausted attempts")
+
+
 def list_host_processes(
     *,
     is_windows: bool | None = None,
     runner_fn: Callable[[list[str], str, float], tuple[int | None, bool, str | None, str]] = default_runner,
     proc_root: Path = Path("/proc"),
     cwd: str = ".",
+    timeout: float = HOST_PROC_PROBE_TIMEOUT_SEC,
 ) -> list[tuple[int, str]]:
     """C4(a): Read-only host process table via Win32_Process (Windows) or /proc|ps (POSIX)."""
     win = (os.name == "nt") if is_windows is None else bool(is_windows)
     if win:
-        rc, to, err, out = runner_fn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WIN_PROC_PS_CMD], cwd, 15.0)
-        if rc != 0 or to or err:
-            raise DockerVerifyError("DOCKER_PROBE_FAILED", f"Win32_Process failed: {out}")
+        out = _run_host_proc_probe(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", WIN_PROC_PS_CMD],
+            cwd,
+            runner_fn,
+            timeout,
+            "Win32_Process",
+            posix_ps=False,
+        )
         rows = []
         for ln in out.splitlines():
             p_s, sep, cmd = ln.partition("\t")
@@ -180,9 +234,14 @@ def list_host_processes(
         if not rows:
             raise DockerVerifyError("DOCKER_PROBE_FAILED", "/proc returned empty host process list")
         return rows
-    rc, to, err, out = runner_fn(["ps", "-eo", "pid=,args="], cwd, 15.0)
-    if rc != 0 or to or err:
-        raise DockerVerifyError("DOCKER_PROBE_FAILED", f"ps failed: {out}")
+    out = _run_host_proc_probe(
+        ["ps", "-eo", "pid=,args="],
+        cwd,
+        runner_fn,
+        timeout,
+        "ps",
+        posix_ps=True,
+    )
     rows = [(int(ps[0]), ps[1]) for ln in out.splitlines() if len(ps := ln.strip().split(None, 1)) == 2 and ps[0].isdigit()]
     if not rows:
         raise DockerVerifyError("DOCKER_PROBE_FAILED", "ps returned empty host process list")

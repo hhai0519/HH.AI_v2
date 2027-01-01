@@ -61,6 +61,24 @@ def _write_junit(path: Path, cases: list[tuple[str, str, str]]) -> Path:
     return path
 
 
+def _v2_stage_fields(sel_files: list[str] = (), *, extra_lf: list[str] = (), scope: str = "AFFECTED", lf_status: str = "NOT_CONFIGURED") -> dict:
+    s1 = list(af.ALL_AST_GUARD_NODEIDS)
+    s2 = list(extra_lf)
+    s3 = [] if scope == "NO_EFFECT" else list(sel_files)
+    ts0, ts1 = "2026-12-31T00:00:00Z", "2026-12-31T00:00:01Z"
+    return {
+        "started_at_utc": ts0,
+        "ended_at_utc": ts1,
+        "last_failed_load_status": lf_status,
+        "extra_last_failed": list(extra_lf),
+        "stages": [
+            {"name": "ast_guards", "order": 1, "files_or_nodeids": s1, "started_at_utc": ts0, "ended_at_utc": ts0, "elapsed_sec": 0.1, "status": "PASS", "rc": 0},
+            {"name": "changed_and_last_failed", "order": 2, "files_or_nodeids": s2, "started_at_utc": ts0, "ended_at_utc": ts0, "elapsed_sec": 0.0, "status": "PASS", "rc": 0},
+            {"name": "remaining_affected", "order": 3, "files_or_nodeids": s3, "started_at_utc": ts0, "ended_at_utc": ts1, "elapsed_sec": 0.2, "status": "PASS", "rc": 0},
+        ],
+    }
+
+
 def _init_git_repo(repo_dir: Path) -> str:
     repo_dir.mkdir(parents=True, exist_ok=True)
     env = {"PATH": subprocess.os.environ.get("PATH", ""), "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": subprocess.os.devnull}
@@ -91,10 +109,12 @@ def _init_git_repo(repo_dir: Path) -> str:
 
 def test_mut_fast_constants_and_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import prompt_builder as pb
-    assert af.RECEIPT_SCHEMA_VERSION == 1
+    assert af.RECEIPT_SCHEMA_VERSION == 2
     assert af._EMPTY_RUN_OUT == {
         "status": "FAIL", "scope": "UNKNOWN", "reason_code": "", "escalation_reason": None,
         "rc": 0, "timed_out": False, "selected_files": [], "executed_files": [], "groups": [],
+        "stages": [], "extra_last_failed": [], "last_failed_load_status": "NOT_CONFIGURED",
+        "started_at_utc": "", "ended_at_utc": "",
         "tests_total": 0, "failures": 0, "errors": 0, "skipped": 0,
         "estimated_sec": None, "timeout_sec": 0.0, "elapsed_sec": 0.0, "workers": 0,
         "uncalibrated_default_sec": None, "uncalibrated_count": 0, "cleanup_error": None,
@@ -134,7 +154,7 @@ def test_mut_fast_constants_and_helpers(tmp_path: Path, monkeypatch: pytest.Monk
         mkdir_kw.append((self.name, parents, exist_ok))
         return orig_mkdir(self, mode=mode, parents=parents, exist_ok=exist_ok)
     monkeypatch.setattr(Path, "mkdir", _spy_mkdir)
-    ar = af.build_affected_receipt(base_oid="1" * 40, author_tree_oid="2" * 40, author_paths=["scripts/a.py"], result={"status": "PASS", "scope": "NO_EFFECT"})
+    ar = af.build_affected_receipt(base_oid="1" * 40, author_tree_oid="2" * 40, author_paths=["scripts/a.py"], result={"status": "PASS", "scope": "NO_EFFECT", **_v2_stage_fields(scope="NO_EFFECT")})
     assert ar["tests_total"] == 0 and ar["failures"] == 0 and ar["errors"] == 0 and ar["skipped"] == 0 and ar["elapsed_sec"] == 0.0
     assert ar["workers"] == 0 and ar["author_patch_sha256"] is None
     nested_p = tmp_path / "nest_a" / "nest_b" / "r.json"
@@ -177,7 +197,7 @@ def test_mut_fast_constants_and_helpers(tmp_path: Path, monkeypatch: pytest.Monk
     with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_INVALID"):
         af.verify_affected_receipt(list_p, expected_base_oid="1" * 40, expected_author_tree_oid="2" * 40, expected_author_paths=["scripts/a.py"])
     base, tree, paths = "1" * 40, "2" * 40, ["scripts/a.py"]
-    af_base = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "executed_files": ["scripts/tests/test_a.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1, "failures": 0, "errors": 0}], "tests_total": 1})
+    af_base = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "executed_files": ["scripts/tests/test_a.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1, "failures": 0, "errors": 0}], "tests_total": 1, **_v2_stage_fields(["scripts/tests/test_a.py"])})
     assert af.verify_affected_receipt(af.write_affected_receipt(tmp_path / "af_one.json", af_base), expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)["tests_total"] == 1
     af_ne = af.write_affected_receipt(tmp_path / "af_ne.json", ar)
     assert af.verify_affected_receipt(af_ne, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)["scope"] == "NO_EFFECT"
@@ -189,7 +209,7 @@ def test_mut_fast_constants_and_helpers(tmp_path: Path, monkeypatch: pytest.Monk
             af.verify_affected_receipt(bp, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)
     af_nb18 = af.build_affected_receipt(
         base_oid=base, author_tree_oid=tree, author_paths=paths, author_patch_sha256="A" * 64,
-        result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "executed_files": ["scripts/tests/test_a.py"], "tests_total": 1, "workers": 4, "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1, "failures": 0, "errors": 0}]},
+        result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "executed_files": ["scripts/tests/test_a.py"], "tests_total": 1, "workers": 4, "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1, "failures": 0, "errors": 0}], **_v2_stage_fields(["scripts/tests/test_a.py"])},
     )
     nb18_doc = af.verify_affected_receipt(af.write_affected_receipt(tmp_path / "af_nb18.json", af_nb18), expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)
     assert nb18_doc["workers"] == 4 and nb18_doc["author_patch_sha256"] == "A" * 64
@@ -226,6 +246,7 @@ def test_mut_fast_td232_receipt_group_and_skip_guards(tmp_path: Path) -> None:
             {"name": "g2", "rc": 0, "files": ["scripts/tests/test_b.py"], "tests": 2, "failures": 0, "errors": 0},
         ],
         "tests_total": 4, "failures": 0, "errors": 0, "skipped": 2,
+        **_v2_stage_fields(["scripts/tests/test_a.py", "scripts/tests/test_b.py"]),
     }
     rec = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result=ok_res)
     # Partial skip (e.g. one group all-skipped, total skipped < tests_total) MUST remain valid per M3(e)
@@ -281,6 +302,7 @@ def test_mut_fast_td232_receipt_group_and_skip_guards(tmp_path: Path) -> None:
             "executed_files": ["scripts/tests/test_a.py"],
             "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1, "failures": 0, "errors": 0}],
             "tests_total": 1, "failures": 0, "errors": 0, "skipped": 0,
+            **_v2_stage_fields(["scripts/tests/test_a.py"]),
         },
     )
     rp_one = af.write_affected_receipt(tmp_path / "ok_one.json", ok_one)
@@ -303,7 +325,7 @@ def test_mut_fast_td232_receipt_group_and_skip_guards(tmp_path: Path) -> None:
     assert sk_res["rc"] == 1
 
     # NO_EFFECT strict int == 0 for failures/errors/skipped
-    ne = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=["docs/HANDOVER.md"], result={"status": "PASS", "scope": "NO_EFFECT"})
+    ne = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=["docs/HANDOVER.md"], result={"status": "PASS", "scope": "NO_EFFECT", **_v2_stage_fields(scope="NO_EFFECT")})
     for field, bad_val in (("failures", False), ("errors", False), ("skipped", False), ("skipped", 1), ("failures", 1), ("errors", 1)):
         bad_ne = dict(ne, **{field: bad_val})
         bp = af.write_affected_receipt(tmp_path / f"bad_ne_{field}_{bad_val}.json", bad_ne)
@@ -345,6 +367,7 @@ def test_mut_fast_nb25_and_nb26b_receipt_tampering_and_regex(tmp_path: Path) -> 
             {"name": "g2", "rc": 0, "files": ["scripts/tests/test_b.py"], "tests": 3, "failures": 0, "errors": 0},
         ],
         "tests_total": 5, "failures": 0, "errors": 0,
+        **_v2_stage_fields(["scripts/tests/test_a.py", "scripts/tests/test_b.py"]),
     }
     good = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result=good_res)
     gp = af.write_affected_receipt(tmp_path / "good.json", good)
@@ -386,6 +409,7 @@ def test_mut_fast_nb25_and_nb26b_receipt_tampering_and_regex(tmp_path: Path) -> 
     bad_no_exec = json.loads(json.dumps(good))
     bad_no_exec["selected_files"] = []
     bad_no_exec["executed_files"] = []
+    bad_no_exec["stages"][2]["files_or_nodeids"] = []
     bp_ne = af.write_affected_receipt(tmp_path / "tamper_empty_exec_both.json", bad_no_exec)
     with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_EMPTY_OR_FAILED"):
         af.verify_affected_receipt(bp_ne, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)
@@ -587,7 +611,7 @@ def test_mut_fast_run_affected_tests_matrix(tmp_path: Path, monkeypatch: pytest.
     ne_rp = tmp_path / "ne_r.json"
     ne_out = af.run_affected_tests(tmp_path, [], receipt_path=ne_rp, base_oid="1" * 40, author_tree_oid="2" * 40, author_patch_sha256="E" * 64)
     assert ne_out["status"] == "PASS" and ne_out["estimated_sec"] == 0.0 and ne_out["uncalibrated_default_sec"] == 0.0 and ne_out["timeout_sec"] == 30.0
-    assert ne_out["elapsed_sec"] == 0.123 and ne_rp.is_file()
+    assert ne_out["elapsed_sec"] == 0.247 and ne_rp.is_file()
     ne_rec = json.loads(ne_rp.read_text(encoding="utf-8"))
     assert ne_rec["author_patch_sha256"] == "E" * 64 and ne_rec["workers"] == 0
     assert af.run_affected_tests(tmp_path, [], timeout=42.0)["timeout_sec"] == 42.0
@@ -938,19 +962,22 @@ def test_mut_fast_draft_precheck_winemu_and_nb5(tmp_path: Path, monkeypatch: pyt
     (w_ar / "plan.json").write_text('{"allowed_paths": ["scripts/a.py"]}', encoding="utf-8", newline="\n")
     rp_ar = af.write_affected_receipt(
         tmp_path / "ar_ok.json",
-        af.build_affected_receipt(base_oid="1" * 40, author_tree_oid="2" * 40, author_paths=["scripts/a.py"], result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "executed_files": ["scripts/tests/test_a.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1, "failures": 0, "errors": 0}], "tests_total": 1}),
+        af.build_affected_receipt(base_oid="1" * 40, author_tree_oid="2" * 40, author_paths=["scripts/a.py"], result={"status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "executed_files": ["scripts/tests/test_a.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1, "failures": 0, "errors": 0}], "tests_total": 1, **_v2_stage_fields(["scripts/tests/test_a.py"])}),
     )
+    mg_ar = tmp_path / "mg_ar.json"
+    mg_ar.write_text("{}", encoding="utf-8", newline="\n")
     monkeypatch.setattr(q2.affected_tests, "compute_author_tree_oid", lambda *a, **k: "2" * 40)
+    monkeypatch.setattr(ap, "verify_mutate_gate_receipt", lambda *a, **k: {"status": "PASS"})
     monkeypatch.setattr(q2, "assert_baseclone", lambda *a, **k: "t" * 40)
     monkeypatch.setattr(q2, "_build_verify_all_env", lambda *a, **k: {})
     monkeypatch.setattr(q2, "_run_or_load_base_verify", lambda *a, **k: (0, {"FAIL_IDS": [], "FAILED_GATES": [], "LOG_SHA256": "a"}, {"status": "HIT"}))
     monkeypatch.setattr(q2, "_run_verify_clone", lambda *a, **k: (0, {"FAIL_IDS": [], "FAILED_GATES": [], "LOG_SHA256": "b"}, None))
     monkeypatch.setattr(q2, "classify_base_candidate", lambda *a, **k: "VERIFY_ALL_PASS")
-    det_r, _ = q2._run_base_diff_verify_all(w_ar, "1" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=rp_ar)
+    det_r, _ = q2._run_base_diff_verify_all(w_ar, "1" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=rp_ar, mutate_gate_receipt=mg_ar)
     assert det_r["AFFECTED_FAST"]["reason_code"] == "REUSED_RECEIPT"
     monkeypatch.setattr(q2.affected_tests, "verify_affected_receipt", lambda *a, **k: {"status": "FAIL", "scope": "AFFECTED", "selected_files": []})
     with pytest.raises(q2.DraftError, match="REUSED_RECEIPT"):
-        q2._run_base_diff_verify_all(w_ar, "1" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=rp_ar)
+        q2._run_base_diff_verify_all(w_ar, "1" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=rp_ar, mutate_gate_receipt=mg_ar)
 
 
 def test_mut_fast_aud_pipeline_dso_pack_and_gate1(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -992,7 +1019,9 @@ def test_mut_fast_aud_pipeline_dso_pack_and_gate1(tmp_path: Path, monkeypatch: p
     (wt / "docs").mkdir(parents=True)
     (wt / "docs" / "HANDOVER.md").write_text("changed\n", encoding="utf-8", newline="\n")
     tree_oid = af.compute_author_tree_oid(repo_p, base_oid, ["docs/HANDOVER.md"], worktree_root=wt)
-    rp_ok = af.write_affected_receipt(tmp_path / "ar_good.json", af.build_affected_receipt(base_oid=base_oid, author_tree_oid=tree_oid, author_paths=["docs/HANDOVER.md"], result={"status": "PASS", "scope": "NO_EFFECT"}))
+    rp_ok = af.write_affected_receipt(tmp_path / "ar_good.json", af.build_affected_receipt(base_oid=base_oid, author_tree_oid=tree_oid, author_paths=["docs/HANDOVER.md"], result={"status": "PASS", "scope": "NO_EFFECT", **_v2_stage_fields(scope="NO_EFFECT")}))
+    mg_ok = tmp_path / "mg_good.json"
+    mg_ok.write_text(json.dumps({"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "base_oid": base_oid, "author_tree_oid": tree_oid, "status": "NOT_REQUIRED"}), encoding="utf-8", newline="\n")
 
     git_cmds: list[list[str]] = []
     orig_rgb = ap._run_git_bounded
@@ -1000,6 +1029,7 @@ def test_mut_fast_aud_pipeline_dso_pack_and_gate1(tmp_path: Path, monkeypatch: p
     st_auto = tmp_path / "st_auto"
     (st_auto / "evidence").mkdir(parents=True)
     (st_auto / "evidence" / af.RECEIPT_FILENAME).write_bytes(rp_ok.read_bytes())
+    (st_auto / "evidence" / ap.MUTATE_GATE_RECEIPT_FILENAME).write_bytes(mg_ok.read_bytes())
     jp_ok = tmp_path / "j_ok.json"
     assert ap.main(["dso-pack", "--repo", str(repo_p), "--base", base_oid, "--task-id", "T", "--stage-dir", str(st_auto), "--patch", str(real_patch), "--out-zip", str(tmp_path / "z_ok.zip"), "--json-out", str(jp_ok)]) == 0
     assert ["checkout", "-q", base_oid] in git_cmds
@@ -1143,6 +1173,7 @@ def test_b2_b3_q2_receipt_verification_matrices(tmp_path: Path) -> None:
         "status": "PASS", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"],
         "executed_files": ["scripts/tests/test_a.py"], "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 3, "failures": 0, "errors": 0}], "tests_total": 3,
         "failures": 0, "errors": 0, "skipped": 0, "elapsed_sec": 1.2, "timeout_sec": 60.0,
+        **_v2_stage_fields(["scripts/tests/test_a.py"]),
     }
     rec = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result=res_ok)
     rp = af.write_affected_receipt(tmp_path / "ar.json", rec)
@@ -1266,7 +1297,11 @@ def test_b4_winemu_strict_merge_and_nb5_draft_precheck(tmp_path: Path, monkeypat
     monkeypatch.setattr(q2, "classify_base_candidate", lambda *a, **kw: "VERIFY_ALL_PASS")
     monkeypatch.setattr(q2.affected_tests, "run_affected_tests", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should not run")))
 
-    det, _ = q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path)
+    monkeypatch.setattr(q2.affected_tests, "compute_author_tree_oid", lambda *a, **kw: "t" * 40)
+    monkeypatch.setattr(ap, "verify_mutate_gate_receipt", lambda *a, **kw: {"status": "PASS"})
+    mg_nb5 = tmp_path / "mg_nb5.json"
+    mg_nb5.write_text("{}", encoding="utf-8", newline="\n")
+    det, _ = q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, mutate_gate_receipt=mg_nb5)
     assert det["AFFECTED_FAST"]["status"] == "PASS" and det["AFFECTED_FAST"]["reason_code"] == "COVERED_BY_FULL_VERIFY_ALL"
     assert "COVERED_BY_FULL_VERIFY_ALL" in capsys.readouterr().out
 
@@ -1297,10 +1332,12 @@ def test_b3_dso_pack_requires_affected_receipt_and_gate1_pass_only(tmp_path: Pat
     tree_oid = af.compute_author_tree_oid(repo_p, base_oid, ["docs/HANDOVER.md"], worktree_root=wt)
     rec = af.build_affected_receipt(
         base_oid=base_oid, author_tree_oid=tree_oid, author_paths=["docs/HANDOVER.md"],
-        result={"status": "PASS", "scope": "NO_EFFECT"},
+        result={"status": "PASS", "scope": "NO_EFFECT", **_v2_stage_fields(scope="NO_EFFECT")},
     )
     rp = af.write_affected_receipt(tmp_path / "affected-receipt.json", rec)
-    rc_ok = ap.main(["dso-pack", "--repo", str(repo_p), "--base", base_oid, "--task-id", "T-AR", "--stage-dir", str(stage), "--patch", str(patch_p), "--affected-receipt", str(rp), "--out-zip", str(oz)])
+    mg_b3 = tmp_path / "mg_b3.json"
+    mg_b3.write_text(json.dumps({"schema_version": ap.MUTATE_GATE_SCHEMA_VERSION, "base_oid": base_oid, "author_tree_oid": tree_oid, "status": "NOT_REQUIRED"}), encoding="utf-8", newline="\n")
+    rc_ok = ap.main(["dso-pack", "--repo", str(repo_p), "--base", base_oid, "--task-id", "T-AR", "--stage-dir", str(stage), "--patch", str(patch_p), "--affected-receipt", str(rp), "--mutate-gate-receipt", str(mg_b3), "--out-zip", str(oz)])
     assert rc_ok == 0 and oz.is_file()
     with zipfile.ZipFile(oz) as zf:
         assert "evidence/affected-receipt.json" in zf.namelist()
@@ -1411,3 +1448,281 @@ def test_b1_explicit_mappings_no_effect_and_escalation(tmp_path: Path, monkeypat
     syn = _make_min_repo(tmp_path / "empty_sel", {"test_a.py": "def test_a(): pass\n"})
     sel_unmap = af.select_affected_tests(syn, ["docs/archive/UNKNOWN.bin"])
     assert sel_unmap["status"] == "ESCALATE_FULL_SUITE" and sel_unmap["selected_files"] == ["scripts/tests/test_a.py"]
+
+
+def test_m1_stage_order_last_failed_and_v2_receipt_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """M1(a)/C5/Q2: Stage 1 runs on NO_EFFECT & halts on fail, last_failed fail-closed, extra_last_failed parity, v1 rejected."""
+    # 1. load_last_failed_tests / save_last_failed_tests
+    assert af.load_last_failed_tests(None) == ([], "NOT_CONFIGURED")
+    assert af.load_last_failed_tests(tmp_path / "absent_lf.json") == ([], "NOT_PRESENT")
+    bad_lf = tmp_path / "bad_lf.json"
+    bad_lf.write_text("{broken", encoding="utf-8", newline="\n")
+    with pytest.raises(af.AffectedSelectError, match="LAST_FAILED_FILE_INVALID"):
+        af.load_last_failed_tests(bad_lf)
+    bad_schema = tmp_path / "bad_schema_lf.json"
+    bad_schema.write_text(json.dumps({"schema_version": 99, "failed_files": []}), encoding="utf-8", newline="\n")
+    with pytest.raises(af.AffectedSelectError, match="LAST_FAILED_FILE_INVALID"):
+        af.load_last_failed_tests(bad_schema)
+    lf_ok = tmp_path / "ok_lf.json"
+    af.save_last_failed_tests(lf_ok, ["scripts/tests/test_b.py", "scripts/tests/test_a.py"], task_id="T1", updated_at_utc="2026-12-31T00:00:00Z")
+    assert af.load_last_failed_tests(lf_ok) == (["scripts/tests/test_a.py", "scripts/tests/test_b.py"], "LOADED")
+
+    # 2. v2 receipt accepts extra_last_failed excluded from selected_files; rejects overlap & v1 schema
+    base, tree, paths = "1" * 40, "2" * 40, ["scripts/a.py"]
+    res_extra = {
+        "status": "PASS", "scope": "AFFECTED",
+        "selected_files": ["scripts/tests/test_a.py"],
+        "executed_files": ["scripts/tests/test_a.py"],
+        "groups": [{"name": "g1", "rc": 0, "files": ["scripts/tests/test_a.py"], "tests": 1, "failures": 0, "errors": 0}],
+        "tests_total": 1, "failures": 0, "errors": 0, "skipped": 0,
+        **_v2_stage_fields(["scripts/tests/test_a.py"], extra_lf=["scripts/tests/test_extra.py"], lf_status="LOADED"),
+    }
+    rp_extra = af.write_affected_receipt(tmp_path / "ar_extra.json", af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result=res_extra))
+    assert af.verify_affected_receipt(rp_extra, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)["extra_last_failed"] == ["scripts/tests/test_extra.py"]
+
+    overlap = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result={**res_extra, **_v2_stage_fields(["scripts/tests/test_a.py"], extra_lf=["scripts/tests/test_a.py"], lf_status="LOADED")})
+    with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_INVALID"):
+        af.verify_affected_receipt(af.write_affected_receipt(tmp_path / "ar_ov.json", overlap), expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)
+
+    v1 = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result=res_extra)
+    v1["schema_version"] = 1
+    with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_SCHEMA_VERSION_MISMATCH"):
+        af.verify_affected_receipt(af.write_affected_receipt(tmp_path / "ar_v1.json", v1), expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)
+
+    # 3. NO_EFFECT runs Stage 1 and fails closed if Stage 1 fails
+    calls = {"s1": 0}
+    def _fail_s1(*_a, **_kw):
+        calls["s1"] += 1
+        return af._make_stage_rec("ast_guards", 1, [], "2026-12-31T00:00:00Z", "2026-12-31T00:00:00Z", 0.1, "FAIL", 1), b"boom"
+    monkeypatch.setattr(af, "_run_stage1_ast_guards", _fail_s1)
+    ne_fail = af.run_affected_tests(tmp_path, [])
+    assert calls["s1"] == 1 and ne_fail["status"] == "FAIL" and ne_fail["reason_code"] == "AST_GUARDS_FAILED" and ne_fail["rc"] == 1
+
+    # 4. Stage 2 separates s2_sel and extra_last_failed jobs cleanly and produces a valid v2 receipt
+    syn2 = _make_min_repo(
+        tmp_path / "s2_split",
+        {
+            "test_a.py": "def test_a(): assert True\n",
+            "test_b.py": "def test_b(): assert True\n",
+            "test_ext.py": "def test_ext(): assert True\n",
+        },
+        scripts={"m.py": "X = 1\n"},
+    )
+    (syn2 / "scripts" / "gate4_timings.json").write_text(json.dumps({"schema_version": 1, "unit": "seconds", "files": {"scripts/tests/test_a.py": 1.0, "scripts/tests/test_b.py": 1.0, "scripts/tests/test_ext.py": 1.0}}), encoding="utf-8", newline="\n")
+    lf_sp = tmp_path / "lf_split.json"
+    af.save_last_failed_tests(lf_sp, ["scripts/tests/test_ext.py"], task_id="T0", updated_at_utc="2026-12-31T00:00:00Z")
+    monkeypatch.setattr(af, "_run_stage1_ast_guards", lambda *_a, **_kw: (af._make_stage_rec("ast_guards", 1, list(af.ALL_AST_GUARD_NODEIDS), "2026-12-31T00:00:00Z", "2026-12-31T00:00:00Z", 0.0, "PASS", 0), b""))
+    monkeypatch.setattr(af, "select_affected_tests", lambda *_a: {"status": "APPLICABLE", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py", "scripts/tests/test_b.py"], "escalation_reason": None})
+    def _fake_batch(_root, jobs, **_kw):
+        fls = [f for _n, fs in jobs for f in fs]
+        meta = [{"name": n, "files": fs, "rc": 0, "sec": 0.01, "tests": len(fs), "failures": 0, "errors": 0} for n, fs in jobs]
+        return {"status": "PASS", "reason": "OK", "rc": 0, "timed_out": False, "totals": {"tests": len(fls), "failures": 0, "errors": 0, "skipped": 0}, "keys": {(f, "t") for f in fls}, "exec_f": set(fls), "meta": meta, "failed": set(), "logs": []}
+    monkeypatch.setattr(af, "_run_job_batch", _fake_batch)
+    rp_sp = tmp_path / "ar_split.json"
+    out_sp = af.run_affected_tests(syn2, ["scripts/tests/test_a.py"], receipt_path=rp_sp, base_oid=base, author_tree_oid=tree, last_failed_path=lf_sp, task_id="T1")
+    assert out_sp["status"] == "PASS" and out_sp["tests_total"] == 2 and out_sp["extra_last_failed"] == ["scripts/tests/test_ext.py"]
+    assert [g["name"] for g in out_sp["groups"]] == ["s2_sel_par", "g1"]
+    assert af.verify_affected_receipt(rp_sp, expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=["scripts/tests/test_a.py"])["status"] == "PASS"
+
+    # 5. Deep edge matrix: constants, _parse_utc_iso, load/save_last_failed_tests, _check_ts_pair, _verify_stages_v2
+    assert af.LAST_FAILED_SCHEMA_VERSION == 1
+    assert af._parse_utc_iso(123) is None and af._parse_utc_iso("not-utc") is None and af._parse_utc_iso("2026-1-1T0:0:0Z") is None and af._parse_utc_iso("2026-12-31T00:00:00Z") is not None
+    assert af._make_stage_rec("ast_guards", 1, [], "2026-12-31T00:00:00Z", "2026-12-31T00:00:00Z", 0.12341, "PASS", 0)["elapsed_sec"] == 0.123
+    for lbl, raw in (
+        ("non_dict", "[]"),
+        ("non_list", json.dumps({"schema_version": 1, "failed_files": "bad"})),
+        ("non_str", json.dumps({"schema_version": 1, "failed_files": [123]})),
+        ("bad_re", json.dumps({"schema_version": 1, "failed_files": ["scripts/foo.py"]})),
+    ):
+        bp = tmp_path / f"lf_bad_{lbl}.json"
+        bp.write_text(raw, encoding="utf-8", newline="\n")
+        with pytest.raises(af.AffectedSelectError, match="LAST_FAILED_FILE_INVALID"):
+            af.load_last_failed_tests(bp)
+    nest_lf = tmp_path / "lf_n1" / "lf_n2" / "lf.json"
+    af.save_last_failed_tests(nest_lf, ["scripts/tests/test_a.py"])
+    af.save_last_failed_tests(nest_lf, [])
+    assert af.load_last_failed_tests(nest_lf) == ([], "LOADED")
+
+    base_ok = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=paths, result=res_extra)
+    ne_ok = af.build_affected_receipt(base_oid=base, author_tree_oid=tree, author_paths=["docs/HANDOVER.md"], result={"status": "PASS", "scope": "NO_EFFECT", **_v2_stage_fields(scope="NO_EFFECT")})
+    v2_negs = [
+        ("ts_s_bad", lambda d: d.__setitem__("started_at_utc", "bad"), "timestamps"),
+        ("ts_e_bad", lambda d: d.__setitem__("ended_at_utc", "bad"), "timestamps"),
+        ("ts_order", lambda d: (d.__setitem__("started_at_utc", "2026-12-31T00:00:05Z"), d.__setitem__("ended_at_utc", "2026-12-31T00:00:01Z")), "timestamps"),
+        ("lf_st", lambda d: d.__setitem__("last_failed_load_status", "BOGUS"), "last_failed_load_status"),
+        ("ext_not_list", lambda d: d.__setitem__("extra_last_failed", "bad"), "extra_last_failed"),
+        ("ext_dup", lambda d: d.__setitem__("extra_last_failed", ["scripts/tests/test_extra.py", "scripts/tests/test_extra.py"]), "extra_last_failed"),
+        ("ext_non_str", lambda d: d.__setitem__("extra_last_failed", [1]), "extra_last_failed"),
+        ("st_not_list", lambda d: d.__setitem__("stages", "abc"), "stages"),
+        ("st_len", lambda d: d.__setitem__("stages", d["stages"][:2]), "stages"),
+        ("st_non_dict", lambda d: d["stages"].__setitem__(0, "bad"), "stage_1"),
+        ("st_name", lambda d: d["stages"][0].__setitem__("name", "wrong"), "stage_1"),
+        ("st_rc_bool", lambda d: d["stages"][0].__setitem__("rc", False), "stage_1"),
+        ("st_rc_1", lambda d: d["stages"][0].__setitem__("rc", 1), "stage_1"),
+        ("st_items_type", lambda d: d["stages"][0].__setitem__("files_or_nodeids", "bad"), "stage_1_items"),
+        ("st_items_elem", lambda d: d["stages"][0].__setitem__("files_or_nodeids", [1]), "stage_1_items"),
+        ("st_ts_bad", lambda d: d["stages"][0].__setitem__("started_at_utc", "bad"), "stage_1_ts"),
+        ("st1_guard_miss", lambda d: d["stages"][0].__setitem__("files_or_nodeids", []), "stage_1_ast_guards"),
+        ("ext_not_in_s2", lambda d: d["stages"][1].__setitem__("files_or_nodeids", []), "stage2_stage3_partition"),
+        ("part_mismatch", lambda d: d["stages"][2].__setitem__("files_or_nodeids", []), "stage2_stage3_partition"),
+    ]
+    for lbl, mut, want_det in v2_negs:
+        cand_d = json.loads(json.dumps(base_ok))
+        mut(cand_d)
+        with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_INVALID") as ei_v2:
+            af.verify_affected_receipt(af.write_affected_receipt(tmp_path / f"v2n_{lbl}.json", cand_d), expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=paths)
+        assert str(ei_v2.value) == f"AFFECTED_RECEIPT_INVALID: {want_det}", (lbl, str(ei_v2.value))
+    ne_bad = json.loads(json.dumps(ne_ok))
+    ne_bad["stages"][2]["files_or_nodeids"] = ["scripts/tests/test_a.py"]
+    with pytest.raises(af.AffectedSelectError, match="AFFECTED_RECEIPT_INVALID") as ei_ne:
+        af.verify_affected_receipt(af.write_affected_receipt(tmp_path / "v2n_ne.json", ne_bad), expected_base_oid=base, expected_author_tree_oid=tree, expected_author_paths=["docs/HANDOVER.md"])
+    assert str(ei_ne.value) == "AFFECTED_RECEIPT_INVALID: no_effect_stage_nonempty"
+
+    # 6. Direct _run_stage1_ast_guards unit test (empty, pass+scrub+None stdout, fail, timeout, launch_error, fresh nested td)
+    import itertools
+    monkeypatch.undo()
+    monkeypatch.setattr(af.time, "monotonic", itertools.count(100.0, 0.12341).__next__)
+    empty_r = tmp_path / "s1_empty"
+    empty_r.mkdir()
+    rec_e, log_e = af._run_stage1_ast_guards(empty_r, py_exe=sys.executable, temp_dir=tmp_path / "s1t_e", timeout_sec=30.0)
+    assert rec_e["order"] == 1 and rec_e["status"] == "PASS" and rec_e["rc"] == 0 and log_e == b""
+    g_root = tmp_path / "s1_full"
+    g_rf = af.FULL_REPO_AST_GUARD_SPECS[0][1]
+    (g_root / g_rf).parent.mkdir(parents=True, exist_ok=True)
+    (g_root / g_rf).write_text("", encoding="utf-8", newline="\n")
+    s1_td = tmp_path / "fresh_s1_td" / "nested"
+    monkeypatch.setenv("PYTEST_ADDOPTS", "BAD")
+    seen_s1 = []
+    for lbl, bres, want_st, want_rc, want_bytes in (
+        ("ok_none", af.bounded_process.BoundedResult(0, False, None, None, b"", "OK"), "PASS", 0, b"=== STAGE 1 rc=0 ==="),
+        ("fail", af.bounded_process.BoundedResult(1, False, None, b"OUTX", b"", "OK"), "FAIL", 1, b"OUTX"),
+        ("to", af.bounded_process.BoundedResult(None, True, None, b"", b"", "KILL"), "FAIL", af.TIMEOUT_RC, b"rc="),
+        ("le", af.bounded_process.BoundedResult(None, False, "boom", b"", b"", "ERR"), "FAIL", af.LAUNCH_ERR_RC, b"rc="),
+    ):
+        monkeypatch.setattr(af.bounded_process, "run_bounded", lambda c, w, t, env=None, merge_stderr=False, _r=bres: (seen_s1.append((env, merge_stderr)), _r)[1])
+        rr, lg = af._run_stage1_ast_guards(g_root, py_exe=sys.executable, temp_dir=s1_td, timeout_sec=30.0)
+        assert rr["order"] == 1 and rr["status"] == want_st and rr["rc"] == want_rc and 0.0 <= rr["elapsed_sec"] < 10.0 and want_bytes in lg, lbl
+    assert (s1_td / "s1").is_dir() and all("PYTEST_ADDOPTS" not in e and ms is True for e, ms in seen_s1)
+
+    # 6b. Direct _run_job_batch test (default par_from=0, nested nonexistent td, existing td, PASS rc=0, FAIL updates failed & tests==0)
+    jb_td = tmp_path / "jb_a" / "jb_b"
+    def _jb_rb_ok(cmd, _w, _t, env=None, merge_stderr=False):
+        jp = Path(cmd[cmd.index("--junitxml") + 1])
+        _write_junit(jp, [("scripts.tests.test_a", "test_a", "passed")])
+        return af.bounded_process.BoundedResult(0, False, None, b"JB_OK", b"", "OK")
+    monkeypatch.setattr(af.bounded_process, "run_bounded", _jb_rb_ok)
+    br_ok = af._run_job_batch(g_root, [("j1", ["scripts/tests/test_a.py"])], py_exe=sys.executable, td=jb_td, tag="ut", eff_timeout=30.0, t_start=100.0, workers=1)
+    assert br_ok["status"] == "PASS" and br_ok["rc"] == 0 and br_ok["totals"]["tests"] == 1 and br_ok["failed"] == set()
+    # Default par_from=0 runs all 2 jobs in parallel pool (not 1 sequentially + 1 pooled)
+    tpe_mw: list[int] = []
+    orig_tpe_af = af.concurrent.futures.ThreadPoolExecutor
+    class _SpyTPE(orig_tpe_af):
+        def submit(self, *a, **k):
+            tpe_mw.append(1)
+            return super().submit(*a, **k)
+    monkeypatch.setattr(af.concurrent.futures, "ThreadPoolExecutor", _SpyTPE)
+    def _jb_rb_2(cmd, _w, _t, env=None, merge_stderr=False):
+        jp = Path(cmd[cmd.index("--junitxml") + 1])
+        mod_n = "test_a" if jp.stem == "j1" else "test_b"
+        _write_junit(jp, [(f"scripts.tests.{mod_n}", mod_n, "passed")])
+        return af.bounded_process.BoundedResult(0, False, None, b"JB_OK2", b"", "OK")
+    monkeypatch.setattr(af.bounded_process, "run_bounded", _jb_rb_2)
+    br_ok2 = af._run_job_batch(g_root, [("j1", ["scripts/tests/test_a.py"]), ("j2", ["scripts/tests/test_b.py"])], py_exe=sys.executable, td=jb_td, tag="ut", eff_timeout=30.0, t_start=100.0, workers=2)
+    assert br_ok2["status"] == "PASS" and br_ok2["rc"] == 0 and len(tpe_mw) == 2
+    monkeypatch.setattr(af.concurrent.futures, "ThreadPoolExecutor", orig_tpe_af)
+    monkeypatch.setattr(af.bounded_process, "run_bounded", lambda c, w, t, env=None, merge_stderr=False: af.bounded_process.BoundedResult(1, False, None, b"JB_FAIL", b"", "OK"))
+    br_fail = af._run_job_batch(g_root, [("j2", ["scripts/tests/test_a.py"])], py_exe=sys.executable, td=jb_td, tag="ut", eff_timeout=30.0, t_start=100.0, workers=1)
+    assert br_fail["status"] == "FAIL" and br_fail["failed"] == {"scripts/tests/test_a.py"} and br_fail["totals"]["tests"] == 0
+
+    # 7. run_affected_tests Stage 2/3 matrix: seq files, empty s2/s3, s2 fail halts s3 + saves lf, dup keys, timeout, tests==0, NO_EFFECT PASS pad, log_path
+    monkeypatch.setattr(af, "_run_stage1_ast_guards", lambda *_a, **_kw: (af._make_stage_rec("ast_guards", 1, list(af.ALL_AST_GUARD_NODEIDS), "2026-12-31T00:00:00Z", "2026-12-31T00:00:00Z", 0.0, "PASS", 0), b"S1LOG"))
+    seq_file = next(iter(af.gate4_groups.SEQUENTIAL_FILES))
+    syn3 = _make_min_repo(tmp_path / "s3_mat", {"test_a.py": "def test_a(): pass\n", "test_b.py": "def test_b(): pass\n", "test_ext.py": "def test_ext(): pass\n"})
+    (syn3 / "scripts" / "tests" / Path(seq_file).name).write_text("def test_q(): pass\n", encoding="utf-8", newline="\n")
+    (syn3 / "scripts" / "gate4_timings.json").write_text(json.dumps({"schema_version": 1, "unit": "seconds", "files": {"scripts/tests/test_a.py": 1.0, "scripts/tests/test_b.py": 1.0, "scripts/tests/test_ext.py": 1.0, seq_file: 1.0}}), encoding="utf-8", newline="\n")
+    lf_m = tmp_path / "lf_m.json"
+    af.save_last_failed_tests(lf_m, ["scripts/tests/test_ext.py"])
+    monkeypatch.setattr(af, "select_affected_tests", lambda *_a: {"status": "APPLICABLE", "scope": "AFFECTED", "selected_files": [seq_file, "scripts/tests/test_a.py"], "escalation_reason": None})
+    calls_m = []
+    def _mk_fb(fail_tag=None, dup_key=False, timeout_tag=None, zero_tests=False):
+        def _fb(_r, jobs, tag="", workers=0, par_from=0, **_kw):
+            calls_m.append((tag, [n for n, _ in jobs], workers, par_from))
+            fls = [f for _n, fs in jobs for f in fs]
+            is_f = (fail_tag == tag) or (fail_tag == "ext" and any(n.startswith("ext_") for n, _ in jobs))
+            is_t = (timeout_tag == tag)
+            ks = {("DUP", "t")} if dup_key else {(f, "t") for f in fls}
+            return {"status": "FAIL" if (is_f or is_t) else "PASS", "reason": "T" if is_t else ("F" if is_f else "OK"), "rc": 1 if (is_f or is_t) else 0, "timed_out": is_t, "totals": {"tests": 0 if zero_tests else len(fls), "failures": 0, "errors": 0, "skipped": 0}, "keys": ks, "exec_f": set(fls), "meta": [{"name": n, "files": fs, "rc": 0, "sec": 0.01, "tests": len(fs), "failures": 0, "errors": 0} for n, fs in jobs], "failed": set(fls) if is_f else set(), "logs": [f"LOG_{tag}".encode()]}
+        return _fb
+    # All selected in Stage 2 (empty Stage 3), seq file respected in s2_sel & extra_lf (1 seq + 2 par kills in->not in), workers==1 in Stage 2, logs & PASS clears lf_m
+    log_m = tmp_path / "m.log"
+    monkeypatch.setattr(af, "select_affected_tests", lambda *_a: {"status": "APPLICABLE", "scope": "AFFECTED", "selected_files": [seq_file, "scripts/tests/test_a.py", "scripts/tests/test_b.py"], "escalation_reason": None})
+    monkeypatch.setattr(af, "_run_job_batch", _mk_fb())
+    out_all_s2 = af.run_affected_tests(syn3, [seq_file, "scripts/tests/test_a.py", "scripts/tests/test_b.py"], last_failed_path=lf_m, log_path=log_m)
+    assert out_all_s2["status"] == "PASS" and out_all_s2["reason_code"] == "OK" and out_all_s2["timed_out"] is False
+    assert [g["name"] for g in out_all_s2["groups"]] == ["s2_sel_seq1", "s2_sel_par"]
+    assert calls_m[0] == ("s2", ["sel_seq1", "sel_par"], 1, 1) and calls_m[1] == ("s2", ["ext_par"], 1, 0)
+    assert len(out_all_s2["stages"]) == 3 and out_all_s2["stages"][2]["name"] == "remaining_affected" and out_all_s2["stages"][2]["order"] == 3 and out_all_s2["stages"][2]["status"] == "PASS" and out_all_s2["stages"][2]["rc"] == 0 and out_all_s2["stages"][2]["files_or_nodeids"] == []
+    assert 0.0 <= out_all_s2["stages"][1]["elapsed_sec"] < 10.0 and not any(c[0] == "s3" for c in calls_m)
+    assert b"S1LOG" in log_m.read_bytes() and b"LOG_s2" in log_m.read_bytes() and af.load_last_failed_tests(lf_m) == ([], "LOADED")
+    # extra_lf containing SEQUENTIAL_FILES sets ext par_from == 1; empty s2_sel skips sel batch
+    monkeypatch.setattr(af, "select_affected_tests", lambda *_a: {"status": "APPLICABLE", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "escalation_reason": None})
+    af.save_last_failed_tests(lf_m, [seq_file, "scripts/tests/test_ext.py"])
+    calls_m.clear()
+    out_ext_seq = af.run_affected_tests(syn3, ["scripts/mod.py"], last_failed_path=lf_m)
+    assert out_ext_seq["status"] == "PASS" and out_ext_seq["reason_code"] == "OK"
+    assert calls_m[0] == ("s2", ["ext_seq1", "ext_par"], 1, 1) and calls_m[1][0] == "s3" and calls_m[1][3] == 0
+    assert len(out_ext_seq["stages"]) == 3 and out_ext_seq["stages"][2]["order"] == 3 and out_ext_seq["stages"][2]["files_or_nodeids"] == ["scripts/tests/test_a.py"] and 0.0 <= out_ext_seq["stages"][2]["elapsed_sec"] < 10.0
+    # s3 with SEQUENTIAL_FILES sets s3 par_from == 1; s3 fail saves failed file to lf_m
+    monkeypatch.setattr(af, "select_affected_tests", lambda *_a: {"status": "APPLICABLE", "scope": "AFFECTED", "selected_files": [seq_file, "scripts/tests/test_a.py"], "escalation_reason": None})
+    af.save_last_failed_tests(lf_m, [])
+    calls_m.clear()
+    monkeypatch.setattr(af, "_run_job_batch", _mk_fb(fail_tag="s3"))
+    out_s3f = af.run_affected_tests(syn3, ["scripts/mod.py"], last_failed_path=lf_m)
+    assert out_s3f["status"] == "FAIL" and calls_m == [("s3", ["seq", "g1"], out_s3f["workers"], 1)]
+    assert seq_file in af.load_last_failed_tests(lf_m)[0] and "scripts/tests/test_a.py" in af.load_last_failed_tests(lf_m)[0]
+    assert len(out_s3f["stages"]) == 3 and out_s3f["stages"][2]["order"] == 3 and out_s3f["stages"][2]["status"] == "FAIL" and out_s3f["stages"][2]["rc"] == 1
+    # s2_sel fail halts extra_lf & s3, writes failed file to lf_m, pads stage 3 NOT_RUN
+    af.save_last_failed_tests(lf_m, ["scripts/tests/test_ext.py"])
+    calls_m.clear()
+    monkeypatch.setattr(af, "_run_job_batch", _mk_fb(fail_tag="s2"))
+    out_s2f = af.run_affected_tests(syn3, [seq_file], last_failed_path=lf_m)
+    assert out_s2f["status"] == "FAIL" and out_s2f["stages"][2]["status"] == "NOT_RUN" and out_s2f["stages"][2]["rc"] is None
+    assert len(calls_m) == 1 and seq_file in af.load_last_failed_tests(lf_m)[0]
+    # s2 extra_lf fail halts s3 and saves extra_lf
+    af.save_last_failed_tests(lf_m, ["scripts/tests/test_ext.py"])
+    calls_m.clear()
+    monkeypatch.setattr(af, "_run_job_batch", _mk_fb(fail_tag="ext"))
+    out_ef = af.run_affected_tests(syn3, [seq_file], last_failed_path=lf_m)
+    assert out_ef["status"] == "FAIL" and out_ef["stages"][2]["status"] == "NOT_RUN" and "scripts/tests/test_ext.py" in af.load_last_failed_tests(lf_m)[0]
+    # Duplicate key between s2_sel and extra_lf fails Stage 2 immediately (rc=1) without entering Stage 3
+    af.save_last_failed_tests(lf_m, ["scripts/tests/test_ext.py"])
+    calls_m.clear()
+    monkeypatch.setattr(af, "_run_job_batch", _mk_fb(dup_key=True))
+    out_dup2 = af.run_affected_tests(syn3, [seq_file], last_failed_path=lf_m)
+    assert out_dup2["status"] == "FAIL" and out_dup2["reason_code"] == "JUNIT_DUPLICATE_ACROSS_GROUPS" and out_dup2["rc"] == 1
+    assert out_dup2["stages"][1]["status"] == "FAIL" and out_dup2["stages"][1]["rc"] == 1 and not any(c[0] == "s3" for c in calls_m)
+    # Duplicate key across s2_sel and s3 fails with JUNIT_DUPLICATE_ACROSS_GROUPS (rc=1)
+    out_dup = af.run_affected_tests(syn3, [seq_file])
+    assert out_dup["status"] == "FAIL" and out_dup["reason_code"] == "JUNIT_DUPLICATE_ACROSS_GROUPS" and out_dup["rc"] == 1
+    # Timed out in s3 sets timed_out=True
+    monkeypatch.setattr(af, "_run_job_batch", _mk_fb(timeout_tag="s3"))
+    out_to3 = af.run_affected_tests(syn3, [seq_file])
+    assert out_to3["status"] == "FAIL" and out_to3["timed_out"] is True
+    # Zero tests -> JUNIT_COVERAGE_INCOMPLETE
+    monkeypatch.setattr(af, "_run_job_batch", _mk_fb(zero_tests=True))
+    out_z = af.run_affected_tests(syn3, [seq_file])
+    assert out_z["status"] == "FAIL" and out_z["reason_code"] == "JUNIT_COVERAGE_INCOMPLETE"
+    # Stage 1 fail pads Stage 2 & 3 with order 2 & 3 NOT_RUN
+    monkeypatch.setattr(af, "_run_stage1_ast_guards", lambda *_a, **_kw: (af._make_stage_rec("ast_guards", 1, [], "2026-12-31T00:00:00Z", "2026-12-31T00:00:00Z", 0.0, "FAIL", 1), b""))
+    out_s1pad = af.run_affected_tests(syn3, [seq_file])
+    assert out_s1pad["status"] == "FAIL" and [st["order"] for st in out_s1pad["stages"]] == [1, 2, 3] and [st["name"] for st in out_s1pad["stages"]] == ["ast_guards", "changed_and_last_failed", "remaining_affected"] and out_s1pad["stages"][1]["status"] == "NOT_RUN" and out_s1pad["stages"][2]["status"] == "NOT_RUN"
+    # NO_EFFECT PASS pads Stage 2 & 3 with PASS/0, uncalibrated_count==0, reason_code==NO_EFFECT, timed_out==False
+    monkeypatch.setattr(af, "_run_stage1_ast_guards", lambda *_a, **_kw: (af._make_stage_rec("ast_guards", 1, list(af.ALL_AST_GUARD_NODEIDS), "2026-12-31T00:00:00Z", "2026-12-31T00:00:00Z", 0.0, "PASS", 0), b""))
+    monkeypatch.setattr(af, "select_affected_tests", lambda *_a: {"status": "NO_EFFECT", "scope": "NO_EFFECT", "selected_files": [], "escalation_reason": None})
+    out_ne_ok = af.run_affected_tests(syn3, [])
+    assert out_ne_ok["status"] == "PASS" and out_ne_ok["reason_code"] == "NO_EFFECT" and out_ne_ok["timed_out"] is False and out_ne_ok["uncalibrated_count"] == 0 and all(st["status"] == "PASS" and st["rc"] == 0 for st in out_ne_ok["stages"])
+    # Empty Stage 2 (no changed test & no lf)
+    monkeypatch.setattr(af, "select_affected_tests", lambda *_a: {"status": "APPLICABLE", "scope": "AFFECTED", "selected_files": ["scripts/tests/test_a.py"], "escalation_reason": None})
+    monkeypatch.setattr(af, "_run_job_batch", _mk_fb())
+    out_es2 = af.run_affected_tests(syn3, ["scripts/mod.py"])
+    assert out_es2["status"] == "PASS" and out_es2["stages"][1]["files_or_nodeids"] == [] and out_es2["stages"][1]["status"] == "PASS"

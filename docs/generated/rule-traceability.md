@@ -389,10 +389,10 @@
 | .claude/rules/auditor-protocol.md | 559 | ### 13.1 過渡期權威 | ADR | docs/adr/0021-qualification-based-macro-auditor-role.md | docs/adr/0021-qualification-based-macro-auditor-role.md | RESOLVED |
 | .claude/rules/auditor-protocol.md | 576 | ### 13.4 Executor 預演與 bundle 產出 | TASK | B-118 | docs/TASKBOARD.md | RESOLVED |
 | .claude/rules/auditor-protocol.md | 598 | ### 13.7 審查官與第二意見的交接 | SECTION | §9.4 | .claude/rules/auditor-protocol.md#§9.4 | RESOLVED |
-| .claude/rules/auditor-protocol.md | 604 | ### 13.8 回覆第一行為產出時間 | SECTION | §8.1 | .claude/rules/auditor-protocol.md#§8.1 | RESOLVED |
-| .claude/rules/auditor-protocol.md | 609 | ### 13.9 快速模式常數變更前之 `--quick-gate4` 模擬（`TD-067`） | FILE | `scripts/batch_sim.py` | scripts/batch_sim.py | RESOLVED |
-| .claude/rules/auditor-protocol.md | 609 | ### 13.9 快速模式常數變更前之 `--quick-gate4` 模擬（`TD-067`） | FILE | `scripts/gate_runner.py` | scripts/gate_runner.py | RESOLVED |
-| .claude/rules/auditor-protocol.md | 614 | ### 13.10 不穩定測試類別待辦之 2 批內排入（`TD-155`） | FILE | `docs/TODO-LEDGER.md` | docs/TODO-LEDGER.md | RESOLVED |
+| .claude/rules/auditor-protocol.md | 604 | ### 13.8 回覆第一行為產出時間與回覆完成定義 | SECTION | §8.1 | .claude/rules/auditor-protocol.md#§8.1 | RESOLVED |
+| .claude/rules/auditor-protocol.md | 613 | ### 13.9 快速模式常數變更前之 `--quick-gate4` 模擬（`TD-067`） | FILE | `scripts/batch_sim.py` | scripts/batch_sim.py | RESOLVED |
+| .claude/rules/auditor-protocol.md | 613 | ### 13.9 快速模式常數變更前之 `--quick-gate4` 模擬（`TD-067`） | FILE | `scripts/gate_runner.py` | scripts/gate_runner.py | RESOLVED |
+| .claude/rules/auditor-protocol.md | 618 | ### 13.10 不穩定測試類別待辦之 2 批內排入（`TD-155`） | FILE | `docs/TODO-LEDGER.md` | docs/TODO-LEDGER.md | RESOLVED |
 | .claude/rules/auditor-selftest.md | 7 | # 宏觀審計官自檢清單 | FILE | `.claude/rules/auditor-protocol.md` | .claude/rules/auditor-protocol.md | RESOLVED |
 | .claude/rules/auditor-selftest.md | 30 | ## A. 載入與資格確認（做完開場動作後立刻自答） | FILE | `docs/TASKBOARD.md` | docs/TASKBOARD.md | RESOLVED |
 | .claude/rules/auditor-selftest.md | 32 | ## A. 載入與資格確認（做完開場動作後立刻自答） | ADR | ADR-0021 | docs/adr/0021-qualification-based-macro-auditor-role.md | RESOLVED |

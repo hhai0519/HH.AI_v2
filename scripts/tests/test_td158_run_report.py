@@ -295,9 +295,16 @@ def test_td156_env_reparse_subprocess_and_r1_verifier_exclusion(tmp_path: Path, 
     assert "\x1b" not in proc.stdout
     assert "RUN_REPORT_GATE PASS status=OVERDUE_OK elapsed_sec=7500" in proc.stdout
 
-    # Also test main() default clock path when neither --reply nor --reply-time passed
-    now_iso = (datetime.datetime.now(rrg.TAIWAN) - datetime.timedelta(seconds=30)).isoformat(timespec="seconds")
-    assert rrg.main(["check", "--recv-time", now_iso]) == 0
+    # Also test main() default clock path when neither --reply nor --reply-time passed (fixed clock)
+    import types
+    class _FixedRRGDT(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            base = cls(2026, 12, 30, 12, 0, tzinfo=rrg.TAIWAN)
+            return base if tz is None else base.astimezone(tz)
+    monkeypatch.setattr(rrg, "datetime", types.SimpleNamespace(datetime=_FixedRRGDT, timedelta=datetime.timedelta, timezone=datetime.timezone))
+    fixed_iso = datetime.datetime(2026, 12, 30, 11, 59, 30, tzinfo=rrg.TAIWAN).isoformat(timespec="seconds")
+    assert rrg.main(["check", "--recv-time", fixed_iso]) == 0
 
     # R1: Standalone module MUST NOT enter VERIFIER_TOOLS closure and preserves D5 eligible=True
     vtools = ap.compute_verifier_tools(REPO_ROOT)

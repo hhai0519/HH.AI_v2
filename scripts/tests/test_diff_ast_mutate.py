@@ -401,7 +401,8 @@ def test_td206_n1_timeout_confirmation_seq_and_pool(tmp_path: Path, monkeypatch:
         repo=repo, scope_kind="files", explicit_files=["scripts/fn.py"],
         test_cmd="dummy", workers=workers, total_timeout=500.0, work_parent=tmp_path, monotonic_fn=_clk2,
     )
-    assert rc16 == 0 and rep16["summary"]["caught_timeout"] == 2
+    assert rc16 == 1 and rep16["summary"]["caught_timeout"] == 2
+    assert rep16["summary"]["verdict"] == "FAIL" and rep16["summary"]["reason"] == "MUTANTS_CAUGHT_TIMEOUT"
     assert state2["base_calls"] == 2, f"fresh baseline must be cached per tuple, got {state2['base_calls']} base calls"
     assert state2["m_timeouts"][two_muts[0].id] == [30.0, 105.0]
     assert state2["m_timeouts"][two_muts[1].id] == [30.0, 105.0]
@@ -1406,7 +1407,7 @@ def test_td144a_fast_unit_cache_key_store_load_and_build_report(tmp_path: Path) 
     assert rep["summary"]["survived"] == 1 and rep["summary"]["accepted"] == 1
     assert rep["summary"]["out_of_scope_accepted_count"] == 1 and rep["out_of_scope_accepted"] == ["M-6"]
 
-    # _store_cache & _try_load_cache roundtrip & fail-closed rejection branches
+    # _store_cache & _try_load_cache roundtrip & fail-closed rejection branches (C2: strict rejects caught_timeout > 0)
     cdir = tmp_path / "nested_p" / "cache_u"
     assert dam._try_load_cache(cdir, k0) is None
     rep_ok = {**rep, "full_run": True, "summary": {**rep["summary"], "full_run": True, "exit_code": 1}}
@@ -1415,9 +1416,23 @@ def test_td144a_fast_unit_cache_key_store_load_and_build_report(tmp_path: Path) 
     assert sha_s == sha_s2
     cpath = cdir / f"{k0}.json"
     assert "cache" not in json.loads(cpath.read_bytes())["report"]
-    loaded = dam._try_load_cache(cdir, k0)
+    # Strict mode (allow_timeout_dev=False) rejects cached report with caught_timeout=1 / verdict != PASS
+    assert dam._try_load_cache(cdir, k0) is None
+    loaded = dam._try_load_cache(cdir, k0, allow_timeout_dev=True)
     assert loaded is not None and loaded[0] == 1 and loaded[2] == sha_s
     assert loaded[1]["cache"] == {"enabled": True, "hit": True, "cache_key": k0, "source_report_sha256": sha_s}
+    # Strict mode matrix: (ct=0, PASS) loads, (ct omitted, PASS) loads, (ct=1, PASS) & (ct=0, FAIL) reject
+    for lbl, s_patch, want_hit in (
+        ("pass_0", {"caught_timeout": 0, "verdict": "PASS"}, True),
+        ("pass_omit", {"verdict": "PASS"}, True),
+        ("pass_ct1", {"caught_timeout": 1, "verdict": "PASS"}, False),
+        ("fail_ct0", {"caught_timeout": 0, "verdict": "FAIL"}, False),
+    ):
+        sm_c = {k: v for k, v in rep_ok["summary"].items() if k != "caught_timeout"}
+        sm_c.update(s_patch)
+        r_c = {**rep_ok, "summary": sm_c}
+        dam._store_cache(cdir, f"k_{lbl}", r_c)
+        assert (dam._try_load_cache(cdir, f"k_{lbl}") is not None) is want_hit, lbl
 
     orig_raw = cpath.read_bytes()
     orig_env = json.loads(orig_raw)
@@ -2077,8 +2092,18 @@ def test_td144a_m2_parallel_timeout_retry_same_timeout_and_errors(tmp_path: Path
         work_parent=tmp_path,
         monotonic_fn=FakeClock([0.0], tail_step=0.1),
     )
-    assert rc_to == 0 and rep_to["summary"]["caught_timeout"] == rep_to["summary"]["total"]
+    assert rc_to == 1 and rep_to["summary"]["caught_timeout"] == rep_to["summary"]["total"]
+    assert rep_to["summary"]["verdict"] == "FAIL" and rep_to["summary"]["reason"] == "MUTANTS_CAUGHT_TIMEOUT"
     assert all(m["retried_single_threaded"] is True and m["status"] == "CAUGHT_TIMEOUT" for m in rep_to["mutants"])
+    # Explicit dev flag allows rc=0, never PASS verdict
+    rc_to_dev, rep_to_dev = dam.execute_mutation_run(
+        repo=repo, scope_kind="files", explicit_files=["scripts/mfn.py"],
+        test_cmd="dummy", per_mutant_timeout=15.0, total_timeout=500.0,
+        workers=2, work_parent=tmp_path, monotonic_fn=FakeClock([0.0], tail_step=0.1),
+        allow_timeout_dev=True,
+    )
+    assert rc_to_dev == 0 and rep_to_dev["summary"]["verdict"] == "TIMEOUT_ALLOWED_DEV"
+    assert rep_to_dev["summary"]["reason"] == "TIMEOUT_ALLOWED_DEV"
 
     # 3. Retry finds rc=0 -> SURVIVED -> exit 1
     retry_step = {"n": 0}
@@ -2332,13 +2357,13 @@ def test_monkeypatched_timeouts_restore_launch_accept_and_summary_contract(tmp_p
         "--test-cmd", "dummy_runner", "--test-map", str(tmap_p), "--accept", str(acc_p),
         "--json-out", str(rep_mix), "--work-parent", str(tmp_path),
     ])
-    assert rc_mix == 0
+    assert rc_mix == 1
     assert all(cmd[-1] == "scripts/tests/test_f_only.py" for cmd in recorded_cmds)
     d_mix = json.loads(rep_mix.read_bytes())
     sm = d_mix["summary"]
     assert sm["total"] == 3 and sm["caught"] == 1 and sm["caught_timeout"] == 1 and sm["accepted"] == 1 and sm["survived"] == 0
     assert sm["unnecessary_accepted_count"] == 2
-    assert sm["exit_code"] == 0 and sm["verdict"] == "PASS" and sm["reason"] == "OK"
+    assert sm["exit_code"] == 1 and sm["verdict"] == "FAIL" and sm["reason"] == "MUTANTS_CAUGHT_TIMEOUT"
     assert sorted(d_mix["unnecessary_accepted"]) == sorted([muts[0].id, muts[1].id])
     by_id = {m["id"]: m for m in d_mix["mutants"]}
     assert by_id[muts[0].id]["status"] == "CAUGHT_TIMEOUT" and by_id[muts[0].id]["accept_reason"] is None and by_id[muts[0].id]["accept_batch"] is None
@@ -3127,11 +3152,43 @@ def test_infinite_loop_mutant_caught_timeout(tmp_path: Path) -> None:
         "--json-out", str(rep_p2),
         "--work-parent", str(tmp_path),
     ])
-    assert rc == 0
+    assert rc == 1
     d2 = json.loads(rep_p2.read_bytes())
     assert d2["baseline"]["rc"] == 0
     assert d2["summary"]["caught_timeout"] >= 1
+    assert d2["summary"]["verdict"] == "FAIL" and d2["summary"]["reason"] == "MUTANTS_CAUGHT_TIMEOUT"
     assert any(m["op"] == "AUG_OR_BIN_ARITH" and m["status"] == "CAUGHT_TIMEOUT" for m in d2["mutants"])
+
+
+def test_c2_resolve_mutation_outcome_and_cache_key_separation() -> None:
+    assert dam._resolve_mutation_outcome(survived_cnt=0, timeout_cnt=0, allow_timeout_dev=False) == (0, "PASS", "OK")
+    assert dam._resolve_mutation_outcome(survived_cnt=1, timeout_cnt=0, allow_timeout_dev=False) == (1, "FAIL", "MUTANTS_SURVIVED")
+    assert dam._resolve_mutation_outcome(survived_cnt=0, timeout_cnt=1, allow_timeout_dev=False) == (1, "FAIL", "MUTANTS_CAUGHT_TIMEOUT")
+    assert dam._resolve_mutation_outcome(survived_cnt=1, timeout_cnt=2, allow_timeout_dev=False) == (1, "FAIL", "MUTANTS_SURVIVED_AND_TIMEOUT")
+    assert dam._resolve_mutation_outcome(survived_cnt=0, timeout_cnt=1, allow_timeout_dev=True) == (0, "TIMEOUT_ALLOWED_DEV", "TIMEOUT_ALLOWED_DEV")
+    assert dam._resolve_mutation_outcome(survived_cnt=1, timeout_cnt=1, allow_timeout_dev=True) == (1, "FAIL", "MUTANTS_SURVIVED_AND_TIMEOUT")
+    base_kw = dict(
+        base_oid="a" * 40, scope_kind="diff", author_bytes={"scripts/a.py": b"x=1\n"},
+        related_files_sha={}, qualnames=[], test_map_bytes=b"", accept_bytes=b"",
+        cmd_template=["{python}", "-m", "pytest"], max_mutants=100, per_mutant_timeout=30.0,
+        include_globs=[], exclude_globs=[], tool_sha="d" * 64, caller_tool_sha="e" * 64,
+        lockfiles_sha={}, installed_pkgs_sha="f" * 64, encoding_env={},
+    )
+    assert dam.compute_cache_key(**base_kw) == dam.compute_cache_key(**base_kw, allow_timeout_dev=False)
+    assert dam.compute_cache_key(**base_kw, allow_timeout_dev=False) != dam.compute_cache_key(**base_kw, allow_timeout_dev=True)
+
+
+def test_c2_main_stdout_verdict_labels(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    for rc_v, verdict, reason, want in (
+        (0, "PASS", "OK", "DIFF_AST_MUTATE PASS "),
+        (1, "FAIL", "MUTANTS_CAUGHT_TIMEOUT", "DIFF_AST_MUTATE FAIL "),
+        (0, "TIMEOUT_ALLOWED_DEV", "TIMEOUT_ALLOWED_DEV", "DIFF_AST_MUTATE TIMEOUT_ALLOWED_DEV "),
+        (2, "ERROR", "BOOM", "DIFF_AST_MUTATE ERROR "),
+    ):
+        rep = {"mode": "run", "summary": {"total": 1, "caught": 0, "caught_timeout": 1 if "TIMEOUT" in verdict else 0, "survived": 0, "accepted": 0, "invalid": 0, "exit_code": rc_v, "verdict": verdict, "reason": reason}, "mutants": [], "stale_accepted": [], "unnecessary_accepted": [], "out_of_scope_accepted": []}
+        monkeypatch.setattr(dam, "execute_mutation_run", lambda **_kw: (rc_v, rep))
+        assert dam.main(["--repo", str(tmp_path), "--files", "scripts/a.py", "--test-cmd", "dummy", "--work-parent", str(tmp_path)]) == rc_v
+        assert capsys.readouterr().out.startswith(want)
 
 
 def test_mutant_cap_exceeded_fails_closed(tmp_path: Path) -> None:

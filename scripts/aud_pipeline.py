@@ -71,41 +71,7 @@ MAX_PATH_LIMIT = 240
 PYTEST_MAXVAL = 30  # pytest 9.1.1 _pytest/tmpdir.py MAXVAL
 DEFAULT_GIT_TIMEOUT = 120.0
 DEFAULT_AST_GUARD_TIMEOUT = 120.0
-FULL_REPO_AST_GUARD_SPECS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    (
-        "gate_runner_ast",
-        "scripts/tests/test_gate_runner.py",
-        (
-            "scripts/tests/test_gate_runner.py::test_g3_f_r3_tree_signal_deadline_guard",
-            "scripts/tests/test_gate_runner.py::test_g3_f_r3_tree_signal_deadline_guard_mutations",
-            "scripts/tests/test_gate_runner.py::test_g7_b3a2_encoded_exit_code_guard_catches_the_real_s1_writing_and_its_variants",
-            "scripts/tests/test_gate_runner.py::test_g7_b3a2_encoded_wrapper_guard_covers_keyword_only_cmd_and_string_claims",
-        ),
-    ),
-    (
-        "child_pytest_ast",
-        "scripts/tests/test_child_pytest_helper.py",
-        (
-            "scripts/tests/test_child_pytest_helper.py::test_fast_unit_ast_guards_reject_real_r2_patterns",
-            "scripts/tests/test_child_pytest_helper.py::test_fast_unit_ast_guard_no_new_direct_subprocess_m_pytest",
-            "scripts/tests/test_child_pytest_helper.py::test_fast_unit_ast_guard_no_new_bare_returncode_asserts",
-        ),
-    ),
-    (
-        "gov_literal_ast",
-        "scripts/tests/test_td190_td191_affected_fast.py",
-        (
-            "scripts/tests/test_td190_td191_affected_fast.py::test_a3_a4_ast_literal_count_guard_and_real_repo_clean",
-        ),
-    ),
-    (
-        "ps1_pure_ascii",
-        "scripts/tests/test_channel_gateway_core.py",
-        (
-            "scripts/tests/test_channel_gateway_core.py::test_gateway_powershell_scripts_are_pure_ascii",
-        ),
-    ),
-)
+FULL_REPO_AST_GUARD_SPECS = affected_tests.FULL_REPO_AST_GUARD_SPECS
 _PYTEST_SUMMARY_LINE_RE = re.compile(r"\bin\s+[0-9.]+s\b")
 _PYTEST_PASSED_ANY_RE = re.compile(r"\b(\d+)\s+passed\b")
 DEFAULT_PYTEST_TIMEOUT = 600.0
@@ -2035,6 +2001,212 @@ def _is_no_mutants_dso_doc(doc: dict[str, Any]) -> bool:
     return True
 
 
+MUTATE_GATE_RECEIPT_FILENAME = "mutate_gate_receipt.json"
+MUTATE_GATE_SCHEMA_VERSION = 1
+MUTATE_GATE_TOOLS: tuple[str, ...] = (
+    "scripts/dso_verify.py",
+    "scripts/diff_ast_mutate.py",
+    "scripts/aud_pipeline.py",
+)
+_ISO_UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+_PRE_DSO_VERIFY_ARG_SPECS = (
+    (("--repo",), {"default": "."}), (("--base",), {"default": "HEAD"}),
+    (("--task-id",), {"required": True}), (("--patch",), {"required": True}),
+    (("--out-receipt",), {"required": True}), (("--collect-from-pb-out",), {}),
+    (("--plan",), {}), (("--definition",), {}), (("--stage-dir",), {}),
+    (("--pre-pack-zip",), {}), (("--docker-image",), {}),
+    (("--dso-verify-timeout",), {"type": float, "default": DEFAULT_DSO_VERIFY_TIMEOUT}),
+    (("--test-map",), {}), (("--mutate-test-cmd",), {}), (("--accept",), {}),
+    (("--max-mutants",), {"type": int, "default": 400}),
+    (("--qualname",), {"dest": "qualnames", "action": "append", "default": []}),
+    (("--mutate-total-timeout",), {"type": float, "default": DEFAULT_MUTATE_TOTAL_TIMEOUT}),
+    (("--mutate-workers",), {"default": DEFAULT_MUTATE_WORKERS}),
+    (("--mutant-memory-limit-mb",), {"type": int, "default": DEFAULT_MUTANT_MEMORY_LIMIT_MB}),
+    (("--zip-entry-time",), {"choices": ["fixed", "taiwan"], "default": "fixed"}),
+    (("--last-failed-path",), {}), (("--host-dso-json-out",), {}),
+    (("--docker-dso-json-out",), {}), (("--temp-dir",), {}), (("--json-out",), {}),
+)
+_utc_now_iso = affected_tests._utc_now_iso
+_parse_utc_iso = affected_tests._parse_utc_iso
+
+
+def _compute_tool_shas(repo_p: Path) -> dict[str, str]:
+    return {r: _sha256_bytes((repo_p / r).read_bytes().replace(b"\r\n", b"\n")) for r in MUTATE_GATE_TOOLS}
+
+
+def extract_mutatable_py_from_patch(patch_path: Path | None, changed_paths: list[str] | tuple[str, ...] = ()) -> list[str]:
+    """Mechanically derive non-test .py paths from patch diff + changed_paths (C3)."""
+    rels = {_normalize_repo_relpath(p) for p in changed_paths if p}
+    if patch_path is not None and patch_path.is_file():
+        rels.update(
+            _normalize_repo_relpath(ln[6:].strip())
+            for ln in patch_path.read_bytes().decode("utf-8", errors="replace").split("\n")
+            if ln.startswith(("+++ b/", "--- a/"))
+        )
+    return sorted(r for r in rels if r.endswith(".py") and not dso_verify._is_test_rel(r))
+
+
+def _d1_pack_file_hashes(stage_dir: Path) -> dict[str, str]:
+    skip = {"EVIDENCE_MANIFEST.json", "SHA256SUMS.txt", f"evidence/{MUTATE_GATE_RECEIPT_FILENAME}", f"evidence/{affected_tests.RECEIPT_FILENAME}"}
+    return {
+        (Path(r) / f).relative_to(stage_dir).as_posix(): _sha256_bytes((Path(r) / f).read_bytes())
+        for r, _, fs in os.walk(stage_dir, followlinks=False)
+        for f in sorted(fs)
+        if (Path(r) / f).relative_to(stage_dir).as_posix() not in skip
+    }
+
+
+def _write_stage_manifest_and_zip(stage_dir: Path, out_zip: Path, *, task_id: str, base_oid: str, zip_entry_time: str = "fixed") -> dict[str, Any]:
+    meta = {
+        rel: {"sha256": _sha256_bytes((stage_dir / rel).read_bytes()), "bytes": (stage_dir / rel).stat().st_size}
+        for rel in sorted(_d1_pack_file_hashes(stage_dir))
+    }
+    mb = (json.dumps({"schema_version": SCHEMA_VERSION, "task_id": task_id, "base_oid": base_oid, "kind": "PRE_DSO_VERIFY_PACK", "files": meta}, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    (stage_dir / "EVIDENCE_MANIFEST.json").write_bytes(mb)
+    lines = [f"{v['sha256']}  {k}" for k, v in meta.items()] + [f"{_sha256_bytes(mb)}  EVIDENCE_MANIFEST.json"]
+    (stage_dir / "SHA256SUMS.txt").write_bytes(("\n".join(sorted(lines, key=lambda s: s.split("  ", 1)[1])) + "\n").encode("utf-8"))
+    info = build_reproducible_pack(stage_dir, out_zip, zip_entry_time=zip_entry_time)
+    return {"pre_pack_sha256": info["zip_sha256"], "pre_pack_files_sha256": {k: v["sha256"] for k, v in meta.items()}}
+
+
+def build_pre_dso_verify_pack(
+    stage_dir: Path, *, pb_out_dir: str | Path | None, plan_path: str | Path,
+    definition_path: str | Path, patch_path: str | Path, task_id: str, base_oid: str,
+    out_zip: Path, test_map_path: Path | None = None, zip_entry_time: str = "fixed", forbidden_roots: list[Path] = (),
+) -> dict[str, Any]:
+    """Build D1 verification input pack containing author/plan/definition/prompt/test_map."""
+    if pb_out_dir:
+        collect_dso_stage(pb_out_dir=pb_out_dir, plan_path=plan_path, definition_path=definition_path, patch_path=patch_path, stage_dir=stage_dir, forbidden_roots=list(forbidden_roots), task_id=task_id, base_oid=base_oid, e24_discover_path=None, evidence_files=[])
+    else:
+        validate_external_dir(stage_dir, list(forbidden_roots), "--stage-dir")
+    if test_map_path is not None:
+        ev = stage_dir / "evidence" / "mutate_test_map.json"
+        ev.parent.mkdir(exist_ok=True)
+        ev.write_bytes(test_map_path.read_bytes())
+    return _write_stage_manifest_and_zip(stage_dir, out_zip, task_id=task_id, base_oid=base_oid, zip_entry_time=zip_entry_time)
+
+
+def _check_dso_env_result_strict(res: Any, label: str) -> None:
+    sig = (
+        res.get("status"), res.get("rc"), res.get("full_run"),
+        type(res.get("survived")) is int, res.get("survived"),
+        type(res.get("caught_timeout")) is int, res.get("caught_timeout"),
+    ) if isinstance(res, dict) else None
+    if sig != ("VERIFIED", 0, True, True, 0, True, 0):
+        raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_GATE_RESULT_INVALID", label)
+
+
+def verify_mutate_gate_receipt(
+    receipt_path: str | Path, *, repo_p: Path, base_oid: str, author_tree_oid: str,
+    patch_path: Path | None, changed_paths: list[str] | tuple[str, ...] = (), affected_started_at_utc: str | None = None,
+) -> dict[str, Any]:
+    """Verify C3 pre-long-step zero-timeout mutation gate receipt fail-closed."""
+    rp = Path(receipt_path)
+    if not rp.is_file():
+        raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_GATE_RECEIPT_MISSING", str(rp))
+    try:
+        doc = json.loads(rp.read_bytes().decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_GATE_RECEIPT_INVALID", str(exc)) from None
+    if not isinstance(doc, dict) or (doc.get("schema_version"), doc.get("base_oid"), doc.get("author_tree_oid")) != (MUTATE_GATE_SCHEMA_VERSION, base_oid, author_tree_oid):
+        raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_GATE_BINDING_MISMATCH", rp.name)
+    st = doc.get("status")
+    if st == "NOT_REQUIRED":
+        if extract_mutatable_py_from_patch(patch_path, changed_paths):
+            raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_GATE_FALSE_NOT_REQUIRED", rp.name)
+        return doc
+    if st != "PASS":
+        raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_GATE_NOT_PASS", str(st))
+    h_res, d_res = doc.get("host_dso_result"), doc.get("docker_dso_result")
+    _check_dso_env_result_strict(h_res, "host")
+    _check_dso_env_result_strict(d_res, "docker")
+    h_cc = h_res.get("content_canonical_sha256")
+    if not (isinstance(h_cc, str) and HEX64_RE.fullmatch(h_cc) and h_cc == d_res.get("content_canonical_sha256")):
+        raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_GATE_CANONICAL_MISMATCH", "host!=docker")
+    h_end, d_end = _parse_utc_iso(doc.get("host_ended_at_utc")), _parse_utc_iso(doc.get("docker_ended_at_utc"))
+    if h_end is None or d_end is None:
+        raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_GATE_TIMESTAMP_INVALID", "ended_at_utc")
+    if affected_started_at_utc is not None:
+        af_dt = _parse_utc_iso(affected_started_at_utc)
+        if af_dt is None or max(h_end, d_end) > af_dt:
+            raise PipelineError(EXIT_CHECK_FAIL, "MUTATE_GATE_AFTER_AFFECTED_TESTS", str(affected_started_at_utc))
+    return doc
+
+
+def can_reuse_pre_dso_verify(
+    mg_doc: dict[str, Any], *, repo_p: Path, base_oid: str, author_tree_oid: str,
+    stage_dir: Path, docker_image_digest: str, test_map_path: Path | None, task_id: str | None = None,
+) -> tuple[bool, list[str]]:
+    """Check all 8 C4 Option 1 conditions + D1 byte-for-byte file matches."""
+    cur_tm = _sha256_bytes(test_map_path.read_bytes()) if test_map_path is not None else None
+    checks = (
+        ("status", mg_doc.get("status") == "PASS"),
+        ("base_oid", mg_doc.get("base_oid") == base_oid),
+        ("author_tree_oid", mg_doc.get("author_tree_oid") == author_tree_oid),
+        ("docker_image_digest", mg_doc.get("docker_image_digest") == docker_image_digest),
+        ("tool_shas", mg_doc.get("tool_shas") == _compute_tool_shas(repo_p)),
+        ("test_map_sha256", mg_doc.get("test_map_sha256") == cur_tm),
+    )
+    misses = [k for k, ok in checks if not ok]
+    pre_files = mg_doc.get("pre_pack_files_sha256")
+    req_d1 = ("plan.json", "definition.json", *((f"{task_id}-prompt.txt",) if task_id else ()))
+    if not isinstance(pre_files, dict) or not set(req_d1).issubset(pre_files):
+        misses.append("d1_required_missing")
+    else:
+        misses.extend(
+            f"d1:{rel}" for rel, want in sorted(pre_files.items())
+            if not (stage_dir / rel).is_file() or _sha256_bytes((stage_dir / rel).read_bytes()) != want
+        )
+    return not misses, misses
+
+
+def _pre_dso_verify_exec(ns: argparse.Namespace) -> dict[str, Any]:
+    t0, repo_p = time.monotonic(), Path(ns.repo).resolve()
+    base_oid = _run_git_bounded(repo_p, ["rev-parse", f"{ns.base}^{{commit}}"]).decode("utf-8").strip()
+    patch_p = Path(ns.patch).resolve()
+    out_receipt = Path(ns.out_receipt).resolve()
+    validate_external_dir(out_receipt.parent, [repo_p], "--out-receipt parent")
+    changed = sorted({_normalize_repo_relpath(ln[6:].strip()) for ln in patch_p.read_bytes().decode("utf-8", errors="replace").split("\n") if ln.startswith("+++ b/")})
+    author_paths = affected_tests.normalize_author_paths(changed)
+    with tempfile.TemporaryDirectory(prefix="hhai-pdso-", dir=ns.temp_dir) as ptd:
+        ptd_p, wc = Path(ptd), Path(ptd) / "cand"
+        _clone_isolated(repo_p, wc, ptd, "CLONE_FAILED", "pre-dso-verify clone failed")
+        _run_git_bounded(wc, ["checkout", "-q", base_oid])
+        if patch_p.read_bytes().strip():
+            _run_git_bounded(wc, ["apply", str(patch_p)])
+        tree_oid = affected_tests.compute_author_tree_oid(repo_p, base_oid, author_paths, worktree_root=wc)
+        if ns.last_failed_path:
+            lf_files, _ = affected_tests.load_last_failed_tests(ns.last_failed_path, repo_root=wc)
+            if lf_files:
+                cmd, env = affected_tests.build_affected_pytest_cmd_and_env(sys.executable, lf_files, temp_dir=ptd_p / "lf")
+                if bounded_process.run_bounded(cmd, str(wc), 600.0, env=env, merge_stderr=True).returncode != 0:
+                    raise PipelineError(EXIT_CHECK_FAIL, "LAST_FAILED_PRERUN_FAILED", "last-failed prerun failed")
+        mutatable = extract_mutatable_py_from_patch(patch_p, changed)
+        if not mutatable:
+            rec = {"schema_version": MUTATE_GATE_SCHEMA_VERSION, "status": "NOT_REQUIRED", "task_id": ns.task_id, "base_oid": base_oid, "author_tree_oid": tree_oid, "changed_non_test_py": [], "ended_at_utc": _utc_now_iso()}
+            out_receipt.write_bytes((json.dumps(rec, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            return _build_envelope(subcommand="pre-dso-verify", base_oid=base_oid, candidate_sha=None, overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=[{"name": "pre_dso_verify", "status": "PASS", "reason_code": "NOT_REQUIRED", "elapsed_sec": round(time.monotonic() - t0, 3), "details": rec}])
+        if not (ns.plan and ns.definition and ns.docker_image):
+            raise PipelineError(EXIT_INVALID_ARGS, "PRE_DSO_ARGS_MISSING", "plan/definition/docker-image")
+        dinfo, tmap_p = validate_docker_image_ref(ns.docker_image), (Path(ns.test_map).resolve() if ns.test_map else None)
+        pre_zip = Path(ns.pre_pack_zip).resolve() if ns.pre_pack_zip else (ptd_p / "pre_dso_verify_pack.zip")
+        d1 = build_pre_dso_verify_pack(Path(ns.stage_dir).resolve() if ns.stage_dir else (ptd_p / "pre_stage"), pb_out_dir=ns.collect_from_pb_out, plan_path=ns.plan, definition_path=ns.definition, patch_path=patch_p, task_id=ns.task_id, base_oid=base_oid, out_zip=pre_zip, test_map_path=tmap_p, zip_entry_time=ns.zip_entry_time, forbidden_roots=[repo_p])
+        common = {"repo_p": repo_p, "out_zip": pre_zip, "dso_timeout": _check_positive_timeout(ns.dso_verify_timeout, "--dso-verify-timeout"), "qualnames": ns.qualnames or (), "max_mutants": ns.max_mutants, "test_map_path": tmap_p, "mutate_test_cmd": ns.mutate_test_cmd, "accept_path": Path(ns.accept).resolve() if ns.accept else None, "mutate_total_timeout": ns.mutate_total_timeout, "mutate_workers": str(ns.mutate_workers), "mutant_memory_limit_mb": ns.mutant_memory_limit_mb}
+        h_res = _run_host_dso_verify(work_parent=Path(ns.temp_dir).resolve() if ns.temp_dir else None, out_json_path=Path(ns.host_dso_json_out).resolve() if ns.host_dso_json_out else (ptd_p / "h.json"), **common)
+        h_end = _utc_now_iso()
+        d_res = _run_docker_dso_verify(base_oid=base_oid, docker_info=dinfo, out_json_path=Path(ns.docker_dso_json_out).resolve() if ns.docker_dso_json_out else (ptd_p / "d.json"), **common)
+        d_end = _utc_now_iso()
+        if not _check_dual_dso_parity(h_res, d_res):
+            raise PipelineError(EXIT_CHECK_FAIL, "PRE_DSO_VERIFY_FAILED", "parity")
+        _check_dso_env_result_strict(h_res, "host")
+        _check_dso_env_result_strict(d_res, "docker")
+        rec = {"schema_version": MUTATE_GATE_SCHEMA_VERSION, "status": "PASS", "task_id": ns.task_id, "base_oid": base_oid, "author_tree_oid": tree_oid, "changed_non_test_py": mutatable, "pre_pack_sha256": d1["pre_pack_sha256"], "pre_pack_files_sha256": d1["pre_pack_files_sha256"], "test_map_sha256": _sha256_bytes(tmap_p.read_bytes()) if tmap_p is not None else None, "docker_image_digest": str(dinfo["ref"]), "tool_shas": _compute_tool_shas(repo_p), "host_ended_at_utc": h_end, "docker_ended_at_utc": d_end, "host_dso_result": h_res, "docker_dso_result": d_res}
+        out_receipt.write_bytes((json.dumps(rec, sort_keys=True, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+        return _build_envelope(subcommand="pre-dso-verify", base_oid=base_oid, candidate_sha=None, overall_status="PASS", exit_code=EXIT_PASS, elapsed_sec=time.monotonic() - t0, checks=[{"name": "pre_dso_verify", "status": "PASS", "reason_code": "OK", "elapsed_sec": round(time.monotonic() - t0, 3), "details": {"pre_pack_sha256": d1["pre_pack_sha256"], "host": h_res, "docker": d_res}}])
+
+
 def _format_dso_result(
     rc: int,
     doc: dict[str, Any],
@@ -2047,6 +2219,7 @@ def _format_dso_result(
     res: dict[str, Any] = {
         "rc": rc,
         "status": doc.get("overall_status"),
+        "full_run": bool((doc.get("mutation") or {}).get("full_run", _is_no_mutants_dso_doc(doc))),
         "canonical_sha256": doc.get("canonical_sha256"),
         "content_canonical_sha256": doc.get("content_canonical_sha256"),
         "inputs": doc.get("inputs") or {},
@@ -2361,6 +2534,36 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
             "details": affected_receipt_summary,
         })
 
+    # 5a-2. C3: Mandatory pre-long-step zero-timeout mutation gate receipt verification
+    raw_mg_arg = getattr(ns, "mutate_gate_receipt", None)
+    stage_mg_p = stage_dir / "evidence" / MUTATE_GATE_RECEIPT_FILENAME
+    mg_source_p: Path | None = Path(raw_mg_arg).resolve() if raw_mg_arg else (stage_mg_p if stage_mg_p.is_file() else None)
+    mg_doc: dict[str, Any] | None = None
+    mg_summary: dict[str, Any] | None = None
+    mutatable_py = extract_mutatable_py_from_patch(Path(ns.patch).resolve() if ns.patch else None, changed_paths)
+    if ns.patch or mutatable_py or raw_mg_arg:
+        mg_tree_oid = want_tree_oid if affected_receipt_summary is not None else affected_tests.compute_author_tree_oid(repo_p, base_oid, author_paths, worktree_root=repo_p)
+        if mg_source_p is None or not mg_source_p.is_file():
+            checks.append({"name": "mutate_gate_receipt_guard", "status": "FAIL", "reason_code": "MUTATE_GATE_RECEIPT_MISSING", "elapsed_sec": 0.0, "details": {"mutatable_py_count": len(mutatable_py)}})
+            return _build_envelope(subcommand="dso-pack", base_oid=base_oid, candidate_sha=None, overall_status="MUTATE_GATE_RECEIPT_MISSING", exit_code=EXIT_CHECK_FAIL, elapsed_sec=time.monotonic() - t0, checks=checks)
+        t_mg = time.monotonic()
+        try:
+            mg_doc = verify_mutate_gate_receipt(
+                mg_source_p, repo_p=repo_p, base_oid=base_oid, author_tree_oid=mg_tree_oid,
+                patch_path=Path(ns.patch).resolve() if ns.patch else None, changed_paths=changed_paths,
+                affected_started_at_utc=(ar_doc.get("started_at_utc") if affected_receipt_summary is not None else None),
+            )
+        except PipelineError as exc:
+            checks.append({"name": "mutate_gate_receipt_guard", "status": "FAIL", "reason_code": exc.reason_code, "elapsed_sec": round(time.monotonic() - t_mg, 3), "details": {"detail": exc.detail}})
+            return _build_envelope(subcommand="dso-pack", base_oid=base_oid, candidate_sha=None, overall_status=exc.reason_code, exit_code=exc.exit_code, elapsed_sec=time.monotonic() - t0, checks=checks)
+        raw_mg = mg_source_p.read_bytes()
+        stage_mg_p.parent.mkdir(exist_ok=True)
+        if stage_mg_p.exists() and stage_mg_p.read_bytes() != raw_mg:
+            raise PipelineError(EXIT_INVALID_ARGS, "MUTATE_GATE_RECEIPT_CONFLICT", "mutate_gate_receipt")
+        stage_mg_p.write_bytes(raw_mg)
+        mg_summary = {"status": mg_doc["status"], "base_oid": mg_doc["base_oid"], "author_tree_oid": mg_doc["author_tree_oid"], "receipt_pack_relpath": f"evidence/{MUTATE_GATE_RECEIPT_FILENAME}", "receipt_sha256": _sha256_bytes(raw_mg)}
+        checks.append({"name": "mutate_gate_receipt_guard", "status": "PASS", "reason_code": mg_doc["status"], "elapsed_sec": round(time.monotonic() - t_mg, 3), "details": mg_summary})
+
     # 5b. Full-repo exact-nodeid AST/ASCII guards before writing pack.zip (mechanizes §5.3 #33)
     needs_ast_guards = any(p.startswith("scripts/") or p.lower().endswith(".ps1") for p in changed_paths)
     if needs_ast_guards:
@@ -2439,6 +2642,7 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
         "mutant_list_count": mutant_count,
         "test_map_baseline_guard": tmap_details,
         "affected_receipt": affected_receipt_summary,
+        "mutate_gate_receipt": mg_summary,
         "full_repo_ast_guards": ast_guard_summary,
         "files": files_meta,
         "runs": [
@@ -2505,7 +2709,29 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
                 **mt_kwargs,
             )
 
-        if ns.parallel_dual:
+        reused_pre_dso = False
+        reuse_miss_reasons: list[str] = []
+        if mg_doc is not None and mg_doc.get("status") == "PASS":
+            reused_pre_dso, reuse_miss_reasons = can_reuse_pre_dso_verify(
+                mg_doc,
+                repo_p=repo_p,
+                base_oid=base_oid,
+                author_tree_oid=mg_tree_oid,
+                stage_dir=stage_dir,
+                docker_image_digest=str(dinfo["ref"]),
+                test_map_path=test_map_p,
+                task_id=ns.task_id,
+            )
+        if reused_pre_dso:
+            h_res = mg_doc["host_dso_result"]
+            d_res = mg_doc["docker_dso_result"]
+            for dst_j, src_res in ((host_j_out, h_res), (docker_j_out, d_res)):
+                if dst_j is not None and src_res.get("json_path"):
+                    src_p = Path(src_res["json_path"])
+                    if src_p.is_file() and src_p.resolve() != dst_j.resolve():
+                        dst_j.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src_p, dst_j)
+        elif ns.parallel_dual:
             with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
                 f_h = pool.submit(_run_host_dso)
                 f_d = pool.submit(_run_docker_dso)
@@ -2521,6 +2747,8 @@ def _dso_pack_exec(ns: argparse.Namespace, *, stage_collect_monotonic: Any = Non
             "reason_code": "OK" if parity else "DUAL_CANONICAL_MISMATCH_OR_FAIL",
             "elapsed_sec": round(time.monotonic() - t0, 3),
             "details": {
+                "reused_from_pre_dso_verify": reused_pre_dso,
+                "reuse_miss_reasons": reuse_miss_reasons,
                 "parallel_dual": bool(ns.parallel_dual),
                 "parallel_dual_timings": {"host_sec": h_res["elapsed_sec"], "docker_sec": d_res["elapsed_sec"]},
                 "estimated_total_sec": ((tmap_details or {}).get("mutate_budget") or {}).get("estimated_total_sec"),
@@ -4358,6 +4586,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_dp.add_argument("--dso-verify-timeout", type=float, default=DEFAULT_DSO_VERIFY_TIMEOUT)
     p_dp.add_argument("--test-map")
     p_dp.add_argument("--affected-receipt")
+    p_dp.add_argument("--mutate-gate-receipt")
     p_dp.add_argument("--baseline-max-sec", type=float, default=DEFAULT_BASELINE_MAX_SEC)
     p_dp.add_argument("--baseline-probe-timeout", type=float, default=DEFAULT_BASELINE_PROBE_TIMEOUT)
     p_dp.add_argument("--ast-guard-timeout", type=float, default=DEFAULT_AST_GUARD_TIMEOUT)
@@ -4379,6 +4608,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_dp.add_argument("--e24-discover")
     p_dp.add_argument("--evidence-file", dest="evidence_files", action="append", default=[])
     p_dp.add_argument("--json-out")
+
+    p_pdv = sub.add_parser("pre-dso-verify", help="Run Host+Docker strict zero-timeout mutation gate before affected tests (C3/C4/D1)")
+    for flags, kw in _PRE_DSO_VERIFY_ARG_SPECS:
+        p_pdv.add_argument(*flags, **kw)
 
     p_ab = sub.add_parser("ablate", help="Run declarative single-point ablations with per-case env")
     p_ab.add_argument("--repo", default=".")
@@ -4488,6 +4721,7 @@ def main(argv: list[str] | None = None) -> int:
         "preflight-lint": _preflight_lint_exec,
         "env-matrix": _env_matrix_exec,
         "dso-pack": _dso_pack_exec,
+        "pre-dso-verify": _pre_dso_verify_exec,
         "ablate": _ablate_exec,
         "ci-parse": _ci_parse_exec,
         "template-init": _template_init_exec,

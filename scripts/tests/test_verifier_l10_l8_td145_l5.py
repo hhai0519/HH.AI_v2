@@ -158,12 +158,96 @@ def test_fast_unit_l10_host_probe_requires_self_pid_and_nonempty(tmp_path: Path)
 
     # With self_pid present and safe sibling -> PASS; with self_pid present and busy sibling -> HOST_EXECUTOR_BUSY (exit 1)
     dv.check_host_executor_busy(proc_list_fn=lambda: [(42, "python self"), (999999, "python safe.py")], current_pid=42)
+
+
+def test_fast_unit_s1c033_host_proc_probe_retry_and_redaction(capsys, tmp_path: Path) -> None:
+    """S1C-033 (M-261231-0705-SO-1 §三): timeout-only retry, 45s timeout, stderr log, and secret-safe errors."""
+    fake_tok = "ghp_FakeSecretToken1234567890"
+    win_ok = "42\tpython.exe self\n"
+
+    # (a) Windows timeout -> success: 2 calls, timeout==45.0, retry logged on stderr
+    seen_a: list[float] = []
+    seq_a = [(None, True, None, f"42\tpython.exe --tok={fake_tok}\n"), (0, False, None, win_ok)]
+    def _run_a(cmd, cwd, to):
+        seen_a.append(to)
+        return seq_a.pop(0)
+    procs_a = dv.list_host_processes(is_windows=True, runner_fn=_run_a)
+    assert procs_a == [(42, "python.exe self")]
+    assert seen_a == [dv.HOST_PROC_PROBE_TIMEOUT_SEC, dv.HOST_PROC_PROBE_TIMEOUT_SEC]
+    assert "HOST_PROCESS_PROBE_RETRY attempt=2" in capsys.readouterr().err
+
+    # (b) Windows timeout -> timeout: 2 calls, raises DOCKER_PROBE_FAILED without leaking token
+    seen_b: list[float] = []
+    long_err = "E" * 400
+    def _run_b(cmd, cwd, to):
+        seen_b.append(to)
+        return (None, True, None, f"42\tpython.exe --tok={fake_tok}\n{long_err}\n")
+    with pytest.raises(dv.DockerVerifyError) as eb:
+        dv.list_host_processes(is_windows=True, runner_fn=_run_b)
+    msg_b = str(eb.value)
+    assert eb.value.reason_code == "DOCKER_PROBE_FAILED" and len(seen_b) == 2
+    assert seen_b == [dv.HOST_PROC_PROBE_TIMEOUT_SEC, dv.HOST_PROC_PROBE_TIMEOUT_SEC]
+    assert fake_tok not in msg_b and "attempt=2" in msg_b and "timed_out=True" in msg_b and "out_bytes=" in msg_b
+    assert ("E" * 300) in msg_b and ("E" * 301) not in msg_b
+
+    # (c) Windows rc=1: calls once (NO retry), redacts token
+    calls_c = []
+    def _run_c(cmd, cwd, to):
+        calls_c.append(to)
+        return (1, False, None, f"42\tpython.exe --tok={fake_tok}\nPS boom\n")
+    with pytest.raises(dv.DockerVerifyError) as ec:
+        dv.list_host_processes(is_windows=True, runner_fn=_run_c)
+    assert len(calls_c) == 1 and fake_tok not in str(ec.value) and "rc=1" in str(ec.value) and "PS boom" in str(ec.value)
+
+    # (d) Windows launch_error: calls once (NO retry)
+    calls_d = []
+    def _run_d(cmd, cwd, to):
+        calls_d.append(to)
+        return (None, True, "FileNotFoundError", "")
+    with pytest.raises(dv.DockerVerifyError) as ed:
+        dv.list_host_processes(is_windows=True, runner_fn=_run_d)
+    assert len(calls_d) == 1 and "FileNotFoundError" in str(ed.value)
+
+    # (e) POSIX ps fallback shares helper: timeout -> success + retry log + timeout->timeout token redaction
+    seq_ps = [(None, True, None, f"99 python --tok={fake_tok}\n"), (0, False, None, "42 python self\n")]
+    assert dv.list_host_processes(is_windows=False, proc_root=tmp_path / "no_proc", runner_fn=lambda c, w, to: seq_ps.pop(0)) == [(42, "python self")]
+    assert "HOST_PROCESS_PROBE_RETRY attempt=2" in capsys.readouterr().err
+    with pytest.raises(dv.DockerVerifyError) as eps:
+        dv.list_host_processes(
+            is_windows=False,
+            proc_root=tmp_path / "no_proc",
+            runner_fn=lambda c, w, to: (1, False, None, f"1234 python --tok={fake_tok}\nps err text\n"),
+        )
+    assert fake_tok not in str(eps.value) and "ps err text" in str(eps.value) and "attempt=1" in str(eps.value)
+
+    # (f) Empty list on rc=0 calls once (NO retry)
+    calls_f = []
+    with pytest.raises(dv.DockerVerifyError):
+        dv.list_host_processes(is_windows=True, runner_fn=lambda c, w, to: (calls_f.append(1) or (0, False, None, "")))
+    assert len(calls_f) == 1
     with pytest.raises(dv.DockerVerifyError) as ebusy:
         dv.check_host_executor_busy(
             proc_list_fn=lambda: [(42, "python self"), (999999, "python scripts/prompt_intake.py")],
             current_pid=42,
         )
     assert ebusy.value.reason_code == "HOST_EXECUTOR_BUSY" and ebusy.value.exit_code == 1
+
+    # (g) Default posix_ps=False preserves non-tab digit-prefix lines; posix_ps=True drops them
+    assert dv._safe_probe_err_excerpt("12345 powershell err\n") == "12345 powershell err"
+    assert dv._safe_probe_err_excerpt("12345 powershell err\n", posix_ps=True) == ""
+    assert dv._run_host_proc_probe(["cmd"], ".", lambda c, w, t: (0, False, None, "12345\tcmd\n"), 45.0, "Win32_Process") == "12345\tcmd\n"
+    assert capsys.readouterr().err == ""
+    with pytest.raises(dv.DockerVerifyError) as e_def_ps:
+        dv._run_host_proc_probe(["cmd"], ".", lambda c, w, t: (1, False, None, "12345 ps msg\n"), 45.0, "Win32_Process")
+    assert "12345 ps msg" in str(e_def_ps.value)
+    # rc=0 with to=True or err!=None MUST fail closed
+    with pytest.raises(dv.DockerVerifyError):
+        dv._run_host_proc_probe(["cmd"], ".", lambda c, w, t: (0, True, None, ""), 45.0, "Win32_Process")
+    with pytest.raises(dv.DockerVerifyError):
+        dv._run_host_proc_probe(["cmd"], ".", lambda c, w, t: (0, False, "launch", ""), 45.0, "Win32_Process")
+    with pytest.raises(dv.DockerVerifyError) as ew_dig:
+        dv.list_host_processes(is_windows=True, runner_fn=lambda c, w, t: (1, False, None, "12345 ps msg\n"))
+    assert "12345 ps msg" in str(ew_dig.value)
 
 
 def test_fast_unit_l8_completed_run_missing_job_retries_grace_and_reasons(monkeypatch: pytest.MonkeyPatch, capsys) -> None:

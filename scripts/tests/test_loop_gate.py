@@ -543,7 +543,7 @@ def test_mut_fast_loop_gate_nb31_nb32_nb33_c8_hardening(tmp_path: Path, monkeypa
     assert "QUOTA_SOURCE_FORBIDDEN" in _eval(f_f, now_tw)["reasons"]
 
 
-def test_mut_fast_loop_gate_strict_json_and_cli_no_now_flag(tmp_path: Path, capsys):
+def test_mut_fast_loop_gate_strict_json_and_cli_no_now_flag(tmp_path: Path, capsys, monkeypatch: pytest.MonkeyPatch):
     now_tw, _cfg, _state, _quota, _tb, _p, _pl, files = _make_base_inputs(tmp_path)
     # Duplicate key rejected
     files["cfg"].write_text('{"schema_version": 1, "schema_version": 1}', encoding="utf-8", newline="\n")
@@ -580,29 +580,30 @@ def test_mut_fast_loop_gate_strict_json_and_cli_no_now_flag(tmp_path: Path, caps
     out_mtb = capsys.readouterr().out.strip()
     assert rc_mtb == 2 and "LOOP_GATE verdict=STOP" in out_mtb and "INVALID_ARGS" in out_mtb
 
-    # CLI --json emits structured payload with stage lock & authorization=NONE
-    now_tw2, cfg2, st2, q2, tb2, _p2, _pl2, f2 = _make_base_inputs(tmp_path / "cli")
-    cfg2["switches"]["aud_so"]["night"] = True
-    # Force current Taipei time so freshness holds
-    cur_tw = datetime.datetime.now(TZ_TW)
-    for acc in q2["accounts"].values():
-        acc["checked_at"] = (cur_tw - datetime.timedelta(seconds=5)).isoformat()
-    _save(f2, cfg=cfg2, state=st2, quota=q2, tb=tb2)
-    rc_j = lg.main([
-        "evaluate",
-        "--config", str(f2["cfg"]),
-        "--state", str(f2["state"]),
-        "--quota", str(f2["quota"]),
-        "--taskboard", str(f2["tb"]),
-        "--json",
-    ])
-    payload_j = json.loads(capsys.readouterr().out)
-    assert rc_j == 2
-    assert payload_j["verdict"] == "STOP"
-    assert payload_j["stage"] == "B1"
-    assert payload_j["authorization"] == "NONE"
-    assert len(payload_j["config_sha256"]) == 64
-    assert "LOOP_STAGE_NOT_ENABLED" in payload_j["reasons"]
+    # CLI --json emits structured payload with stage lock & authorization=NONE (fixed day & night clocks)
+    for fixed_tw in (datetime.datetime(2026, 12, 30, 10, 30, tzinfo=TZ_TW), datetime.datetime(2026, 12, 30, 23, 30, tzinfo=TZ_TW)):
+        now_tw2, cfg2, st2, q2, tb2, _p2, _pl2, f2 = _make_base_inputs(tmp_path / f"cli_{fixed_tw.hour}", now=fixed_tw)
+        cfg2["switches"]["aud_so"]["night"] = True
+        cfg2["switches"]["aud_so"]["day"] = True
+        monkeypatch.setattr(lg, "_now_taipei", lambda _dt=fixed_tw: _dt)
+        for acc in q2["accounts"].values():
+            acc["checked_at"] = (fixed_tw - datetime.timedelta(seconds=5)).isoformat()
+        _save(f2, cfg=cfg2, state=st2, quota=q2, tb=tb2)
+        rc_j = lg.main([
+            "evaluate",
+            "--config", str(f2["cfg"]),
+            "--state", str(f2["state"]),
+            "--quota", str(f2["quota"]),
+            "--taskboard", str(f2["tb"]),
+            "--json",
+        ])
+        payload_j = json.loads(capsys.readouterr().out)
+        assert rc_j == 2
+        assert payload_j["verdict"] == "STOP"
+        assert payload_j["stage"] == "B1"
+        assert payload_j["authorization"] == "NONE"
+        assert len(payload_j["config_sha256"]) == 64
+        assert "LOOP_STAGE_NOT_ENABLED" in payload_j["reasons"]
 
     # Current repo TASKBOARD.md has no **LOOP_NEXT**： line yet -> STOP NEXT_SLICE_UNDETERMINED
     rc_repo = lg.main([
@@ -910,27 +911,41 @@ def test_mut_fast_loop_gate_helpers_and_full_boundary_matrix(tmp_path: Path, mon
     _save(files, state=s_msg_int)
     assert "MESSAGE_ID_INVALID" in _eval(files, now_tw, with_pass=True)["reasons"]
 
-    # CLI: argv=None via monkeypatch, --pass-file & --payload, LOOP_STAGE=ENABLED returns rc=0, missing subcommand returns rc=2
-    cur_tw = datetime.datetime.now(TZ_TW)
-    _, c_cli, s_cli, q_cli, tb_cli, p_cli, pl_cli, f_cli = _make_base_inputs(tmp_path / "cli_go", channel="aud_exec", now=cur_tw)
-    c_cli["switches"]["aud_exec"]["night"] = True
-    c_cli["executor_night_enabled"] = True
-    _save(f_cli, cfg=c_cli, state=s_cli, quota=q_cli, tb=tb_cli, pass_doc=p_cli)
+    # CLI: argv=None via monkeypatch, --pass-file & --payload, LOOP_STAGE=ENABLED returns rc=0 (fixed day & night clocks)
+    orig_now_taipei = lg._now_taipei
     monkeypatch.setattr(lg, "LOOP_STAGE", "ENABLED")
-    monkeypatch.setattr(
-        "sys.argv",
-        [
-            "loop_gate.py", "evaluate",
-            "--config", str(f_cli["cfg"]),
-            "--state", str(f_cli["state"]),
-            "--quota", str(f_cli["quota"]),
-            "--taskboard", str(f_cli["tb"]),
-            "--pass-file", str(f_cli["pass"]),
-            "--payload", str(f_cli["payload"]),
-        ],
-    )
-    assert lg.main() == 0
-    out_go = capsys.readouterr().out.strip()
-    assert "LOOP_GATE verdict=GO" in out_go and "reasons=NONE" in out_go
+    for fixed_go in (datetime.datetime(2026, 12, 30, 10, 30, tzinfo=TZ_TW), datetime.datetime(2026, 12, 30, 23, 30, tzinfo=TZ_TW)):
+        monkeypatch.setattr(lg, "_now_taipei", lambda _dt=fixed_go: _dt)
+        _, c_cli, s_cli, q_cli, tb_cli, p_cli, pl_cli, f_cli = _make_base_inputs(tmp_path / f"cli_go_{fixed_go.hour}", channel="aud_exec", now=fixed_go)
+        c_cli["switches"]["aud_exec"]["day"] = True
+        c_cli["switches"]["aud_exec"]["night"] = True
+        c_cli["executor_night_enabled"] = True
+        _save(f_cli, cfg=c_cli, state=s_cli, quota=q_cli, tb=tb_cli, pass_doc=p_cli)
+        monkeypatch.setattr(
+            "sys.argv",
+            [
+                "loop_gate.py", "evaluate",
+                "--config", str(f_cli["cfg"]),
+                "--state", str(f_cli["state"]),
+                "--quota", str(f_cli["quota"]),
+                "--taskboard", str(f_cli["tb"]),
+                "--pass-file", str(f_cli["pass"]),
+                "--payload", str(f_cli["payload"]),
+            ],
+        )
+        assert lg.main() == 0
+        out_go = capsys.readouterr().out.strip()
+        assert "LOOP_GATE verdict=GO" in out_go and "reasons=NONE" in out_go
     assert lg.main([]) == 2
     assert "INVALID_ARGS" in capsys.readouterr().out
+    # Direct seam test on real _now_taipei (restored after monkeypatch, with deterministic datetime stub)
+    monkeypatch.setattr(lg, "_now_taipei", orig_now_taipei)
+    fixed_seam = datetime.datetime(2026, 12, 31, 10, 0, tzinfo=TZ_TW)
+    class _FakeDT(datetime.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            assert tz == lg.TZ_TAIPEI
+            return fixed_seam
+    monkeypatch.setattr(lg.datetime, "datetime", _FakeDT)
+    tw_now = lg._now_taipei()
+    assert tw_now == fixed_seam and tw_now.utcoffset() == datetime.timedelta(hours=8)

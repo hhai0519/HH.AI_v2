@@ -1,6 +1,6 @@
 {
   "schema": 2,
-  "updated": "2026-12-24",
+  "updated": "2027-01-01",
   "about": "S1 根因登記檔（schema 2，D8／TD-101 移入 repo；B117-BETA1-S1-REGISTRY-R2-261124；TD-142 於 B117-STATE-TD142-ORDER-R1-261127 精細整理並結案）。格式、A 至 F 根因分類優先序、雙源切換與 CHECK 31 規範見 docs/ops/d8-s1-registry.md。status：fixed（填 fixedIn 與 fixedCommit）、planned（填 plannedIn）、unplanned（填 followUp）、accepted（填 reason）。全部原因的核對狀態以各筆 confirmed 為準；新增草稿以 confirmed=false（UNCLASSIFIED）暫存，須待審查官依原文核定補分類。既有修正相關欄位暫留本檔以維持 Dashboard 相容切換，新增後續追蹤亦應以選用欄位 todoIds 對應 docs/TODO-LEDGER.md。",
   "classes": {
     "precedence": [
@@ -1262,6 +1262,91 @@
           "scripts/tests/test_draft_precheck.py::test_fast_unit_validate_patch_modes_all_guards_and_nb1"
         ]
       }
+    },
+    {
+      "id": "S1C-033",
+      "title": "POST-MAIN Windows Full Tests（Run 52773730320）執行 test_l10_live_host_processes_includes_current_pid 於 15.03s 觸發 Win32_Process 失敗（舊訊息無逾時/rc 區分且印出完整 out）",
+      "tasks": [
+        "B117-TD228-TD230-RUNNER-LOOP-B2-R1-261229"
+      ],
+      "status": "planned",
+      "class": "A",
+      "plannedIn": "B117-FLOWMECH1-S1C033-R2-270101（程式碼修復與 D4 反向驗證完成；待候選與 main 兩次 Windows Full Tests 皆 PASS 後於下一批轉為 fixed 並補寫 fixedCommit）",
+      "watch": [
+        "windows-full:WF_NEW_FAILURE"
+      ],
+      "evidence": "INFERENCE（class=A）：Windows Full Tests POST-MAIN Run 52773730320（shard-1 job 163344792004，reconcile job 163351047870，1 failed / 728 passed / 1 skipped）失敗唯一測試 scripts/tests/test_verifier_l10_l8_td145_l5.py::test_l10_live_host_processes_includes_current_pid（15.03s call，docker_verify.DockerVerifyError: Win32_Process failed:）；15.03s 與 docker_verify.py L160 固定 15.0s 上限吻合，惟舊訊息僅印 out 無法從日誌確證 timed_out=True 或 rc=1（經 M-261231-0705-SO-1 獨立重現確認）。依 postmain-verify WF_NEW_FAILURE 歸零 D6（9/20→0/20）。",
+      "fixedIn": null,
+      "by": "審查官 AUD-GEMINI-261228（依 M-261231-0705-SO-1 Q1 登記）",
+      "verified": {
+        "by": "審查官 AUD-GEMINI-261228",
+        "date": "2026-12-31",
+        "basis": "shard-1 原始日誌（163344792004）與 postmain-verify wf_s1_draft.json（A32FF128816C04022AD301837CED81BD6DFA950B954E9356ABF13879190523AA）；M-261231-0705-SO-1 Q1–Q3 共識；本批完成 D4 reverseVerification（待候選與 main 兩次 Windows Full Tests 全綠後於下一批轉 fixed）。"
+      },
+      "confirmed": true,
+      "distinctFrom": [
+        "S1C-020",
+        "S1C-022",
+        "S1C-031",
+        "S1C-032"
+      ],
+      "distinctBy": "審查官 AUD-GEMINI-261228（2026-12-31）：失敗測試與根因機制皆不同（docker_verify.py list_host_processes 15.0s 探針上限與缺重試／錯誤訊息洩漏 out，非 symlink mode、MAX_PATH 或既有 Gate4 逾時）。",
+      "todoIds": [
+        "TD-236"
+      ],
+      "failedNodeids": [
+        "scripts/tests/test_verifier_l10_l8_td145_l5.py::test_l10_live_host_processes_includes_current_pid"
+      ],
+      "reverseVerification": {
+        "fixTask": "B117-FLOWMECH1-S1C033-R2-270101",
+        "injectable": true,
+        "injectionMethod": "fake runner_fn timeout injection: old=Base 72fd1213 docker_verify.py (no retry/15s/full out leak); new=patched docker_verify.py (45s/timeout-only max 2 retry/secret-safe); mutant=HOST_PROC_PROBE_MAX_ATTEMPTS set to 1",
+        "mutantOutputSha256": "d90a53e77c0204a833825e25d9ccb2bd5292c8d3f8de556a021c6acfd11f28aa",
+        "mutantResult": "FAIL",
+        "newOutputSha256": "4cd578acaa79d6dfc8b52c71635309430e39428f946de9981a53003e6e3e2c86",
+        "newResult": "PASS",
+        "oldOutputSha256": "1d27963c55408884d1b2147e4133bd2338295de0339a804b3fc81ad738efca65",
+        "oldResult": "FAIL",
+        "regressionTests": [
+          "scripts/tests/test_verifier_l10_l8_td145_l5.py::test_fast_unit_s1c033_host_proc_probe_retry_and_redaction"
+        ]
+      }
+    },
+    {
+      "id": "S1C-034",
+      "title": "Windows 預演（native_preview）內 focused 17 支測試超過 1800 秒上限（FOCUSED_TIMEOUT／TREE_SIGNALLED），977 項跑到 692 項、零失敗時被終止；驗證端帶 --highqos 跑 1469.40s（82%）而 Executor 無 --highqos 且缺實測對照上限檢查（推測落於 E 核，INFERENCE）",
+      "tasks": [
+        "B117-FLOWMECH1-S1C033-R1-261231"
+      ],
+      "status": "planned",
+      "class": "B",
+      "plannedIn": "B117-FLOWMECH1-S1C033-R2-270101（本批單批 focused.limit_sec 放寬至 3600s 並於無 --highqos 最差條件實測 <= 2520s）；根除納入 M2 第一順位（TD-237～TD-241）",
+      "watch": [
+        "focused:FOCUSED_TIMEOUT",
+        "native_preview:NATIVE_PREVIEW_NONZERO"
+      ],
+      "evidence": "Executor 回覆與 hhai-g5-pulady40 原始證據（HHAI_SO_S1-MATERIALS_RECV-270101-0637_270101-0652.zip SHA-256 DADE25A50308285BC902C697AB812EE8F4DA95E378C32F4F94FBA0B6DB8C9414）：W2 .git/B117-FLOWMECH1-S1C033-R1-261231-control.json halted=native_preview:NATIVE_PREVIEW_NONZERO；batch-sim.log 內層 preflight/native_preview/setup/e24/apply 皆 rc=0，接續 S1 FOCUSED_TIMEOUT（BOUNDED_TIMEOUT FOCUSED limit=1800s kill=TREE_SIGNALLED）；bounded-focused.txt 顯示 977 項執行至 692 項、零失敗；全機 CPU 平均 32%、可用記憶體最低 3.0 GB、全程插電；12/31 審查官 batch_sim 帶 --highqos 跑 1469.40s（82%）；SO Linux 2027-01-01 重跑 977 項 169.51s 全通過（移除環境 TMPDIR 後）；視窗前景狀態 UNKNOWN，落於 E 核為 INFERENCE。",
+      "fixedIn": null,
+      "by": "審查官 AUD-GEMINI-261228（依 M-270101-1155-SO-1 §四.1 登記）",
+      "verified": {
+        "by": "審查官 AUD-GEMINI-261228",
+        "date": "2027-01-01",
+        "basis": "親核 Downloads/HHAI_SO_S1-MATERIALS_RECV-270101-0637_270101-0652.zip（SHA-256 DADE25A50308285BC902C697AB812EE8F4DA95E378C32F4F94FBA0B6DB8C9414，內部 SHA256SUMS 0 錯）、W2 .git 控檔與 hhai-g5-pulady40 現場證據；M-270101-1155-SO-1 共識。"
+      },
+      "confirmed": true,
+      "distinctFrom": [
+        "S1C-007",
+        "S1C-023",
+        "S1C-030"
+      ],
+      "distinctBy": "審查官 AUD-GEMINI-261228（2027-01-01，依 M-270101-1155-SO-1 §四.1）：同為時間預算類（class B）第四次，但機制不同——非電池降頻（S1C-023）、非第 4 關 verify_all（S1C-007／S1C-030），而是驗證端帶 --highqos（1469.40s／82%）與 Executor 無 --highqos 執行環境不一致，加上 canonical_focused 固定取 max(old, 1800) 未比對無 --highqos 實測時間。",
+      "todoIds": [
+        "TD-237",
+        "TD-238",
+        "TD-239",
+        "TD-240",
+        "TD-241"
+      ]
     }
   ]
 }

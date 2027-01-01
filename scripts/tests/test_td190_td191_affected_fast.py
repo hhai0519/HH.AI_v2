@@ -482,8 +482,11 @@ def test_a8_draft_precheck_q2_option1_and_e17_negative_controls(tmp_path: Path, 
     # Case 2: valid receipt -> REUSED_RECEIPT continues to Gate 4; no receipt -> COVERED_BY_FULL_VERIFY_ALL continues
     rec_p = tmp_path / "r_ok.json"
     rec_p.write_text("{}", encoding="utf-8", newline="\n")
+    mg_p = tmp_path / "mg_ok.json"
+    mg_p.write_text("{}", encoding="utf-8", newline="\n")
     monkeypatch.setattr(q2.affected_tests, "verify_affected_receipt", lambda *a, **kw: {"status": "PASS", "scope": "AFFECTED", "selected_files": ["x.py"]})
-    det_re, _ = q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=str(rec_p))
+    monkeypatch.setattr(ap, "verify_mutate_gate_receipt", lambda *a, **kw: {"status": "PASS"})
+    det_re, _ = q2._run_base_diff_verify_all(work, "b" * 40, {}, gate4_mode="grouped", groups_n=4, eff_timeout=120, cache_dir=tmp_path, affected_receipt=str(rec_p), mutate_gate_receipt=str(mg_p))
     assert det_re["AFFECTED_FAST"]["status"] == "PASS" and det_re["AFFECTED_FAST"]["reason_code"] == "REUSED_RECEIPT"
     assert calls["base"] == 1 and calls["cand"] == 1
     assert "status=REUSED_RECEIPT scope=AFFECTED selected=1" in capsys.readouterr().out

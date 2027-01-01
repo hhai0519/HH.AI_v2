@@ -537,6 +537,71 @@ def test_fast_unit_ast_guard_no_new_bare_returncode_asserts():
     assert not stale, f"Shrink _LEGACY_BARE_RETURNCODE_COUNTS; cleaned files: {stale}"
 
 
+_REAL_CLOCK_MOD_METHODS: dict[str, frozenset[str]] = {
+    "datetime": frozenset({"now", "utcnow"}),
+    "date": frozenset({"today"}),
+    "time": frozenset({"time", "localtime", "gmtime"}),
+}
+
+
+def find_real_clock_calls(source: str, filename: str = "<mem>") -> list[str]:
+    """AST guard catching real-clock calls (including import aliases & module attributes)."""
+    tree = ast.parse(source, filename=filename)
+    mod_aliases: dict[str, str] = {}
+    sym_aliases: dict[str, tuple[str, str]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                name = alias.asname or alias.name.split(".", 1)[0]
+                if alias.name in ("datetime", "time"):
+                    mod_aliases[name] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module in ("datetime", "time"):
+            for alias in node.names:
+                name = alias.asname or alias.name
+                if node.module == "datetime" and alias.name in ("datetime", "date"):
+                    sym_aliases[name] = ("datetime_cls", alias.name)
+                elif node.module == "time" and alias.name in _REAL_CLOCK_MOD_METHODS["time"]:
+                    sym_aliases[name] = ("time_fn", alias.name)
+    hits: list[str] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        fn = node.func
+        if isinstance(fn, ast.Name) and fn.id in sym_aliases and sym_aliases[fn.id][0] == "time_fn":
+            hits.append(f"{filename}:{node.lineno}: {fn.id}()")
+        elif isinstance(fn, ast.Attribute):
+            attr = fn.attr
+            val = fn.value
+            if isinstance(val, ast.Name):
+                if val.id in sym_aliases and sym_aliases[val.id][0] == "datetime_cls":
+                    cls_name = sym_aliases[val.id][1]
+                    if attr in _REAL_CLOCK_MOD_METHODS.get(cls_name, frozenset()):
+                        hits.append(f"{filename}:{node.lineno}: {val.id}.{attr}()")
+                elif val.id in mod_aliases and mod_aliases[val.id] == "time" and attr in _REAL_CLOCK_MOD_METHODS["time"]:
+                    hits.append(f"{filename}:{node.lineno}: {val.id}.{attr}()")
+            elif isinstance(val, ast.Attribute):
+                if val.attr in _REAL_CLOCK_MOD_METHODS and attr in _REAL_CLOCK_MOD_METHODS[val.attr]:
+                    hits.append(f"{filename}:{node.lineno}: {val.attr}.{attr}()")
+    return hits
+
+
+def test_fast_unit_ast_guard_no_real_clock_in_tests():
+    # Synthetic negative controls (alias & module-attribute forms)
+    assert find_real_clock_calls("from datetime import datetime as dt\nx = dt.now()\n", "neg1.py")
+    assert find_real_clock_calls("import time as t\nx = t.time()\n", "neg2.py")
+    assert find_real_clock_calls("x = ap.datetime.now()\n", "neg3.py")
+    assert find_real_clock_calls("from datetime import date\nx = date.today()\n", "neg4.py")
+    assert find_real_clock_calls("from time import time as tt\nx = tt()\n", "neg5.py")
+    # Allowed deterministic / monotonic forms
+    assert find_real_clock_calls("import time, datetime\nx = time.monotonic()\ny = datetime.datetime(2026, 12, 30)\nz = time.perf_counter()\n", "pos.py") == []
+
+    tests_dir = Path(__file__).resolve().parent
+    violations: list[str] = []
+    for py in sorted(tests_dir.glob("test_*.py")):
+        violations.extend(find_real_clock_calls(py.read_text(encoding="utf-8"), py.name))
+    assert not violations, f"Real-clock calls disallowed in tests (use fixed clock / monkeypatch): {violations}"
+
+
 # ---- Integration / negative control tests ---------------------------------------------------------------------------
 
 def test_child_pytest_helper_integration_isolates_rootdir_and_expands_short_paths(tmp_path):

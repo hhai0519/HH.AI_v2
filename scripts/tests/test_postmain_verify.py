@@ -822,11 +822,13 @@ def test_fast_unit_td031_cleanup_isolation_and_edges(tmp_path: Path, monkeypatch
     assert res["skipped_young"] == ["hhai-postmain-yng6666"] and dir_yng.exists()
     assert sorted(res["skipped_unsafe"]) == ["hhai-postmain-lnk2222", "hhai-postmain-reg1111", "hhai-postmain-rep3333"]
 
-    # Default now_epoch=None with min_age_sec=0.0 cleans aged entries too
+    # Default now_epoch=None with min_age_sec=0.0 cleans aged entries too (mocked clock, Q4)
+    fixed_epoch = 1767091200.0
+    monkeypatch.setattr(ap.time, "time", lambda: fixed_epoch)
     dir_now = root / "hhai-postmain-now7777"
     dir_now.mkdir()
     (dir_now / "k.txt").write_bytes(b"k")
-    os.utime(dir_now, (time.time() - 5.0, time.time() - 5.0))
+    os.utime(dir_now, (fixed_epoch - 5.0, fixed_epoch - 5.0))
     res0 = ap._cleanup_strict_prefix_dirs(root, active_dir=active, min_age_sec=0.0)
     assert "hhai-postmain-now7777" in res0["removed"] and not dir_now.exists()
 
@@ -868,7 +870,9 @@ def test_fast_unit_td031_exec_guards_required_args_and_timings(tmp_path: Path, m
         stale = d_td / "hhai-postmain-stale999"
         stale.mkdir()
         (stale / "f.txt").write_bytes(b"s")
-        os.utime(stale, (time.time() - 7200.0, time.time() - 7200.0))
+        fixed_epoch = 1767091200.0
+        monkeypatch.setattr(ap.time, "time", lambda: fixed_epoch)
+        os.utime(stale, (fixed_epoch - 7200.0, fixed_epoch - 7200.0))
         for k in ("TEMP", "TMP", "TMPDIR"):
             monkeypatch.setenv(k, str(d_td))
         monkeypatch.setattr(tempfile, "tempdir", None)

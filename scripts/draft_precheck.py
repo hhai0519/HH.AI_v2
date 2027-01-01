@@ -1332,17 +1332,28 @@ def _stage_entry(state, stage_name):
     raise DraftError('STAGE_MISSING')
 
 
-def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_timeout, cache_dir, lock_wait_sec=None, changed_paths=None, affected_timeout=None, affected_receipt=None):
+def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_timeout, cache_dir, lock_wait_sec=None, changed_paths=None, affected_timeout=None, affected_receipt=None, mutate_gate_receipt=None, synthetic=False):
     cand = work / 'candclone'
+    af_started_at = None
     if (cand / 'scripts' / 'tests').is_dir():
         plan_p = work / 'plan.json'
         cp = changed_paths if changed_paths is not None else (json.loads(plan_p.read_text(encoding='utf-8')).get('allowed_paths', []) if plan_p.is_file() else [])
         author_paths = affected_tests.normalize_author_paths(cp)
+        import aud_pipeline as _ap
+        patch_f = work / 'author.patch'
+        mutatable = _ap.extract_mutatable_py_from_patch(patch_f if patch_f.is_file() else None, cp)
+        mg_p = Path(mutate_gate_receipt) if mutate_gate_receipt is not None else None
+        if mg_p is None and not synthetic and mutatable:
+            for cand_mg in (work / _ap.MUTATE_GATE_RECEIPT_FILENAME, *( [Path(affected_receipt).parent / _ap.MUTATE_GATE_RECEIPT_FILENAME] if affected_receipt is not None else [] )):
+                if cand_mg.is_file():
+                    mg_p = cand_mg
+                    break
+        need_mg = (mg_p is not None) or (not synthetic and bool(mutatable))
+        author_tree_oid = affected_tests.compute_author_tree_oid(
+            work / 'baseclone', base, author_paths, worktree_root=cand,
+        ) if (affected_receipt is not None or need_mg) else None
         if affected_receipt is not None:
             try:
-                author_tree_oid = affected_tests.compute_author_tree_oid(
-                    work / 'baseclone', base, author_paths, worktree_root=cand,
-                )
                 rec = affected_tests.verify_affected_receipt(
                     affected_receipt,
                     expected_base_oid=base,
@@ -1352,6 +1363,7 @@ def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_ti
                 )
             except affected_tests.AffectedSelectError as exc:
                 raise DraftError(exc.code) from None
+            af_started_at = rec.get('started_at_utc')
             af = {
                 'status': rec['status'],
                 'reason_code': 'REUSED_RECEIPT',
@@ -1370,6 +1382,20 @@ def _run_base_diff_verify_all(work, base, state, *, gate4_mode, groups_n, eff_ti
             }
             print('DRAFT_PRECHECK AFFECTED_FAST status=COVERED_BY_FULL_VERIFY_ALL', flush=True)
         require(af['status'] == 'PASS', af['reason_code'])
+        if need_mg:
+            require(mg_p is not None and mg_p.is_file(), 'MUTATE_GATE_RECEIPT_MISSING')
+            try:
+                _ap.verify_mutate_gate_receipt(
+                    mg_p,
+                    repo_p=work / 'baseclone',
+                    base_oid=base,
+                    author_tree_oid=author_tree_oid,
+                    patch_path=patch_f if patch_f.is_file() else None,
+                    changed_paths=cp,
+                    affected_started_at_utc=af_started_at,
+                )
+            except _ap.PipelineError as exc:
+                raise DraftError(exc.reason_code) from None
     else:
         af = {'status': 'PASS', 'reason_code': 'COVERED_BY_FULL_VERIFY_ALL', 'scope': 'NO_EFFECT', 'selected_files': []}
     base_tree_oid = assert_baseclone(work / 'baseclone', base, state.get('BASECLONE_TREE_OID'))
@@ -1680,6 +1706,8 @@ def execute(ns):
                 eff_timeout=eff_timeout, cache_dir=cache_dir, lock_wait_sec=lock_wait,
                 affected_timeout=raw_af_to,
                 affected_receipt=getattr(ns, 'affected_receipt', None),
+                mutate_gate_receipt=getattr(ns, 'mutate_gate_receipt', None),
+                synthetic=synthetic,
             )
             state['BASE_CACHE'] = cache_info
         elif stage == 'winemu_base_diff':
@@ -1771,6 +1799,7 @@ def main(argv=None):
         (('--lock-wait',), {'type': int}),
         (('--affected-timeout',), {'type': float}),
         (('--affected-receipt',), {}),
+        (('--mutate-gate-receipt',), {}),
     ):
         p.add_argument(*opts, **kw)
     args = p.parse_args(argv)

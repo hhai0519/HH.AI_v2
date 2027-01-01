@@ -510,6 +510,11 @@ def _check_pass_and_payload(
     return payload_sha
 
 
+def _now_taipei() -> datetime.datetime:
+    """Isolated Taipei wall-clock seam so tests can inject deterministic timestamps."""
+    return datetime.datetime.now(TZ_TAIPEI)
+
+
 def evaluate_loop_gate(
     *,
     config_path: pathlib.Path,
@@ -522,7 +527,7 @@ def evaluate_loop_gate(
 ) -> dict:
     """Evaluate all LOOP v1 rules fail-closed and enforce hard stage lock."""
     if now is None:
-        now_tw = datetime.datetime.now(TZ_TAIPEI)
+        now_tw = _now_taipei()
     elif now.utcoffset() is None:
         return _finalize_result(["CLOCK_NAIVE"], "NONE")
     else:

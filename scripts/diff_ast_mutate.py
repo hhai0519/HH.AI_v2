@@ -1422,6 +1422,7 @@ def compute_cache_key(
     timeout_factor: float = DEFAULT_TIMEOUT_FACTOR,
     timeout_constant: float = DEFAULT_TIMEOUT_CONSTANT,
     memory_limit_mb: int = DEFAULT_MUTANT_MEMORY_LIMIT_MB,
+    allow_timeout_dev: bool = False,
     exclude_globs: list[str],
     tool_sha: str,
     caller_tool_sha: str,
@@ -1451,6 +1452,7 @@ def compute_cache_key(
         "timeout_factor": float(timeout_factor),
         "timeout_constant": float(timeout_constant),
         "memory_limit_mb": int(memory_limit_mb),
+        "allow_timeout_dev": bool(allow_timeout_dev),
         "include_globs": sorted(include_globs),
         "exclude_globs": sorted(exclude_globs),
         "tool_sha256": tool_sha,
@@ -1542,7 +1544,12 @@ def _report_digest(report: dict[str, Any]) -> str:
     return _sha256_bytes(raw)
 
 
-def _try_load_cache(cache_dir: Path, cache_key: str) -> tuple[int, dict[str, Any], str] | None:
+def _try_load_cache(
+    cache_dir: Path,
+    cache_key: str,
+    *,
+    allow_timeout_dev: bool = False,
+) -> tuple[int, dict[str, Any], str] | None:
     """Load cache entry fail-closed; return None on any corruption or digest mismatch."""
     cpath = cache_dir / f"{cache_key}.json"
     try:
@@ -1561,6 +1568,8 @@ def _try_load_cache(cache_dir: Path, cache_key: str) -> tuple[int, dict[str, Any
         return None
     summary = report.get("summary")
     if not isinstance(summary, dict) or summary.get("exit_code") not in (0, 1):
+        return None
+    if not allow_timeout_dev and (summary.get("caught_timeout", 0) != 0 or summary.get("verdict") != "PASS"):
         return None
     assert isinstance(src_sha, str)
     out = copy.deepcopy(report)
@@ -2195,6 +2204,7 @@ def _execute_mutation_run_core(
     timeout_factor: float = DEFAULT_TIMEOUT_FACTOR,
     timeout_constant: float = DEFAULT_TIMEOUT_CONSTANT,
     mutant_memory_limit_mb: int = DEFAULT_MUTANT_MEMORY_LIMIT_MB,
+    allow_timeout_dev: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Core orchestrator returning (exit_code, report_dict)."""
     q_filters: list[str] = []
@@ -2452,6 +2462,7 @@ def _execute_mutation_run_core(
             timeout_factor=timeout_policy["factor"],
             timeout_constant=timeout_policy["constant"],
             memory_limit_mb=resolved_mem_mb,
+            allow_timeout_dev=bool(allow_timeout_dev),
             include_globs=inc,
             exclude_globs=exc,
             tool_sha=tool_sha,
@@ -2468,7 +2479,7 @@ def _execute_mutation_run_core(
             "cache_key": cache_key,
             "source_report_sha256": None,
         }
-        cached = _try_load_cache(resolved_cache_dir, cache_key)
+        cached = _try_load_cache(resolved_cache_dir, cache_key, allow_timeout_dev=bool(allow_timeout_dev))
         if cached is not None:
             return cached[0], cached[1]
 
@@ -2766,9 +2777,12 @@ def _execute_mutation_run_core(
                         records[ci] = _mutant_record(cm, cr[0], cr[1], accept_map, unnecessary_accepted, retried_single_threaded=seq_cf[ci], effective_timeout_sec=file_timeout[cm.file], timeout_confirmed=seq_cf[ci], confirm_timeout_sec=seq_ct[ci], fresh_baseline_sec=seq_fb[ci])
 
                 survived_cnt = sum(1 for r in records if r["status"] == "SURVIVED")
-                exit_code = 1 if survived_cnt > 0 else 0
-                verdict = "FAIL" if survived_cnt > 0 else "PASS"
-                reason = "MUTANTS_SURVIVED" if survived_cnt > 0 else "OK"
+                timeout_cnt = sum(1 for r in records if r["status"] == "CAUGHT_TIMEOUT")
+                exit_code, verdict, reason = _resolve_mutation_outcome(
+                    survived_cnt=survived_cnt,
+                    timeout_cnt=timeout_cnt,
+                    allow_timeout_dev=bool(allow_timeout_dev),
+                )
                 rep = _build_report(
                     tool_sha=tool_sha,
                     mode="run",
@@ -3007,9 +3021,12 @@ def _execute_mutation_run_core(
                 )
 
             survived_cnt = sum(1 for r in records if r["status"] == "SURVIVED")
-            exit_code = 1 if survived_cnt > 0 else 0
-            verdict = "FAIL" if survived_cnt > 0 else "PASS"
-            reason = "MUTANTS_SURVIVED" if survived_cnt > 0 else "OK"
+            timeout_cnt = sum(1 for r in records if r["status"] == "CAUGHT_TIMEOUT")
+            exit_code, verdict, reason = _resolve_mutation_outcome(
+                survived_cnt=survived_cnt,
+                timeout_cnt=timeout_cnt,
+                allow_timeout_dev=bool(allow_timeout_dev),
+            )
             rep = _build_report(
                 tool_sha=tool_sha,
                 mode="run",
@@ -3041,6 +3058,24 @@ def _execute_mutation_run_core(
     finally:
         if cp_lock_path is not None:
             cp_lock_path.unlink(missing_ok=True)
+
+
+def _resolve_mutation_outcome(
+    *,
+    survived_cnt: int,
+    timeout_cnt: int,
+    allow_timeout_dev: bool,
+) -> tuple[int, str, str]:
+    """Fail closed on any caught_timeout by default (C2); dev flag never prints PASS."""
+    if survived_cnt > 0 and timeout_cnt > 0:
+        return 1, "FAIL", "MUTANTS_SURVIVED_AND_TIMEOUT"
+    if survived_cnt > 0:
+        return 1, "FAIL", "MUTANTS_SURVIVED"
+    if timeout_cnt > 0:
+        if allow_timeout_dev:
+            return 0, "TIMEOUT_ALLOWED_DEV", "TIMEOUT_ALLOWED_DEV"
+        return 1, "FAIL", "MUTANTS_CAUGHT_TIMEOUT"
+    return 0, "PASS", "OK"
 
 
 def _listed_record(
@@ -3190,6 +3225,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--total-timeout", type=float, default=DEFAULT_TOTAL_TIMEOUT)
     ap.add_argument("--baseline-timeout", type=float, default=DEFAULT_BASELINE_TIMEOUT)
     ap.add_argument("--mutant-memory-limit-mb", type=int, default=DEFAULT_MUTANT_MEMORY_LIMIT_MB, help="Per-process/job memory limit in MB (0 disables; default: 1024)")
+    ap.add_argument("--allow-timeout-dev", action="store_true", help="Dev-only: allow caught_timeout>0 with exit 0 and verdict TIMEOUT_ALLOWED_DEV (never PASS)")
     ap.add_argument("--workers", default="1", help="Parallel worker count 1..8 or 'auto' (default: 1)")
     ap.add_argument("--only-survived-from", help="Dev-only rerun of SURVIVED mutant IDs from a prior report (sets full_run=false)")
     ap.add_argument("--cache-dir", help="External content-addressed cache directory strictly outside --repo")
@@ -3240,6 +3276,7 @@ def main(argv: list[str] | None = None) -> int:
             total_timeout=ns.total_timeout,
             baseline_timeout=ns.baseline_timeout,
             mutant_memory_limit_mb=ns.mutant_memory_limit_mb,
+            allow_timeout_dev=bool(ns.allow_timeout_dev),
             work_parent=Path(ns.work_parent).resolve() if ns.work_parent else None,
             qualnames=ns.qualname,
             workers=ns.workers,
@@ -3277,7 +3314,7 @@ def main(argv: list[str] | None = None) -> int:
         out_p.write_bytes((json.dumps(report, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
 
     s = report["summary"]
-    label = "PASS" if rc == 0 else ("FAIL" if rc == 1 else "ERROR")
+    label = s["verdict"] if s.get("verdict") == "TIMEOUT_ALLOWED_DEV" else ("PASS" if rc == 0 else ("FAIL" if rc == 1 else "ERROR"))
     extras = ""
     if not report.get("full_run", True):
         extras += " full_run=false"
